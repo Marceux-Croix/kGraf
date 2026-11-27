@@ -510,6 +510,10 @@ pub struct CallToken<'ledger> {
     /// Caller-supplied checks for the same thing, read when the call is
     /// abandoned: any one true means stopped. See [`Self::stop_when`].
     stop_probes: std::sync::Mutex<Vec<StopProbe>>,
+    /// Milliseconds this call waited before its request left, summed over
+    /// every admission step that waited (a rate-limit slot, a priority
+    /// hold). Kept in memory for the caller; the ledger row stores it too.
+    queued_ms: std::sync::atomic::AtomicI64,
 }
 
 /// Reports whether a caller has stopped a call on purpose.
@@ -576,6 +580,12 @@ impl<'ledger> CallToken<'ledger> {
                 .is_ok_and(|probes| probes.iter().any(|probe| probe()))
     }
 
+    /// How long this call waited before its request left, in milliseconds,
+    /// over every admission step that waited.
+    pub fn queued_ms(&self) -> i64 {
+        self.queued_ms.load(Ordering::SeqCst)
+    }
+
     /// The ledger id of this call.
     pub fn id(&self) -> &CallId {
         &self.id
@@ -635,10 +645,14 @@ impl<'ledger> CallToken<'ledger> {
     /// (zero for a call admitted at once). Written by the admission path
     /// ([`crate::ratelimit::RouteLimiter::admit`]) once a slot is taken.
     pub fn record_queued_async(&self, queued_ms: i64) -> LedgerAck<()> {
+        let total = self
+            .queued_ms
+            .fetch_add(queued_ms.max(0), Ordering::SeqCst)
+            .saturating_add(queued_ms.max(0));
         self.ledger.submit(
             Op::Wire {
                 id: self.id.clone(),
-                queued_ms: Some(queued_ms),
+                queued_ms: Some(total),
                 http_status: None,
                 retry_after_ms: None,
             },
@@ -1935,6 +1949,7 @@ impl Ledger {
             adapter,
             stopped: AtomicBool::new(false),
             stop_probes: std::sync::Mutex::new(Vec::new()),
+            queued_ms: std::sync::atomic::AtomicI64::new(0),
         };
         // A call minted inside a stop scope is stopped on purpose when its
         // scope's caller says so (see `within_stop_scope`).
@@ -5304,6 +5319,21 @@ mod tests {
         let report = ledger.verify().expect("verify");
         assert!(report.ok, "{:?}", report.first_broken);
         assert_eq!(report.rows_checked, 4);
+    }
+
+    #[test]
+    fn every_wait_of_a_call_is_summed_on_its_token_and_its_row() {
+        // A call that waited for a rate-limit slot and then for a priority
+        // hold: the caller reads the whole wait, and the row stores it.
+        let ledger = Ledger::open_in_memory().expect("ledger");
+        let token = ledger
+            .begin("test", Protocol::Additive, "m", "a", "t")
+            .expect("begin");
+        token.record_queued_async(250).wait().expect("slot");
+        token.record_queued_async(400).wait().expect("hold");
+        assert_eq!(token.queued_ms(), 650);
+        let row = ledger.call(token.id()).expect("read").expect("row");
+        assert_eq!(row.queued_ms, Some(650));
     }
 
     #[test]

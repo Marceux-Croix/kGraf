@@ -65,6 +65,10 @@ pub(crate) struct RoundClock {
     deadline: Option<WorkerDeadline>,
     recent: VecDeque<Duration>,
     started: Option<Instant>,
+    /// Time the running round's calls waited before their requests left (a
+    /// rate-limit slot, a priority hold): not part of the round's own length,
+    /// so it is left out of what the round measures.
+    held: Duration,
     /// Set when the deadline cut a round in flight.
     cut: bool,
 }
@@ -79,6 +83,7 @@ impl RoundClock {
             deadline,
             recent: VecDeque::with_capacity(RECENT_ROUNDS),
             started: None,
+            held: Duration::ZERO,
             cut: false,
         }
     }
@@ -94,18 +99,25 @@ impl RoundClock {
 
     /// A round boundary: the round that was running (if any) ended at `now`.
     pub(crate) fn boundary(&mut self, now: Instant) {
+        let held = std::mem::take(&mut self.held);
         if let Some(started) = self.started.take() {
             if self.recent.len() == RECENT_ROUNDS {
                 self.recent.pop_front();
             }
             self.recent
-                .push_back(now.saturating_duration_since(started));
+                .push_back(now.saturating_duration_since(started).saturating_sub(held));
         }
     }
 
     /// A round starts at `now`.
     pub(crate) fn start(&mut self, now: Instant) {
         self.started = Some(now);
+        self.held = Duration::ZERO;
+    }
+
+    /// A call of the running round waited `wait` before its request left.
+    pub(crate) fn held(&mut self, wait: Duration) {
+        self.held = self.held.saturating_add(wait);
     }
 
     /// The deadline cut the round in flight.
@@ -253,6 +265,23 @@ mod tests {
         }
         assert_eq!(c.expected(), Some(Duration::from_secs(10)));
         assert_eq!(c.check(t), Ok(()));
+    }
+
+    #[test]
+    fn a_wait_before_the_request_left_is_not_measured_as_round_length() {
+        // A 100 s round of which 70 s waited for a slot or a priority hold
+        // measures 30 s, so 50 s left still lets the next round run.
+        let (mut c, now) = clock(Duration::from_secs(150), None);
+        c.start(now);
+        c.held(Duration::from_secs(70));
+        let t = now + Duration::from_secs(100);
+        c.boundary(t);
+        assert_eq!(c.expected(), Some(Duration::from_secs(30)));
+        assert_eq!(c.check(t), Ok(()));
+        // The wait belongs to its own round only.
+        c.start(t);
+        c.boundary(t + Duration::from_secs(20));
+        assert_eq!(c.last(), Some(Duration::from_secs(20)));
     }
 
     #[test]

@@ -3743,6 +3743,10 @@ impl Worker {
                 }
             }
         };
+        // A wait before the request left is not the round's own length.
+        self.round_clock.held(std::time::Duration::from_millis(
+            u64::try_from(token.queued_ms()).unwrap_or(0),
+        ));
         // One usage event per round, carrying the settled figure: it counts the
         // round on resume and anchors the context estimate.
         let usage = WorkerEvent::Usage {

@@ -561,8 +561,9 @@ setting, then off; `kgraf orchestrate` reads no run file, so there it is the fla
 
 The server is the unit: two routes that point at one address (for example the llama.cpp and TEI
 catalog entries, both on `localhost:8080`) share it. Two routes that reach one server through
-different addresses are not seen as one. A round that waits at its boundary counts as round time for the
-worker's time limit; a worker near its limit can stop because of the wait.
+different addresses are not seen as one. A worker measures its rounds without the time a call waited
+at the boundary, so a hold does not make the worker expect longer rounds. The wait still uses the
+worker's time limit: the limit is wall-clock time.
 
 ### Resume and stop
 
