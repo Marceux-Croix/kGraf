@@ -65,6 +65,7 @@ mod ask_tool;
 mod asks;
 mod box_port;
 pub mod cache_report;
+mod call_intent;
 mod challenge;
 mod challenge_tool;
 mod check_runner;
@@ -138,6 +139,7 @@ mod stub_land;
 mod subagent_tool;
 pub mod templates;
 mod trace;
+mod trace_fault;
 pub mod triage;
 mod verify;
 mod waits;
@@ -286,5 +288,6 @@ pub use trace::{
     DeferReason, LoopDetector, LoopKind, PlannedContract, PlannedInterface, RateLimitWaitsSource,
     RouteWaits, TraceEvent, TraceLog,
 };
+pub use trace_fault::TraceFault;
 pub use verify::{Attempt, AttemptStatus, Verdict, Verifier, select, status_of};
 pub use waits::{WaitKind, WaitState, one_line};

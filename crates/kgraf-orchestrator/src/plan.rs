@@ -2000,6 +2000,7 @@ impl ModelCaller {
         let trace = CallTrace {
             kind: Some(kind.to_owned()),
             role: Some("orchestrator".to_owned()),
+            intent: crate::call_intent::intent_for_call_kind(kind).map(str::to_owned),
             ..CallTrace::default()
         };
         // Awaited: the ledger's writer thread commits the row, not this one.
@@ -5038,6 +5039,12 @@ mod tests {
                 .expect("read")
                 .expect("row");
             assert_eq!(row.trace.kind.as_deref(), Some(process.call_kind()));
+            assert_eq!(
+                row.trace.intent.as_deref(),
+                crate::call_intent::intent_for_call_kind(process.call_kind()),
+                "{process:?} records why it was called"
+            );
+            assert!(row.trace.intent.is_some(), "{process:?} has an intent");
             let bodies = provider.bodies.lock().expect("lock").clone();
             assert_eq!(bodies.len(), 1);
             let sent = bodies[0].get("reasoning_effort").cloned();

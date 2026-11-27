@@ -12,7 +12,7 @@ mod support;
 use kgraf_core::{Protocol, RunId, TokenUsage};
 use kgraf_orchestrator::{
     DirWorkspaces, ModelCaller, ModelDecomposer, OpenContract, Orchestrator, OrchestratorConfig,
-    PrepareFailure, RunReport, RunStatus, Services, TraceEvent, TraceLog, Workspaces,
+    PrepareFailure, RunReport, RunStatus, Services, TraceEvent, TraceFault, TraceLog, Workspaces,
 };
 use kgraf_provider::{
     CallToken, Capabilities, Content, Provider, ProviderError, Request, Response, StopReason,
@@ -335,6 +335,19 @@ async fn run_with(
     first_prepare: Duration,
     setup: impl FnOnce(&Parts, &mut Services),
 ) -> Out {
+    run_faulted(plans, cfg, instruction, files, first_prepare, None, setup).await
+}
+
+/// [`run_with`], with a trace write that fails on demand when `fault` is set.
+async fn run_faulted(
+    plans: Vec<Vec<Value>>,
+    cfg: OrchestratorConfig,
+    instruction: &str,
+    files: &[(&str, &str)],
+    first_prepare: Duration,
+    fault: Option<TraceFault>,
+    setup: impl FnOnce(&Parts, &mut Services),
+) -> Out {
     let dir = tempfile::tempdir().expect("dir");
     for (rel, text) in files {
         let path = dir.path().join(rel);
@@ -370,11 +383,13 @@ async fn run_with(
     );
     services.workspaces = ws.clone();
     setup(&p, &mut services);
+    let mut orchestrator = Orchestrator::new(cfg, services).expect("orchestrator");
+    if let Some(fault) = fault {
+        orchestrator = orchestrator.with_trace_fault(fault);
+    }
     let report = tokio::time::timeout(
         Duration::from_secs(90),
-        Orchestrator::new(cfg, services)
-            .expect("orchestrator")
-            .start(RunId::new("r1"), instruction.into()),
+        orchestrator.start(RunId::new("r1"), instruction.into()),
     )
     .await
     .expect("finished within 90 s")
@@ -1477,4 +1492,99 @@ fn a_run_killed_after_the_plan_arrived_but_before_it_was_accepted_cuts_the_lefto
         ["r1-c1-r0-a0".to_owned(), "r1-c1-r0n1-a0".to_owned()].into(),
         "the two workers' rows are told apart"
     );
+}
+
+/// Which trace write of the early contract fails.
+#[derive(Clone, Copy)]
+enum Failing {
+    /// Its `dispatch` event.
+    Dispatch,
+    /// The first `spend` event after its `dispatch` event was written.
+    SpendAfterDispatch,
+}
+
+/// The first write of the chosen event of contract c1 fails; later writes
+/// succeed. The early dispatch is taken back, and the plan dispatches the
+/// contract again as any other.
+async fn early_dispatch_whose_trace_write_fails(failing: Failing) -> Out {
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let dispatched = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fault = TraceFault::when(move |e| {
+        let hit = match (failing, e) {
+            (Failing::Dispatch, TraceEvent::Dispatch { contract, .. }) => contract == "c1",
+            (Failing::SpendAfterDispatch, TraceEvent::Dispatch { contract, .. }) => {
+                if contract == "c1" {
+                    dispatched.store(true, Ordering::SeqCst);
+                }
+                false
+            }
+            (Failing::SpendAfterDispatch, TraceEvent::Spend { .. }) => {
+                dispatched.load(Ordering::SeqCst)
+            }
+            _ => false,
+        };
+        hit && armed.swap(false, Ordering::SeqCst)
+    });
+    let o = run_faulted(
+        vec![two()],
+        streaming(true),
+        "make the files",
+        &[],
+        Duration::ZERO,
+        Some(fault),
+        |_, _| {},
+    )
+    .await;
+    assert_eq!(o.report.status, RunStatus::Completed, "{:?}", o.report);
+    assert_eq!(o.report.verified, ["c1", "c2"]);
+    assert_eq!(
+        o.planner.calls.load(Ordering::SeqCst),
+        1,
+        "the failure costs the early start, not the plan"
+    );
+    o
+}
+
+/// The undo of an early dispatch whose trace write failed is a full cut: the
+/// worker is stopped, its worktree discarded, its ledger rows settled, its
+/// holds returned, and the contract is dispatched again with a worker id of
+/// its own, so the first worker's transcript is kept. Without the cut the
+/// first worker runs on, unseen, beside the second.
+fn assert_full_cut(o: &Out) {
+    let first = o.ws.prepared.lock().expect("lock")[0].clone();
+    assert!(
+        o.ws.discarded().contains(&first),
+        "the cut worker's worktree is discarded"
+    );
+    // The plan's own worker calls; the cut worker calls at most once, and
+    // not at all when the cut lands before its first request.
+    let calls = workers_on(o, "src/a.rs");
+    assert!(
+        (1..=2).contains(&calls),
+        "the plan's worker, after at most one call of the cut worker: {calls}"
+    );
+    assert_rows_settled(o, "c1");
+    assert_eq!(
+        o.p.admission.budget().held(),
+        kgraf_core::Money::ZERO,
+        "every hold is returned"
+    );
+    let workers = o._dir.path().join("runs").join("r1").join("workers");
+    assert!(workers.join("r1-c1-r0-a0.jsonl").exists());
+    assert!(
+        workers.join("r1-c1-r0n1-a0.jsonl").exists(),
+        "the new worker's id is renewed from the saved closure"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_early_dispatch_whose_dispatch_trace_fails_is_cut_in_full() {
+    let o = early_dispatch_whose_trace_write_fails(Failing::Dispatch).await;
+    assert_full_cut(&o);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_early_dispatch_whose_spend_trace_fails_is_cut_in_full() {
+    let o = early_dispatch_whose_trace_write_fails(Failing::SpendAfterDispatch).await;
+    assert_full_cut(&o);
 }

@@ -1251,6 +1251,8 @@ fn scrub_trace_fields(event: TraceEvent) -> TraceEvent {
 /// The trace file.
 pub struct TraceLog {
     file: JsonlTranscript<TraceEvent>,
+    /// Set only by a test of a failure path; `None` in a real run.
+    fault: Option<crate::trace_fault::TraceFault>,
 }
 
 impl TraceLog {
@@ -1259,6 +1261,7 @@ impl TraceLog {
     pub async fn open(path: &Path) -> Result<Self, SessionError> {
         Ok(Self {
             file: JsonlTranscript::open(path.to_path_buf()).await?,
+            fault: None,
         })
     }
 
@@ -1268,10 +1271,20 @@ impl TraceLog {
     /// refused.
     pub async fn open_repairing(path: &Path) -> Result<(Self, Option<TornTail>), SessionError> {
         let (file, torn) = JsonlTranscript::open_repairing_torn_tail(path.to_path_buf()).await?;
-        Ok((Self { file }, torn))
+        Ok((Self { file, fault: None }, torn))
+    }
+
+    /// Fail the write of each event `fault` accepts (see [`crate::TraceFault`]).
+    pub fn set_fault(&mut self, fault: crate::trace_fault::TraceFault) {
+        self.fault = Some(fault);
     }
 
     pub async fn record(&mut self, event: TraceEvent) -> Result<(), SessionError> {
+        if self.fault.as_ref().is_some_and(|f| f.fails(&event)) {
+            return Err(SessionError::Transcript(
+                "the trace write failed (test fault)".to_owned(),
+            ));
+        }
         self.file.append(scrub_trace_event(event)).await.map(|_| ())
     }
 

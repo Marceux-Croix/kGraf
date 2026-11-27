@@ -2372,6 +2372,8 @@ pub struct Orchestrator {
     /// Read once at the run's end; each route that waited gets a
     /// `rate_limit_waits` trace record. `None`: no limiter to read.
     rate_limit_waits: Option<crate::trace::RateLimitWaitsSource>,
+    /// A test's trace write that fails on demand; `None` in a real run.
+    trace_fault: Option<crate::trace_fault::TraceFault>,
     /// Whether the run writes `latency` and `dispatch_latency` events
     /// (on by default; see [`Self::without_latency_events`]).
     latency_events: bool,
@@ -2459,6 +2461,7 @@ impl Orchestrator {
             rx,
             gate_runner: None,
             rate_limit_waits: None,
+            trace_fault: None,
             latency_events: true,
             attempt_envs: None,
             interface_reviewer: None,
@@ -2584,6 +2587,13 @@ impl Orchestrator {
     /// per route that waited).
     pub fn with_rate_limit_waits(mut self, source: crate::trace::RateLimitWaitsSource) -> Self {
         self.rate_limit_waits = Some(source);
+        self
+    }
+
+    /// Fail the trace write of each event `fault` accepts: for a test of a
+    /// failure path. A run with no fault writes every event.
+    pub fn with_trace_fault(mut self, fault: crate::trace_fault::TraceFault) -> Self {
+        self.trace_fault = Some(fault);
         self
     }
 
@@ -3084,6 +3094,7 @@ impl RunLoop {
             rx,
             gate_runner,
             rate_limit_waits,
+            trace_fault,
             latency_events,
             attempt_envs,
             interface_reviewer,
@@ -3199,9 +3210,12 @@ impl RunLoop {
         store.set_active(&record.run)?;
 
         let files = RunFiles::create(&services.runs_dir, &record.run)?;
-        let (trace, torn_trace) = TraceLog::open_repairing(&files.trace())
+        let (mut trace, torn_trace) = TraceLog::open_repairing(&files.trace())
             .await
             .map_err(|e| OrchestratorError::Trace(e.to_string()))?;
+        if let Some(fault) = trace_fault {
+            trace.set_fault(fault);
+        }
         // Only this run's calls, and the sizing history as a SQL aggregate: both
         // on the ledger's read connection, never a full scan folded in Rust.
         let (calls, tasks) = {
