@@ -72,6 +72,16 @@ pub const KEY_PLAN_STREAMING: &str = "plan_streaming";
 /// `settings.toml` key: interactive priority on a shared local server (decision
 /// 0100). Unset is off.
 pub const KEY_LOCAL_PRIORITY: &str = "local_priority";
+/// `settings.toml` key: take in the lines typed while a run runs and apply
+/// them to the plan between loop steps (decision 0100). Unset is off.
+pub const KEY_LIVE_CHANGES: &str = "live_changes";
+/// `settings.toml` key: keep a completed run attached, waiting for the next
+/// change until the session closes. Meant for the desktop app; a command-line
+/// run does not read it. Unset is off.
+pub const KEY_STAY_ATTACHED: &str = "stay_attached";
+/// `settings.toml` key: hold the last request of a rate-limited route's burst
+/// for the user's own calls (decision 0100). Unset is off.
+pub const KEY_INTERACTIVE_RESERVE: &str = "interactive_reserve";
 /// `settings.toml` key: the local server's parallel slots, as the user set
 /// the server up. Unset is unknown, and interactive priority stays off.
 pub const KEY_LOCAL_SLOTS: &str = "local_slots";
@@ -144,6 +154,15 @@ pub struct UserLimits {
     /// Not a limit: interactive priority on a shared local server (decision
     /// 0100). Off unless set.
     pub local_priority: Option<bool>,
+    /// Not a limit: apply typed lines to the plan while the run runs. Off
+    /// unless set.
+    pub live_changes: Option<bool>,
+    /// Not a limit: a completed run stays attached for the next change. Only
+    /// the app's runs read it. Off unless set.
+    pub stay_attached: Option<bool>,
+    /// Not a limit: keep the last request of a route's burst for the user's
+    /// own calls. Off unless set.
+    pub interactive_reserve: Option<bool>,
     /// Not a limit: the local server's parallel slots. `None` is unknown.
     pub local_slots: Option<u32>,
 }
@@ -230,6 +249,9 @@ impl UserLimits {
             cache_layout: read_bool_key(&table, KEY_CACHE_LAYOUT)?,
             plan_streaming: read_bool_key(&table, KEY_PLAN_STREAMING)?,
             local_priority: read_bool_key(&table, KEY_LOCAL_PRIORITY)?,
+            live_changes: read_bool_key(&table, KEY_LIVE_CHANGES)?,
+            stay_attached: read_bool_key(&table, KEY_STAY_ATTACHED)?,
+            interactive_reserve: read_bool_key(&table, KEY_INTERACTIVE_RESERVE)?,
             local_slots: b32(KEY_LOCAL_SLOTS, LOCAL_SLOTS_BOUNDS)?,
         })
     }
@@ -327,6 +349,10 @@ pub struct ResolvedLimits {
     pub plan_streaming: (bool, Source),
     /// Off by default.
     pub local_priority: (bool, Source),
+    /// Off by default.
+    pub live_changes: (bool, Source),
+    /// Off by default.
+    pub interactive_reserve: (bool, Source),
     /// Unknown by default.
     pub local_slots: (Option<u32>, Source),
 }
@@ -373,6 +399,8 @@ impl ResolvedLimits {
             cache_layout: pick(flags.cache_layout, user.cache_layout, false),
             plan_streaming: pick(flags.plan_streaming, user.plan_streaming, false),
             local_priority: pick(flags.local_priority, user.local_priority, false),
+            live_changes: pick(flags.live_changes, user.live_changes, false),
+            interactive_reserve: pick(flags.interactive_reserve, user.interactive_reserve, false),
             local_slots: pick(
                 flags.local_slots.map(Some),
                 user.local_slots.map(Some),
@@ -901,5 +929,41 @@ mod tests {
         let flag = ResolvedLimits::resolve(&flags, &user, 30);
         assert_eq!(flag.local_priority, (false, Source::Flag), "the flag wins");
         assert_eq!(flag.local_slots, (Some(3), Source::Flag));
+    }
+
+    /// Live changes and the interactive reserve resolve like the other
+    /// switches (flag, then setting, then off); `stay_attached` is read from
+    /// the file and has no flag.
+    #[test]
+    fn live_changes_and_the_reserve_resolve_flag_then_setting_then_default() {
+        let user = UserLimits::from_toml_str(
+            "live_changes = true\nstay_attached = true\ninteractive_reserve = true\n",
+        )
+        .expect("read");
+        assert_eq!(
+            (
+                user.live_changes,
+                user.stay_attached,
+                user.interactive_reserve
+            ),
+            (Some(true), Some(true), Some(true))
+        );
+        assert!(UserLimits::from_toml_str("live_changes = 1").is_err());
+        assert!(UserLimits::from_toml_str("stay_attached = \"yes\"").is_err());
+        assert!(UserLimits::from_toml_str("interactive_reserve = 2").is_err());
+        let none = ResolvedLimits::resolve(&UserLimits::default(), &UserLimits::default(), 30);
+        assert_eq!(none.live_changes, (false, Source::Default));
+        assert_eq!(none.interactive_reserve, (false, Source::Default));
+        let setting = ResolvedLimits::resolve(&UserLimits::default(), &user, 30);
+        assert_eq!(setting.live_changes, (true, Source::Setting));
+        assert_eq!(setting.interactive_reserve, (true, Source::Setting));
+        let flags = UserLimits {
+            live_changes: Some(false),
+            interactive_reserve: Some(false),
+            ..UserLimits::default()
+        };
+        let flag = ResolvedLimits::resolve(&flags, &user, 30);
+        assert_eq!(flag.live_changes, (false, Source::Flag), "the flag wins");
+        assert_eq!(flag.interactive_reserve, (false, Source::Flag));
     }
 }

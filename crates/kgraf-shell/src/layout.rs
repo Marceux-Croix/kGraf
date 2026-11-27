@@ -3308,6 +3308,38 @@ impl ShellApp {
                 settings_rows::error(ui, p, warning);
             }
         });
+        ui.add_space(8.0);
+        settings_rows::toggle(
+            ui,
+            p,
+            "Apply what I type to a running plan",
+            "Off by default: every line you type in the box while a run runs is a note. On: \
+             a line that changes the plan is applied between steps, a worker may report that \
+             its work needs a change to the plan, and slash commands for new work and for \
+             closing the session work.",
+            &mut self.settings.live_changes,
+        );
+        settings_rows::indented(ui, |ui| {
+            settings_rows::toggle(
+                ui,
+                p,
+                "Keep a finished run open for changes",
+                "Off by default. On, with the switch above: a run whose work is complete waits \
+                 for your next change until you close the session, instead of ending.",
+                &mut self.settings.stay_attached,
+            );
+        });
+        ui.add_space(8.0);
+        settings_rows::toggle(
+            ui,
+            p,
+            "Keep one request free for me on a rate-limited route",
+            "Off by default. On: on a route with a rate limit and a burst of 5 or more, \
+             workers stop one request short of the burst, so a change you type is not queued \
+             behind them. The setting is kept in the shared rate limit file and holds for \
+             every kGraf process on the same key.",
+            &mut self.settings.interactive_reserve,
+        );
     }
 
     /// Runs: everything a run the app starts takes from Settings. A change

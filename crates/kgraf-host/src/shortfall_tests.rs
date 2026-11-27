@@ -119,6 +119,9 @@ pub(super) struct Script {
     /// The failed tool results the worker requests carried, first lines
     /// each, once: what the worker's commands said when they failed.
     failed_results: std::sync::Mutex<Vec<String>>,
+    /// The `kind` values the worker's `report_shortfall` tool offered, as the
+    /// newest worker request listed them.
+    shortfall_kinds: std::sync::Mutex<Option<serde_json::Value>>,
 }
 
 impl Script {
@@ -134,6 +137,21 @@ impl Script {
             last_delta_request: std::sync::Mutex::new(String::new()),
             root: std::sync::Mutex::new(None),
             failed_results: std::sync::Mutex::new(Vec::new()),
+            shortfall_kinds: std::sync::Mutex::new(None),
+        })
+    }
+
+    /// The kinds of report the worker was offered (`None`: no worker request
+    /// carried the tool).
+    pub(super) fn offered_shortfall_kinds(&self) -> Option<Vec<String>> {
+        let kinds = self
+            .shortfall_kinds
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        kinds.as_ref()?.as_array().map(|a| {
+            a.iter()
+                .filter_map(|k| k.as_str().map(str::to_owned))
+                .collect()
         })
     }
 
@@ -290,6 +308,17 @@ impl Provider for Script {
                 .filter(|m| m.role == Role::Assistant)
                 .count();
             self.note_failed_results(&request.messages);
+            if let Some(t) = request
+                .tools
+                .iter()
+                .find(|t| t.name == kgraf_runtime::SHORTFALL_TOOL)
+            {
+                *self
+                    .shortfall_kinds
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) =
+                    Some(t.input_schema["properties"]["kind"]["enum"].clone());
+            }
             let seen = format!("{:?}", request.messages);
             let granted = seen.contains(GRANT_MARK);
             if round == 0 {

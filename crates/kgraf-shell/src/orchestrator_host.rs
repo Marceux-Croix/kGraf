@@ -889,8 +889,16 @@ impl BoxBackend for OrchestratorHost {
         }
     }
 
+    /// The open host's run configuration decides (its run file over the
+    /// user's setting, as every run it builds reads it); `set_live_changes`
+    /// turns it on for a window without one.
     fn live_changes(&self) -> bool {
         self.live_changes
+            || self
+                .parts
+                .as_ref()
+                .and_then(|p| p.housekeeping.host())
+                .is_some_and(|h| h.config().live_changes == Some(true))
     }
 
     fn close(&mut self) -> Result<(), String> {
@@ -1539,6 +1547,12 @@ mod tests {
         }
 
         fn window() -> (tempfile::TempDir, Arc<kgraf_host::Host>, OrchestratorHost) {
+            window_with(None)
+        }
+
+        fn window_with(
+            live_changes: Option<bool>,
+        ) -> (tempfile::TempDir, Arc<kgraf_host::Host>, OrchestratorHost) {
             let dir = tempfile::tempdir().expect("dir");
             let root = dir.path().join("repo");
             std::fs::create_dir_all(&root).expect("mkdir");
@@ -1555,8 +1569,10 @@ mod tests {
                 r#"{"m": {"uncached_input": 1, "cache_read": 1, "cache_write": 1, "output": 1, "reasoning": 1}}"#,
             )
             .expect("prices");
+            let mut config = RunConfig::new(&root, vec!["fake:m".into()], &prices);
+            config.live_changes = live_changes;
             let host = Arc::new(
-                kgraf_host::Host::open(RunConfig::new(&root, vec!["fake:m".into()], &prices))
+                kgraf_host::Host::open(config)
                     .expect("open")
                     .with_route_provider("fake", Arc::new(NoModel))
                     .expect("route"),
@@ -1586,6 +1602,18 @@ mod tests {
 
         fn asked(w: &OrchestratorHost) -> bool {
             w.pending_asks().iter().any(|a| a.id == FETCH_PROMPT_ID)
+        }
+
+        /// The box routes typed lines as live changes when the hosted run's
+        /// configuration has them on, and as notes when it has them off.
+        #[test]
+        fn the_box_takes_live_changes_from_the_hosted_runs_configuration() {
+            let (_dir, _host, on) = window_with(Some(true));
+            assert!(on.live_changes(), "the run has live changes on");
+            let (_dir, _host, off) = window_with(Some(false));
+            assert!(!off.live_changes(), "the run has live changes off");
+            let (_dir, _host, unset) = window_with(None);
+            assert!(!unset.live_changes(), "off by default");
         }
 
         /// No host to apply the answer to: the answer fails and the question

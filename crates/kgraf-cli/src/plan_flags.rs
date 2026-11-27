@@ -84,6 +84,26 @@ pub struct PlanFlags {
     /// pass it.
     #[arg(long)]
     pub no_local_priority: bool,
+    /// Take in the lines typed while the run runs and apply them to the plan
+    /// between loop steps; a worker may report a `direct_change`. Overrides
+    /// the `live_changes` user setting; off by default, and every line is
+    /// then a note.
+    #[arg(long, conflicts_with = "no_live_changes")]
+    pub live_changes: bool,
+    /// Treat every typed line as a note, whatever the user setting says.
+    /// Benchmark drivers pass it.
+    #[arg(long)]
+    pub no_live_changes: bool,
+    /// Hold the last request of a rate-limited route's burst (5 or more) for
+    /// the planner's calls that a person waits on; workers stop one request
+    /// short. Overrides the `interactive_reserve` user setting; off by
+    /// default.
+    #[arg(long, conflicts_with = "no_interactive_reserve")]
+    pub interactive_reserve: bool,
+    /// Let workers use the whole burst, whatever the user setting says.
+    /// Benchmark drivers pass it.
+    #[arg(long)]
+    pub no_interactive_reserve: bool,
     /// The local server's parallel slots, as you set them on the server
     /// (`OLLAMA_NUM_PARALLEL`, the llama.cpp slot count). kGraf cannot read
     /// it. Unset is unknown, and local priority stays off and says so.
@@ -130,6 +150,18 @@ impl PlanFlags {
     /// user setting.
     pub fn plan_streaming(&self) -> Option<bool> {
         pair(self.plan_streaming, self.no_plan_streaming)
+    }
+
+    /// The live-changes answer from its flag pair; `None` leaves it to the
+    /// user setting.
+    pub fn live_changes(&self) -> Option<bool> {
+        pair(self.live_changes, self.no_live_changes)
+    }
+
+    /// The interactive-reserve answer from its flag pair; `None` leaves it to
+    /// the user setting.
+    pub fn interactive_reserve(&self) -> Option<bool> {
+        pair(self.interactive_reserve, self.no_interactive_reserve)
     }
 
     /// The local-priority answer from its flag pair; `None` is off.
@@ -250,6 +282,29 @@ mod tests {
             parse(&["--local-slots", "4"]).expect("slots").local_slots,
             Some(4)
         );
+    }
+
+    /// The live-changes and interactive-reserve pairs: unset by default (the
+    /// user setting decides), each side read, both refused.
+    #[test]
+    fn the_live_changes_and_reserve_pairs_parse() {
+        let none = parse(&[]).expect("none");
+        assert_eq!(
+            (none.live_changes(), none.interactive_reserve()),
+            (None, None)
+        );
+        let on = parse(&["--live-changes", "--interactive-reserve"]).expect("on");
+        assert_eq!(
+            (on.live_changes(), on.interactive_reserve()),
+            (Some(true), Some(true))
+        );
+        let off = parse(&["--no-live-changes", "--no-interactive-reserve"]).expect("off");
+        assert_eq!(
+            (off.live_changes(), off.interactive_reserve()),
+            (Some(false), Some(false))
+        );
+        assert!(parse(&["--live-changes", "--no-live-changes"]).is_err());
+        assert!(parse(&["--interactive-reserve", "--no-interactive-reserve"]).is_err());
     }
 
     /// The cache-layout pair: unset by default, each side read, both refused.

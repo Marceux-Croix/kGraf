@@ -7729,6 +7729,9 @@ mod run_start_notices;
 #[path = "local_priority_tests.rs"]
 mod local_priority;
 
+#[path = "live_settings_tests.rs"]
+mod live_settings;
+
 #[path = "spare_claim_trace_tests.rs"]
 mod spare_claim_trace;
 

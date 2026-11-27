@@ -142,6 +142,13 @@ pub struct OrchestrateArgs {
     /// runs. Resolved already (`--local-priority`, then the `local_priority`
     /// user setting, then off): this command reads no run file.
     pub local_priority: Option<bool>,
+    /// Apply typed lines to the plan while the run runs. Resolved already
+    /// (`--live-changes`, then the `live_changes` user setting, then off).
+    pub live_changes: bool,
+    /// Keep the last request of a route's burst for the user's own calls.
+    /// Resolved already (`--interactive-reserve`, then the
+    /// `interactive_reserve` user setting, then off).
+    pub interactive_reserve: bool,
     /// The local server's configured slot count (`--local-slots`, then the
     /// `local_slots` user setting).
     pub local_slots: Option<u32>,
@@ -191,6 +198,10 @@ fn run_config(root: &Path, args: &OrchestrateArgs) -> RunConfig {
         cache_layout: args.cache_layout.then_some(true),
         plan_streaming: args.plan_streaming.then_some(true),
         local_priority: args.local_priority,
+        live_changes: args.live_changes.then_some(true),
+        // The command line ends at `Completed`: only the app stays attached.
+        stay_attached: None,
+        interactive_reserve: args.interactive_reserve.then_some(true),
         local_slots: args.local_slots,
         prompt_cache_key_routes: Vec::new(),
         worktrees: args.worktrees,
@@ -2015,6 +2026,8 @@ mod tests {
             cache_layout: false,
             plan_streaming: false,
             local_priority: None,
+            live_changes: false,
+            interactive_reserve: false,
             local_slots: None,
             edits: Default::default(),
         }
@@ -2392,5 +2405,27 @@ mod tests {
         args.local_slots = Some(6);
         let on = run_config(dir.path(), &args);
         assert_eq!((on.local_priority, on.local_slots), (Some(true), Some(6)));
+    }
+
+    /// The resolved live-changes and interactive-reserve switches reach the
+    /// run's configuration, so a setting made in the app or `settings.toml`
+    /// takes effect for this command. `stay_attached` never does: a command
+    /// line run ends at `Completed`, so even an app setting leaves it unset.
+    #[test]
+    fn the_resolved_live_changes_and_reserve_reach_the_run_config() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut args = corpus_args(dir.path().join("prices.json"), None);
+        let off = run_config(dir.path(), &args);
+        assert_eq!(
+            (off.live_changes, off.interactive_reserve, off.stay_attached),
+            (None, None, None)
+        );
+        args.live_changes = true;
+        args.interactive_reserve = true;
+        let on = run_config(dir.path(), &args);
+        assert_eq!(
+            (on.live_changes, on.interactive_reserve, on.stay_attached),
+            (Some(true), Some(true), None)
+        );
     }
 }

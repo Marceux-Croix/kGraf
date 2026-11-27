@@ -1433,6 +1433,9 @@ fn run_cli() -> Result<()> {
                     cache_layout: plan_entry.cache_layout(),
                     plan_streaming: plan_entry.plan_streaming(),
                     local_priority: plan_entry.local_priority(),
+                    live_changes: plan_entry.live_changes(),
+                    stay_attached: None,
+                    interactive_reserve: plan_entry.interactive_reserve(),
                     local_slots: plan_entry.local_slots,
                 },
                 kgraf_host::limits::DEFAULT_ROUNDS_ORCHESTRATED,
@@ -1507,6 +1510,8 @@ fn run_cli() -> Result<()> {
                     // reads no run file).
                     local_priority: limits.local_priority.0.then_some(true),
                     local_slots: limits.local_slots.0,
+                    live_changes: limits.live_changes.0,
+                    interactive_reserve: limits.interactive_reserve.0,
                     edits,
                 },
             )
@@ -1556,6 +1561,9 @@ fn run_cli() -> Result<()> {
                     cache_layout: None,
                     plan_streaming: None,
                     local_priority: None,
+                    live_changes: None,
+                    stay_attached: None,
+                    interactive_reserve: None,
                     local_slots: None,
                 },
                 kgraf_host::limits::DEFAULT_ROUNDS_SINGLE_WORKER,
@@ -1658,6 +1666,9 @@ fn run_cli() -> Result<()> {
                         cache_layout: None,
                         plan_streaming: None,
                         local_priority: None,
+                        live_changes: None,
+                        stay_attached: None,
+                        interactive_reserve: None,
                         local_slots: None,
                     },
                     kgraf_host::limits::DEFAULT_ROUNDS_ORCHESTRATED,
@@ -1688,6 +1699,8 @@ fn run_cli() -> Result<()> {
                         worktrees: kgraf_host::WorktreeRetention::from_delete(!keep_worktrees),
                         local_priority: limits.local_priority.0.then_some(true),
                         local_slots: limits.local_slots.0,
+                        live_changes: limits.live_changes.0,
+                        interactive_reserve: limits.interactive_reserve.0,
                     },
                 )
             }
@@ -3285,6 +3298,9 @@ mod tests {
             cache_layout: None,
             plan_streaming: None,
             local_priority: None,
+            live_changes: None,
+            stay_attached: None,
+            interactive_reserve: None,
             local_slots: None,
         };
         let user = UserLimits {

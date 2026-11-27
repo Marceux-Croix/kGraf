@@ -273,6 +273,23 @@ pub struct RunConfig {
     /// slots one slot stays free for it. Unset is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_priority: Option<bool>,
+    /// Take in the lines the user types while the run runs and apply them to
+    /// the plan between loop steps (decision 0100, section 4;
+    /// `--live-changes` / `--no-live-changes`). Unset takes the user's
+    /// `live_changes` setting, then off: every line is then a note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_changes: Option<bool>,
+    /// A completed run waits for the next change until the session closes,
+    /// instead of ending. The app's runs only; no flag. Unset takes the
+    /// user's `stay_attached` setting, then off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stay_attached: Option<bool>,
+    /// Hold the last request of a rate-limited route's burst (5 or more) for
+    /// the user's own calls (decision 0100; `--interactive-reserve` /
+    /// `--no-interactive-reserve`). Unset takes the user's
+    /// `interactive_reserve` setting, then off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interactive_reserve: Option<bool>,
     /// The local server's parallel slots (`OLLAMA_NUM_PARALLEL` or the
     /// llama.cpp slot count), as the user configured the server. Unset is
     /// unknown, and interactive priority stays off and says so.
@@ -499,6 +516,9 @@ impl RunConfig {
             cache_layout: None,
             plan_streaming: None,
             local_priority: None,
+            live_changes: None,
+            stay_attached: None,
+            interactive_reserve: None,
             local_slots: None,
             prompt_cache_key_routes: Vec::new(),
         }
@@ -677,6 +697,15 @@ impl RunConfig {
         }
         if unset("local_priority") {
             self.local_priority = self.local_priority.or(user.local_priority);
+        }
+        if unset("live_changes") {
+            self.live_changes = self.live_changes.or(user.live_changes);
+        }
+        if unset("stay_attached") {
+            self.stay_attached = self.stay_attached.or(user.stay_attached);
+        }
+        if unset("interactive_reserve") {
+            self.interactive_reserve = self.interactive_reserve.or(user.interactive_reserve);
         }
         if unset("local_slots") {
             self.local_slots = self.local_slots.or(user.local_slots);
@@ -1092,6 +1121,19 @@ pub(crate) fn limiters(
     used: &BTreeSet<String>,
     store_path: Option<&Path>,
 ) -> Result<Limiters> {
+    limiters_reserving(specs, used, store_path, false)
+}
+
+/// [`limiters`], with `interactive_reserve` says whether each route this
+/// process registers holds the last request of its burst for the user's own
+/// calls. The setting is written to the shared row, so it binds every
+/// process on the route's key.
+pub(crate) fn limiters_reserving(
+    specs: &[String],
+    used: &BTreeSet<String>,
+    store_path: Option<&Path>,
+    interactive_reserve: bool,
+) -> Result<Limiters> {
     if specs.is_empty() {
         return Ok(Limiters::new());
     }
@@ -1122,10 +1164,11 @@ pub(crate) fn limiters(
                 .into(),
         )
     })?;
-    let store =
-        Arc::new(SharedLimiterStore::open(path).map_err(|e| {
-            Error::Invalid(format!("cannot open the shared rate limit store: {e}"))
-        })?);
+    let store = Arc::new(
+        SharedLimiterStore::open(path)
+            .map_err(|e| Error::Invalid(format!("cannot open the shared rate limit store: {e}")))?
+            .with_interactive_reserve(interactive_reserve),
+    );
     let mut out = Limiters::new();
     for (route, limit) in parsed {
         out.insert(
@@ -1638,6 +1681,44 @@ mod tests {
         assert!(!c.local_priority_config().shared_local_route);
     }
 
+    /// The three live-change switches: a run file that leaves one out takes
+    /// the user's setting, a run file that names one keeps its own, and with
+    /// neither they stay unset.
+    #[test]
+    fn the_live_change_switches_take_the_run_file_then_the_user_setting() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("run.json");
+        let user = crate::limits::UserLimits {
+            live_changes: Some(true),
+            stay_attached: Some(true),
+            interactive_reserve: Some(true),
+            ..Default::default()
+        };
+        std::fs::write(&path, r#"{"routes": ["kimi:model"], "prices": "p.json"}"#).expect("write");
+        let c = RunConfig::load_with(dir.path(), &path, &user).expect("load");
+        assert_eq!(
+            (c.live_changes, c.stay_attached, c.interactive_reserve),
+            (Some(true), Some(true), Some(true))
+        );
+        let c = RunConfig::load(dir.path(), &path).expect("load");
+        assert_eq!(
+            (c.live_changes, c.stay_attached, c.interactive_reserve),
+            (None, None, None)
+        );
+        std::fs::write(
+            &path,
+            r#"{"routes": ["kimi:model"], "prices": "p.json", "live_changes": false,
+                "stay_attached": false, "interactive_reserve": false}"#,
+        )
+        .expect("write");
+        let c = RunConfig::load_with(dir.path(), &path, &user).expect("load");
+        assert_eq!(
+            (c.live_changes, c.stay_attached, c.interactive_reserve),
+            (Some(false), Some(false), Some(false)),
+            "the file wins"
+        );
+    }
+
     #[test]
     fn local_priority_is_off_by_default_and_reads_the_shared_local_route() {
         let mut c = RunConfig::new("/p", vec!["ollama:llama3".into()], "p.json");
@@ -1805,6 +1886,9 @@ mod tests {
             cache_layout: None,
             plan_streaming: None,
             local_priority: None,
+            live_changes: None,
+            stay_attached: None,
+            interactive_reserve: None,
             local_slots: None,
         };
         std::fs::write(

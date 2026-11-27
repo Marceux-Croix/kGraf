@@ -85,6 +85,10 @@ pub struct RunNowArgs {
     pub worktrees: kgraf_host::WorktreeRetention,
     /// The `local_priority` user setting (`run-now` has no flag for it).
     pub local_priority: Option<bool>,
+    /// The `live_changes` user setting (`run-now` has no flag for it).
+    pub live_changes: bool,
+    /// The `interactive_reserve` user setting.
+    pub interactive_reserve: bool,
     /// The `local_slots` user setting.
     pub local_slots: Option<u32>,
 }
@@ -724,6 +728,8 @@ fn run_now_with(
             plan_streaming: false,
             local_priority: args.local_priority,
             local_slots: args.local_slots,
+            live_changes: args.live_changes,
+            interactive_reserve: args.interactive_reserve,
             edits: Default::default(),
         },
     );
@@ -1183,6 +1189,8 @@ mod tests {
             worktrees: kgraf_host::WorktreeRetention::default(),
             local_priority: None,
             local_slots: None,
+            live_changes: false,
+            interactive_reserve: false,
         }
     }
 

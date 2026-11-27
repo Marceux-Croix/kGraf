@@ -28,7 +28,7 @@
 //! failure at any step returns [`Error`]; nothing is substituted.
 
 use crate::assembler::{AttemptAssembler, ResolverOverride, RouteParts, route_envs};
-use crate::config::{Limiters, RouteSpec, RunConfig, limiters, read_prices, split_route};
+use crate::config::{Limiters, RouteSpec, RunConfig, limiters_reserving, read_prices, split_route};
 use crate::error::{Error, NotReady, Result, ResultExt};
 use crate::gates::{CommandGateRunner, GATE_OUTPUT_CAP, discover_validation_commands};
 use crate::verifier::CommandVerifier;
@@ -584,7 +584,14 @@ impl Host {
             .lift()?;
         let context = config.context().lift()?;
         let (planner, used) = config.planner_and_used()?;
-        let limiters = limiters(&config.rate_limits, &used, store_path)?;
+        let limiters = limiters_reserving(
+            &config.rate_limits,
+            &used,
+            store_path,
+            // Decision 0100: the last request of a burst is held for the
+            // user's own calls; written to the shared row.
+            config.interactive_reserve.unwrap_or(false),
+        )?;
         config.check_bounds()?;
         let orchestrator_config = OrchestratorConfig {
             step_budget: config.steps,
@@ -610,6 +617,10 @@ impl Host {
             }),
             // Decision 0100, section 3: one state for the host, since one
             // local server serves every run it starts. Off unless asked for.
+            // Decision 0100, section 4: flag or run file, then the user's
+            // setting. Off: every typed line is a note.
+            live_changes: config.live_changes.unwrap_or(false),
+            stay_attached: config.stay_attached.unwrap_or(false),
             local_priority: (config.local_priority == Some(true))
                 .then(|| SharedPriority::new(config.local_priority_config())),
             ..OrchestratorConfig::default()
@@ -2011,7 +2022,9 @@ impl Host {
                 shortfall_line.clone(),
                 refusal_directory.clone(),
             )
-            .with_skills(skill_directory.clone()),
+            .with_skills(skill_directory.clone())
+            // Kind `direct_change` only where live changes can act on it.
+            .with_direct_change(self.orchestrator_config.live_changes),
         ));
         // Decision 0089: the run's non-generative routes, each built with its
         // own credential. Their tools join every environment of the run (so the

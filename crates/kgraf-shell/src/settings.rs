@@ -451,6 +451,9 @@ impl RunLimitSliders {
             cache_layout: None,
             plan_streaming: None,
             local_priority: None,
+            live_changes: None,
+            stay_attached: None,
+            interactive_reserve: None,
             local_slots: None,
         }
     }
@@ -655,6 +658,16 @@ pub struct Settings {
     /// section 3): worker rounds wait while the planner or the box is
     /// answering. Off by default.
     pub local_priority: bool,
+    /// Take in the lines typed in the box while a run runs and apply them to
+    /// the plan (decision 0100, section 4); a worker may report a
+    /// `direct_change`. Off by default: every line is a note.
+    pub live_changes: bool,
+    /// A completed run stays open for the next change until the session is
+    /// closed. It acts only with live changes on. Off by default.
+    pub stay_attached: bool,
+    /// Keep the last request of a rate-limited route's burst for the user's
+    /// own calls (decision 0100). Off by default.
+    pub interactive_reserve: bool,
     /// The local server's parallel slots, as the user set the server up
     /// (`OLLAMA_NUM_PARALLEL`, the llama.cpp slot count). kGraf cannot read
     /// it. `None` is unknown, and the toggle above then cannot act.
@@ -712,6 +725,9 @@ impl Settings {
             // reach the run as an off, not as an unset.
             plan_streaming: Some(self.plan_streaming),
             local_priority: self.local_priority.then_some(true),
+            live_changes: self.live_changes.then_some(true),
+            stay_attached: self.stay_attached.then_some(true),
+            interactive_reserve: self.interactive_reserve.then_some(true),
             local_slots: self.local_slots,
             ..self.limits.user_limits()
         }
@@ -747,6 +763,9 @@ impl Default for Settings {
             cache_layout: false,
             plan_streaming: true,
             local_priority: false,
+            live_changes: false,
+            stay_attached: false,
+            interactive_reserve: false,
             local_slots: None,
             routes: Vec::new(),
         }
@@ -851,6 +870,12 @@ struct SettingsFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     local_priority: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    live_changes: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stay_attached: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interactive_reserve: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     local_slots: Option<u32>,
     /// `[[routes]]`: provider, model and kind per route. No key field exists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -926,6 +951,9 @@ impl Settings {
         settings.cache_layout = user.cache_layout.unwrap_or(false);
         settings.plan_streaming = user.plan_streaming.unwrap_or(true);
         settings.local_priority = user.local_priority.unwrap_or(false);
+        settings.live_changes = user.live_changes.unwrap_or(false);
+        settings.stay_attached = user.stay_attached.unwrap_or(false);
+        settings.interactive_reserve = user.interactive_reserve.unwrap_or(false);
         settings.local_slots = user.local_slots;
         settings.limits = RunLimitSliders::from_user_limits(user);
         if let Some(a) = file.appearance {
@@ -1024,6 +1052,9 @@ impl Settings {
             cache_layout: self.cache_layout.then_some(true),
             plan_streaming: Some(self.plan_streaming),
             local_priority: self.local_priority.then_some(true),
+            live_changes: self.live_changes.then_some(true),
+            stay_attached: self.stay_attached.then_some(true),
+            interactive_reserve: self.interactive_reserve.then_some(true),
             local_slots: self.local_slots,
             routes: self.routes.clone(),
         };
@@ -1669,6 +1700,60 @@ mod tests {
         let loaded = Settings::load(&path).expect("load");
         assert!(loaded.local_priority);
         assert_eq!(loaded.run_limits().local_priority, Some(true));
+    }
+
+    /// The live-change switches: off and absent from a saved file by default;
+    /// on, each round-trips through the file the command line reads and
+    /// reaches every run the app starts. A key the app does not know about
+    /// would be dropped at the next save, so each one is carried here.
+    #[test]
+    fn the_live_change_toggles_default_off_round_trip_and_reach_the_run_limits() {
+        let fresh = Settings::from_toml_str("").expect("valid");
+        assert!(!fresh.live_changes && !fresh.stay_attached && !fresh.interactive_reserve);
+        let limits = fresh.run_limits();
+        assert_eq!(
+            (
+                limits.live_changes,
+                limits.stay_attached,
+                limits.interactive_reserve
+            ),
+            (None, None, None)
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.toml");
+        Settings::default().save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        for key in ["live_changes", "stay_attached", "interactive_reserve"] {
+            assert!(!text.contains(key), "{key} is absent while off");
+        }
+        let on = Settings {
+            live_changes: true,
+            stay_attached: true,
+            interactive_reserve: true,
+            ..Settings::default()
+        };
+        on.save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let user = kgraf_host::limits::UserLimits::from_toml_str(&text).expect("host reads it");
+        assert_eq!(
+            (
+                user.live_changes,
+                user.stay_attached,
+                user.interactive_reserve
+            ),
+            (Some(true), Some(true), Some(true))
+        );
+        let loaded = Settings::load(&path).expect("load");
+        assert!(loaded.live_changes && loaded.stay_attached && loaded.interactive_reserve);
+        let limits = loaded.run_limits();
+        assert_eq!(
+            (
+                limits.live_changes,
+                limits.stay_attached,
+                limits.interactive_reserve
+            ),
+            (Some(true), Some(true), Some(true))
+        );
     }
 
     /// The slot count beside the interactive-priority toggle: unset by default

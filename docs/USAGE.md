@@ -174,6 +174,8 @@ overwrites a node you changed.
 | `--plan-streaming`, `--no-plan-streaming` | off (on in the app) | While the first plan streams, start its first contract that depends on nothing as soon as the planner has written it. See [Start work while the plan streams](#start-work-while-the-plan-streams). Also the run file key `plan_streaming` and the `plan_streaming` user setting (Settings > General > "Start work while the plan streams", on by default). |
 | `--local-priority`, `--no-local-priority` | off | When the planner and the workers use one local model server, a worker round waits at its boundary while the plan or the box is answering, and with 5 or more server slots one slot stays free while you are typing. See [Answer first on a shared local server](#answer-first-on-a-shared-local-server). Also the run file key `local_priority` and the `local_priority` user setting (Settings > General > "Answer me first on a shared local server"). |
 | `--local-slots N` | unknown | The local server's parallel slots, as you set them on the server (`OLLAMA_NUM_PARALLEL`, the llama.cpp slot count). kGraf cannot read it. Unset, local priority stays off; the run says so when it starts (a notice, and a warning on standard error for the command line), and the run report says so again. Also the run file key `local_slots` and the `local_slots` user setting (Settings > General, "Server slots"). |
+| `--live-changes`, `--no-live-changes` | off | Take in the lines typed while the run runs and apply them to the plan between loop steps, and let a worker report a `direct_change`. Off, every line is a note and a worker is offered two kinds of report. See [Change a run while it works](#change-a-run-while-it-works). Also the run file key `live_changes` and the `live_changes` user setting (Settings > General > "Apply what I type to a running plan"). A `kgraf schedule run-now` run takes the user setting only. |
+| `--interactive-reserve`, `--no-interactive-reserve` | off | On a route with `--rate-limit` and a burst of 5 or more, workers stop one request short of the burst, and the request left is for the calls a person waits on. The setting is written to the shared rate limit file, so it holds for every kGraf process on the route's key. Also the run file key `interactive_reserve` and the `interactive_reserve` user setting (Settings > General > "Keep one request free for me on a rate-limited route"). A `kgraf schedule run-now` run takes the user setting only. |
 | `--check-timeout SECS`, `--check-compile-timeout SECS` | 600, 600 | Limits for one contract-check test run and compile. |
 | `--keep-worktrees` | off | Keep every worker's worktree and build output. |
 | `--interactive` | off | Read notes and `?` status questions from stdin during the run, and answer a change's ask with y or n. A note is acknowledged as soon as it is saved, and a status question answered, even while the run waits on a planner call. |
@@ -691,8 +693,18 @@ route, refuses the file. Triage, re-grounding and planning requests are not chan
 
 ### Change a run while it works
 
-With live changes on (`live_changes` in the desktop app's box; off by default), a line you type
-while a run is open is routed by rule, never by a model:
+With live changes on (`--live-changes`, the run file key `live_changes`, or the `live_changes`
+user setting; off by default), a line you type while a run is open is routed by rule, never by a
+model. Precedence is the flag, then the run file, then the user setting, then off;
+`kgraf orchestrate` reads no run file, so there it is the flag, then the user setting. With live
+changes off, every line is a note and a worker cannot report a `direct_change`.
+
+A run that the desktop app starts can also stay open after its work is complete: the run file key
+`stay_attached`, or the `stay_attached` user setting (Settings > General > "Keep a finished run open
+for changes"). It acts only with live changes on, and `/close` ends it. A command-line run has no
+flag for it and always ends when its work is complete.
+
+The routing:
 
 | You type | It becomes |
 |---|---|
