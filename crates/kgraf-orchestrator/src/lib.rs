@@ -82,6 +82,7 @@ mod delta_stream_tests;
 pub mod demand;
 mod derive_interface;
 pub mod direct_change;
+mod direct_report_refusal;
 mod envelope;
 mod gates;
 mod guards;

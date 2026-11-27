@@ -695,11 +695,20 @@ impl RunLoop {
         // The kind is in every worker's schema for the whole run (one prefix,
         // decision 0043), so the report is judged here, per contract.
         let Some((message, text)) = newest else {
+            // The newest direct message to this contract, if one ended.
+            let ended = self
+                .record
+                .changes
+                .iter()
+                .rev()
+                .find(|c| {
+                    c.source == ChangeSource::Direct
+                        && direct_target(&c.text) == Some(contract)
+                        && !crate::direct_change::is_reconciliation(&c.text)
+                })
+                .map(|c| &c.state);
             return Ok(ContractReply::ShortfallInvalid(
-                "kind direct_change was refused: no direct message from the user is open for \
-                 your contract. Use kind permission or instructions if your brief cannot be \
-                 done as given; otherwise continue your contract as it is"
-                    .into(),
+                crate::direct_report_refusal::reply(ended),
             ));
         };
         let detail = kgraf_secrets::scrub_persist_owned(format!(
