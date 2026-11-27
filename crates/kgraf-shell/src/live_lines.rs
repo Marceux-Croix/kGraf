@@ -130,10 +130,7 @@ fn dispatch(model: &mut BoxModel, backend: &mut dyn BoxBackend, routed: Routed) 
             contract,
             text,
             now,
-        } => {
-            let text = if now { format!("/now {text}") } else { text };
-            model.send_line(backend, InboundKind::Direct, &format!("{contract} {text}"));
-        }
+        } => send_direct(model, backend, &contract, &text, now),
         Routed::Uncertain {
             case,
             text,
@@ -152,6 +149,24 @@ fn dispatch(model: &mut BoxModel, backend: &mut dyn BoxBackend, routed: Routed) 
             });
         }
     }
+}
+
+/// Send `text` straight to work node `contract`: `/now` interrupts the round in flight, and
+/// otherwise the text is injected at the worker's next boundary. The box's `/to` and the
+/// node composer share this one path into the orchestrator's intake.
+pub(crate) fn send_direct(
+    model: &mut BoxModel,
+    backend: &mut dyn BoxBackend,
+    contract: &str,
+    text: &str,
+    now: bool,
+) {
+    let text = if now {
+        format!("/now {text}")
+    } else {
+        text.to_owned()
+    };
+    model.send_line(backend, InboundKind::Direct, &format!("{contract} {text}"));
 }
 
 /// The user answered the card: `first` takes the preselected reading.

@@ -735,6 +735,21 @@ stopped, nothing it made is merged, and a new attempt starts from the branch tip
 what stopped the old one and without your text. Every message and its classification is in the
 change log and the trace.
 
+**The composer on a node.** Select a contract on the graph and the panel beside it shows a
+composer under the node's name. It sends the same message as `/to <contract> <text>`: Enter
+sends, Shift+Enter adds a line, and two chips choose how it reaches the worker, at its next
+boundary or by interrupting the round now. The composer is off, and says why, when the node's
+run is not the one open in this window or when live changes are off. A gate, a schedule and the
+run root have no composer. Text you wrote for one node is dropped when you select another, so it
+cannot reach a node it was not written for. A message to verified work becomes a follow-up
+through the plan change path.
+
+**The mark on a node.** A node that holds a direct message shows one small dot on the graph, and
+its label says the same in words. A ring means the message is open: it waits for the work or for
+a background reconciliation. A filled gray dot means it was answered: the node took it. A filled
+yellow dot means it was refused and needs you; the reason is in the box. A node with several
+messages shows the most urgent state and the count. The mark goes away when the contract closes.
+
 ### A contract's own check
 
 With `--own-checks` (Settings > General > "Let a contract carry its own check"), the planner may

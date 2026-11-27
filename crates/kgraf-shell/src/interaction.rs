@@ -468,6 +468,12 @@ pub struct Interaction {
     order_previous: Option<Vec<String>>,
     /// The plan overlay changed since the galaxy last took it.
     plan_dirty: bool,
+    /// The composer on a selected work node (direct messages to its work).
+    pub node_composer: crate::node_composer::NodeComposer,
+    /// The direct-message marks of the shown runs, as `take_plan` last derived them,
+    /// and whether the galaxy has not taken them yet.
+    direct_marks: HashMap<String, kgraf_galaxy::DirectMark>,
+    direct_marks_new: bool,
     /// A run root node was just selected: the box takes keyboard focus on the
     /// next frame, since the root is where the user talks to the orchestrator.
     focus_box: bool,
@@ -581,6 +587,9 @@ impl Interaction {
             order_run: None,
             order_previous: None,
             plan_dirty: true,
+            node_composer: crate::node_composer::NodeComposer::default(),
+            direct_marks: HashMap::new(),
+            direct_marks_new: false,
             focus_box: false,
             asks_seen: Vec::new(),
             schedule_nodes: Vec::new(),
@@ -1039,10 +1048,24 @@ impl Interaction {
             n
         }));
         run_view::fold_presumed(&mut plan, &self.runs.runs, &self.runs.presumed);
+        // The direct-message marks come from the same records, and their words join the
+        // node labels, so the plan and the marks change together.
+        let marks = crate::direct_marks::derive(&self.runs.runs);
+        crate::direct_marks::label_nodes(&mut plan, &marks);
+        if marks != self.direct_marks {
+            self.direct_marks = marks;
+            self.direct_marks_new = true;
+        }
         Some((
             plan,
             run_view::agent_notes(&self.runs.runs, &self.corpus, &asks),
         ))
+    }
+
+    /// The direct-message marks, when they changed since the last call. Derived by
+    /// `take_plan`, so take the plan first.
+    pub fn take_direct_marks(&mut self) -> Option<HashMap<String, kgraf_galaxy::DirectMark>> {
+        std::mem::take(&mut self.direct_marks_new).then(|| self.direct_marks.clone())
     }
 
     /// The calls made for each work node of the shown runs, from the host's
@@ -1731,6 +1754,51 @@ mod tests {
         assert!(i.take_plan().is_none(), "the same nodes do not mark it");
         i.set_schedule_nodes(vec![node("nightly: held for you (disabled: y)")]);
         assert!(i.take_plan().is_some());
+    }
+
+    /// A direct message in a run's change log marks its node, the node's label says it
+    /// in words, and the mark goes away once the contract closes.
+    #[test]
+    fn a_direct_message_marks_its_node_until_the_contract_closes() {
+        use crate::run_view::tests::{contract, stored};
+        use kgraf_orchestrator::delta::{ChangeSource, RecordedChange};
+        let ctx = egui::Context::default();
+        let mut i = Interaction::new(&ctx, None, None);
+        let mut r = kgraf_orchestrator::RunStateRecord::new(kgraf_core::RunId::new("r1"), "go", 1);
+        r.open_contracts.push(contract(
+            "c1",
+            kgraf_orchestrator::ContractStatus::Dispatched,
+            &["w1"],
+        ));
+        r.changes.push(RecordedChange::received(
+            1,
+            ChangeSource::Direct,
+            "[to contract c1] use tabs",
+            None,
+            0,
+            0,
+        ));
+        i.runs.runs = vec![stored(r.clone())];
+        i.plan_dirty = true;
+        let (plan, _) = i.take_plan().expect("marked");
+        let node = plan.iter().find(|n| n.key == "r1/c1").expect("node");
+        assert!(
+            node.label.contains("1 direct message: open"),
+            "{}",
+            node.label
+        );
+        let marks = i.take_direct_marks().expect("new marks");
+        assert_eq!(marks["r1/c1"].state, kgraf_galaxy::DirectState::Open);
+        assert!(i.take_direct_marks().is_none(), "taken once");
+        // The contract is verified: the message is closed with it.
+        r.open_contracts.clear();
+        r.verified_contracts.push("c1".into());
+        r.changes[0].state = kgraf_orchestrator::delta::ChangeState::Applied;
+        i.runs.runs = vec![stored(r)];
+        i.plan_dirty = true;
+        let (plan, _) = i.take_plan().expect("marked again");
+        assert!(plan.iter().all(|n| !n.label.contains("direct message")));
+        assert_eq!(i.take_direct_marks().expect("cleared"), HashMap::new());
     }
 
     #[test]

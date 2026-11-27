@@ -142,6 +142,8 @@ pub struct ProjectView {
     timings: ProjectTimings,
     /// The plan overlay as last given; reapplied after a reload replaces the model.
     plan: Vec<PlanNode>,
+    /// The direct-message marks by work-node key, as the shell last gave them.
+    direct: HashMap<String, crate::direct_marks::DirectMark>,
     /// Counts changes to the model, so a reader's derived index knows when to
     /// rebuild (the search index).
     generation: u64,
@@ -216,6 +218,7 @@ impl ProjectView {
             fold_state_error: error,
             timings: ProjectTimings::default(),
             plan: Vec::new(),
+            direct: HashMap::new(),
             generation: 0,
             agent_notes: HashMap::new(),
             work_traces: HashMap::new(),
@@ -493,6 +496,20 @@ impl ProjectView {
         self.apply_plan();
     }
 
+    /// Sets the direct-message marks: a work node's key to the state of the messages the
+    /// user sent straight to it. Drawn on the node (see `direct_marks`).
+    pub fn set_direct_marks(&mut self, marks: HashMap<String, crate::direct_marks::DirectMark>) {
+        if marks != self.direct {
+            self.direct = marks;
+            self.generation += 1;
+        }
+    }
+
+    /// The direct-message marks as last set.
+    pub fn direct_marks(&self) -> &HashMap<String, crate::direct_marks::DirectMark> {
+        &self.direct
+    }
+
     /// Folds a session graph into the model (decision 0067): a session
     /// diamond for a lease-less session, `spawned` and `connection` overlay edges, and
     /// a subagent's fold placement. The caller (the shell's `session_feed`) already
@@ -722,6 +739,7 @@ impl ProjectView {
                     labels::draw(ui, r, view.galaxy(), &labels, palette.text_halo);
                     let galaxy = view.galaxy();
                     crate::work_marks::draw(ui, r, galaxy, model, &palette);
+                    crate::direct_marks::draw(ui, r, galaxy, model, &self.direct, &palette);
                     // Recomputed only when the graph, the fold or the selection (which
                     // draws a folded node) changed: O(edges).
                     let key = (

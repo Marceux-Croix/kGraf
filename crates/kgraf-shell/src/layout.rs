@@ -599,6 +599,9 @@ impl ShellApp {
             {
                 g.set_plan(plan);
                 g.set_agent_notes(notes);
+                if let Some(marks) = i.take_direct_marks() {
+                    g.set_direct_marks(marks);
+                }
             }
             // The calls behind each work node (their summary and trace), from the ledger.
             if let (Some(g), Some(i)) = (proj.galaxy.as_mut(), proj.interaction.as_mut())
@@ -1733,6 +1736,20 @@ impl ShellApp {
         // Skipped for an agent's own session: `show_session` above already
         // drew its transcript (see that call's own comment).
         if !is_agent_session {
+            // A selected contract's own composer, drawn before the transcript so the
+            // transcript takes the height that is left (the session view does the same).
+            if let Some(key) = selected.work.as_deref() {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin {
+                        left: 16,
+                        right: 16,
+                        top: 0,
+                        bottom: 4,
+                    })
+                    .show(ui, |ui| {
+                        crate::node_composer::show_selected(i, ui, p, key);
+                    });
+            }
             egui::Frame::new()
                 .inner_margin(egui::Margin {
                     left: 16,
