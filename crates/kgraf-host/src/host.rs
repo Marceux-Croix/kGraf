@@ -1852,8 +1852,15 @@ impl Host {
         let workspaces = Arc::new(
             GitWorkspaces::new(manager.clone(), merge_back.clone())
                 .with_retention(self.worktree_retention())
-                .with_permissions(self.permissions.clone()),
+                .with_permissions(self.permissions.clone())
+                .with_trace_file(
+                    self.state
+                        .join("runs")
+                        .join(run.as_str())
+                        .join("trace.jsonl"),
+                ),
         );
+        workspaces.warm_spare();
         let read_denies = state_read_denies(
             &self.state,
             None,
@@ -3418,6 +3425,7 @@ impl RunEnd {
                 }
                 Ok(swept)
             });
+        self.workspaces.close_spare();
         let kept = self.workspaces.kept_worktrees();
         let tidied = self.workspaces.manager.tidy().lift();
         Housekeeping {

@@ -157,6 +157,7 @@ pub mod user_routes;
 mod vacuous_verify;
 mod verifier;
 pub mod worker;
+mod workspace_spare;
 mod workspaces;
 
 pub use config::{ModelRouteSpec, RouteSpec, RunConfig, WorktreeRetention};
@@ -177,3 +178,5 @@ mod deps_gate_tests;
 mod e2e_rt;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod workspace_spare_tests;

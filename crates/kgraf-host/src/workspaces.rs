@@ -3,6 +3,7 @@
 
 use crate::config::WorktreeRetention;
 use crate::error::{Error, Result, ResultExt};
+use crate::workspace_spare::SpareKeeper;
 use kgraf_graph::GraphStore;
 use kgraf_orchestrator::{
     ChildMerge, Integration, OpenContract, PrepareFailure, RunStore, Workspaces,
@@ -496,6 +497,11 @@ pub(crate) struct GitWorkspaces {
     /// [`Workspaces::integration_view`] call. An async lock: the call holds
     /// it while git moves the tree, so two callers never move it at once.
     view: tokio::sync::Mutex<Option<IntegrationView>>,
+    /// The run's spare worktree: claimed by `prepare`, refilled after each
+    /// claim, removed when the run closes or this value drops.
+    spare: Arc<SpareKeeper>,
+    /// The run's trace file, for the spare-claim notices.
+    trace_file: Option<PathBuf>,
 }
 
 /// A detached worktree at the integration tip that the graph reads merged
@@ -580,10 +586,13 @@ impl Problems {
 
 impl GitWorkspaces {
     pub(crate) fn new(manager: Arc<WorkspaceManager>, merge_back: Arc<MergeBack>) -> Self {
+        let problems = Problems::default();
         Self {
             retention: WorktreeRetention::default(),
             permissions: Arc::new(kgraf_tools::PermissionControl::manual()),
-            problems: Problems::default(),
+            spare: Arc::new(SpareKeeper::new(manager.clone(), problems.clone())),
+            trace_file: None,
+            problems,
             manager,
             merge_back,
             live: Mutex::new(BTreeMap::new()),
@@ -606,6 +615,52 @@ impl GitWorkspaces {
     pub(crate) fn with_permissions(mut self, control: Arc<kgraf_tools::PermissionControl>) -> Self {
         self.permissions = control;
         self
+    }
+
+    /// Start making the spare worktree at the integration tip, off this
+    /// thread. Called when the run's workspaces open; a repository under the
+    /// sandbox's size threshold keeps none.
+    pub(crate) fn warm_spare(&self) {
+        match self.merge_back.integration_tip() {
+            Ok(tip) => self.spare.refill(tip),
+            Err(e) => self.problem(format!("the spare worktree was not started: {e}")),
+        }
+    }
+
+    /// Remove the spare, stop refilling, and write the claim notices to the
+    /// trace (run close, host shutdown).
+    pub(crate) fn close_spare(&self) {
+        self.spare.close();
+        self.write_spare_trace();
+    }
+
+    /// The spare-claim lines recorded since the last call.
+    pub(crate) fn take_spare_trace(&self) -> Vec<crate::workspace_spare::ClaimLine> {
+        self.spare.take_trace_lines()
+    }
+
+    /// Where the run's trace file is. At close, the claim lines are appended
+    /// to it as notices.
+    pub(crate) fn with_trace_file(mut self, path: PathBuf) -> Self {
+        self.trace_file = Some(path);
+        self
+    }
+
+    /// Append the recorded claim lines to the run's trace file, one notice
+    /// each. Called when the run is over, so the orchestrator has no writer
+    /// open. A failure is a problem for the run's report, never dropped.
+    fn write_spare_trace(&self) {
+        let lines = self.take_spare_trace();
+        let Some(path) = self.trace_file.as_deref().filter(|_| !lines.is_empty()) else {
+            return;
+        };
+        let written = crate::workspace_spare::append_notices(path, &lines);
+        if let Err(e) = written {
+            self.problem(format!(
+                "the spare worktree claims were not written to {}: {e}",
+                path.display()
+            ));
+        }
     }
 
     fn bypass_git_files(&self) -> bool {
@@ -898,6 +953,7 @@ impl Workspaces for GitWorkspaces {
         }
         let manager = self.manager.clone();
         let merge_back = self.merge_back.clone();
+        let spare = self.spare.clone();
         let name = worker.to_string();
         let pinned = contract.base.clone();
         let tests = contract.interface_tests.clone();
@@ -908,13 +964,19 @@ impl Workspaces for GitWorkspaces {
                 Some(b) => b,
                 None => merge_back.integration_tip().map_err(|e| e.to_string())?,
             };
-            let ws = manager
+            let ws = spare
                 .create(&WorkspaceSpec {
                     name: &name,
                     base: &base,
                     branch: None,
                 })
                 .map_err(|e| e.to_string())?;
+            // The next spare, at the tip as it is now: a claim at another
+            // base (a remediation's, or after a merge moved the tip) is made
+            // fresh, and this refill replaces the old spare.
+            if let Ok(tip) = merge_back.integration_tip() {
+                spare.refill(tip);
+            }
             // The producer's contract tests, in its tree from the start. The
             // verifier writes them again, so this is for the worker to read
             // and run, not what the gate trusts.
