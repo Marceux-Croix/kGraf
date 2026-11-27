@@ -906,6 +906,42 @@ async fn the_users_no_cuts_the_started_contract_uncounted() {
     );
 }
 
+/// A started contract that has finished and waits for its change's card runs
+/// no worker, so it holds no worker slot: only `a`, whose worker still runs,
+/// does. After the yes the held contract merges all the same and nothing is
+/// left in flight.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_finished_contract_frees_its_slot_and_still_merges_after_the_yes() {
+    let l = live_at_card().await;
+    assert_eq!(
+        l.p.admission.gate().in_flight(),
+        (1, 1),
+        "only a's running worker holds a slot while d1.b waits"
+    );
+    let card = l.desk.pending_change().expect("card");
+    l.desk.answer_change(card.number, true).expect("answer");
+    l.hold.add_permits(16);
+    let report = bounded(l.run).await.expect("join").expect("run");
+    assert_eq!(report.status, RunStatus::Completed, "{report:?}");
+    assert!(record(&l.p).is_verified("d1.b"));
+    assert_eq!(l.p.admission.gate().in_flight(), (0, 0));
+}
+
+/// The same held contract, after the no: its slot was already back, it is cut
+/// cleanly, and no slot is released twice or left held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_finished_contract_is_cut_cleanly_after_the_no() {
+    let l = live_at_card().await;
+    assert_eq!(l.p.admission.gate().in_flight(), (1, 1));
+    let card = l.desk.pending_change().expect("card");
+    l.desk.answer_change(card.number, false).expect("answer");
+    l.hold.add_permits(16);
+    let report = bounded(l.run).await.expect("join").expect("run");
+    assert_eq!(report.status, RunStatus::Completed, "{report:?}");
+    assert_cut(&l.p, "d1.b");
+    assert_eq!(l.p.admission.gate().in_flight(), (0, 0));
+}
+
 /// A session closed while the card waits applies no further change: once
 /// nothing runs, the started contract and its held merge are cut, not
 /// counted, before the run's end is read. The run ends as it would with no

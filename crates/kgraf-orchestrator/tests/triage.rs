@@ -348,11 +348,17 @@ async fn an_early_worker_verifies_but_merges_only_after_the_answer() {
         p.verifier.started.load(Ordering::SeqCst) >= 1
     })
     .await;
+    // The finished worker waits for the answer without a worker slot.
+    until("the held early contract returned its slot", || {
+        p.admission.gate().in_flight() == (0, 0)
+    })
+    .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     release.store(true, Ordering::SeqCst);
     let report = bounded(run).await.expect("join").expect("run");
     assert_eq!(report.status, RunStatus::Completed, "{report:?}");
     assert_eq!(report.verified, vec!["c1".to_owned()]);
+    assert_eq!(p.admission.gate().in_flight(), (0, 0));
     assert_eq!(kind(&p, "triage"), 1);
     assert_eq!(kind(&p, "decompose"), 0);
     let trace = trace_of(&p).await;

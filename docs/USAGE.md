@@ -599,7 +599,8 @@ condition that is not met is in the trace as a notice that starts with `plan str
 What the early contract can and cannot do:
 
 - It merges only after the whole change is applied. It may finish its work meanwhile, for example
-  while the change waits on its card.
+  while the change waits on its card. A finished contract that waits holds no worker slot, so
+  other contracts can start meanwhile.
 - When the whole answer adds the contract exactly as it was written, the change applies with that
   contract as its add: its worker goes on. When the answer changes it or drops it, the worker is
   stopped, its worktree and leases are released, what it used is recorded, and the cut is counted.

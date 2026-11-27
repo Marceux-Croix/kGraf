@@ -487,11 +487,18 @@ impl RunLoop {
     pub(super) async fn hold_merge_for_delta(
         &mut self,
         contract: OpenContract,
-        flight: InFlight,
+        mut flight: InFlight,
     ) -> Result<Option<(OpenContract, InFlight)>, OrchestratorError> {
         let Some(number) = waiting_change(&self.record.changes, &contract.contract) else {
             return Ok(Some((contract, flight)));
         };
+        // The worker has ended, so the flight runs nothing while it waits:
+        // its slot goes back now, and other contracts may start. The merge
+        // path and a cut need no slot (`return_holds` and the flight's drop
+        // both find none and do nothing).
+        if let Some(a) = flight.admitted.take() {
+            self.s.admission.gate().release(a);
+        }
         let id = contract.contract.clone();
         self.delta_rt
             .stream

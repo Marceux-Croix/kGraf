@@ -856,7 +856,7 @@ impl RunLoop {
     pub(super) async fn hold_merge_for_triage(
         &mut self,
         contract: OpenContract,
-        flight: InFlight,
+        mut flight: InFlight,
     ) -> Result<Option<(OpenContract, InFlight)>, OrchestratorError> {
         // Held while stopping too: an early worker never merges without the
         // answer. A stop cancels it instead (`stop_triage`).
@@ -864,6 +864,12 @@ impl RunLoop {
             self.triage_pending() && self.early_contract() == Some(contract.contract.as_str());
         if !held {
             return Ok(Some((contract, flight)));
+        }
+        // The worker has ended, so the flight runs nothing while it waits:
+        // its slot goes back now (as a contract held for a change card's
+        // answer does), and the merge or the stop needs none.
+        if let Some(a) = flight.admitted.take() {
+            self.s.admission.gate().release(a);
         }
         let detail = format!(
             "contract {} finished; its merge waits for the triage answer",
