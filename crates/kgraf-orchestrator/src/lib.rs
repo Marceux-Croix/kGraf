@@ -42,8 +42,6 @@
 //!   worktree and indexed from there (0026, 0028).
 //! - `waits.rs`: the one-line status; a lease wait, a dependency block, a gate
 //!   block and a capacity hold are distinct states in the record and the trace.
-//! - `partition.rs`: partition precision, recall, pair safety, low-confidence
-//!   share and serialization against known write sets, measured separately.
 //!
 //! Written new, with the search recorded in each module: work-block sizing from the
 //! ledger, the plan and grounding prompts, the loop-shape detector, the run store.
@@ -101,7 +99,6 @@ mod orchestrator;
 mod outside_error;
 mod own_check;
 pub mod pairing;
-mod partition;
 mod placeholder;
 mod plan;
 mod plan_chain;
@@ -216,11 +213,6 @@ pub use orchestrator::{
 };
 pub use orchestrator::{
     LAND_LEASE_TTL_MS, LandLease, take_run_lease_for_land, take_run_lease_for_land_with_ttl,
-};
-pub use partition::{
-    CONFIDENT, CauseScore, GraphPredictor, MissCause, PairScore, PartitionReport,
-    SerializationScore, TaskTruth, WriteSetScore, measure, random_predictions, score_causes,
-    score_pairs, score_serialization, score_write_sets,
 };
 pub use plan::{
     ContractSpec, CostBasis, Decomposer, DeltaOutput, DeltaRequest, GroundOutput, GroundRequest,

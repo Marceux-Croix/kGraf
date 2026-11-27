@@ -1,0 +1,17 @@
+[package]
+name = "kgraf-partition-bench"
+version.workspace = true
+description = "Partition measurement: precision, recall, pair safety and serialization of a predicted write partition against known write sets. Not part of the run path."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+kgraf-graph = { path = "../kgraf-graph" }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

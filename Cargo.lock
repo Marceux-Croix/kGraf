@@ -3588,6 +3588,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kgraf-partition-bench"
+version = "0.7.8"
+dependencies = [
+ "kgraf-graph",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kgraf-provider"
 version = "0.7.8"
 dependencies = [

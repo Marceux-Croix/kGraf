@@ -41,6 +41,8 @@ members = [
     # set): feeds kgraf-core's ProfileStore with Source::Bench tallies, per
     # decision 0075's seam.
     "crates/kgraf-bench-briefs",
+    # Partition measurement against known write sets; not on the run path.
+    "crates/kgraf-partition-bench",
     # Terminal-Bench bridge: the concrete ExternalExecutor that talks to a Python
     # Harbor shim. Not part of the shipped app; `publish = false` in its own
     # manifest.

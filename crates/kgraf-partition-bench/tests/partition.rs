@@ -1,5 +1,5 @@
 //! Instrument check for partition acceptance: the measuring
-//! code in `partition.rs` run end to end on a small constructed fixture.
+//! code in `src/lib.rs` run end to end on a small constructed fixture.
 //!
 //! **This is not evidence about the partition.** The fixture and the predictor
 //! were written by the same author, the task set is ten tasks, and nothing here
@@ -13,7 +13,7 @@
 //! `tasks.json` note for what that does and does not show).
 
 use kgraf_graph::{GraphStore, Indexer};
-use kgraf_orchestrator::{
+use kgraf_partition_bench::{
     GraphPredictor, MissCause, PartitionReport, TaskTruth, measure, random_predictions,
 };
 use std::collections::BTreeSet;
