@@ -864,11 +864,46 @@ pub struct DeltaRules<'a> {
     pub own_checks: Option<&'a kgraf_tools::permissions::PermissionSettings>,
 }
 
+/// A rule's refusal of an answer, with the contracts it is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub why: String,
+    /// The contracts the refusal is about, as the rule that refused found
+    /// them (by id, never read back from `why`); empty when it is about the
+    /// answer as a whole. A plan check that reports text only is tried again
+    /// without the change's streamed contract: when the answer then passes,
+    /// that contract is the one named.
+    pub contracts: Vec<String>,
+}
+
+impl Refusal {
+    /// A refusal of the answer as a whole.
+    pub fn whole(why: impl Into<String>) -> Self {
+        Self {
+            why: why.into(),
+            contracts: Vec::new(),
+        }
+    }
+
+    /// A refusal about contract `id`.
+    pub fn of(id: &str, why: impl Into<String>) -> Self {
+        Self {
+            why: why.into(),
+            contracts: vec![id.to_owned()],
+        }
+    }
+
+    /// Whether the refusal is about contract `id`.
+    pub fn names(&self, id: &str) -> bool {
+        self.contracts.iter().any(|c| c == id)
+    }
+}
+
 /// Why an answer is not applied.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotApplied {
     /// A rule refused it: re-asked once, quoting the reason.
-    Refused(String),
+    Refused(Refusal),
     /// The plan moved since the snapshot: re-asked once, quoting each
     /// conflict.
     Conflict(Vec<String>),
@@ -1060,7 +1095,7 @@ pub fn prepare(
     if !conflicts.is_empty() {
         return Err(NotApplied::Conflict(conflicts));
     }
-    let refused = |e: crate::plan::PlanError| NotApplied::Refused(e.to_string());
+    let refused = |e: crate::plan::PlanError| NotApplied::Refused(Refusal::whole(e.to_string()));
     // A contract's own check is kept only with own checks on: with them off
     // a `check` the planner wrote is dropped, never stored to run later.
     let keep_check = |mut s: ContractSpec| {
@@ -1069,8 +1104,32 @@ pub fn prepare(
         }
         s
     };
+    // The raw adds, kept only when the change streamed a contract: the
+    // counterfactual below needs them, and an answer that started nothing
+    // pays no copy.
+    let raw_adds = change.streamed.is_some().then(|| adds.clone());
     let adds: Vec<ContractSpec> = crate::plan::sanitize_plan(adds)
-        .map_err(refused)?
+        .map_err(|e| {
+            // Text only: the streamed add is the cause when the other adds
+            // pass without it.
+            let cause =
+                change
+                    .streamed
+                    .as_ref()
+                    .zip(raw_adds.as_ref())
+                    .filter(|(streamed, adds)| {
+                        let others: Vec<ContractSpec> = adds
+                            .iter()
+                            .filter(|raw| !is_streamed_add(raw, streamed, change.number))
+                            .cloned()
+                            .collect();
+                        others.len() < adds.len() && crate::plan::sanitize_plan(others).is_ok()
+                    });
+            NotApplied::Refused(Refusal {
+                why: e.to_string(),
+                contracts: cause.map(|(c, _)| c.id.clone()).into_iter().collect(),
+            })
+        })?
         .into_iter()
         .map(keep_check)
         .collect();
@@ -1093,9 +1152,12 @@ pub fn prepare(
     for mut s in adds {
         s.id = format!("{prefix}{}", s.id);
         if !taken.insert(s.id.clone()) {
-            return Err(NotApplied::Refused(format!(
-                "added contract id `{}` is already taken in this run; choose another id",
-                s.id
+            return Err(NotApplied::Refused(Refusal::of(
+                &s.id,
+                format!(
+                    "added contract id `{}` is already taken in this run; choose another id",
+                    s.id
+                ),
             )));
         }
         rename_deps(&mut s.depends_on);
@@ -1115,8 +1177,9 @@ pub fn prepare(
     for op in changes {
         let id = crate::plan::sanitize_id(&op.id);
         if !touched.insert(id.clone()) {
-            return Err(NotApplied::Refused(format!(
-                "contract `{id}` is changed or removed twice in one answer"
+            return Err(NotApplied::Refused(Refusal::of(
+                &id,
+                format!("contract `{id}` is changed or removed twice in one answer"),
             )));
         }
         let mut spec = crate::plan::sanitize_plan(vec![op.spec])
@@ -1124,7 +1187,9 @@ pub fn prepare(
             .into_iter()
             .next()
             .map(keep_check)
-            .ok_or_else(|| NotApplied::Refused(format!("contract `{id}` has no spec")))?;
+            .ok_or_else(|| {
+                NotApplied::Refused(Refusal::of(&id, format!("contract `{id}` has no spec")))
+            })?;
         rename_deps(&mut spec.depends_on);
         if let Some(c) = record.contract(&id) {
             let old = spec_of(record, c);
@@ -1134,10 +1199,13 @@ pub fn prepare(
             } else {
                 let new_id = format!("{prefix}{id}");
                 if !taken.insert(new_id.clone()) {
-                    return Err(NotApplied::Refused(format!(
-                        "the new revision of `{id}` would take the id `{new_id}`, which is \
-                         already taken"
-                    )));
+                    return Err(NotApplied::Refused(Refusal {
+                        why: format!(
+                            "the new revision of `{id}` would take the id `{new_id}`, which is \
+                             already taken"
+                        ),
+                        contracts: vec![id.clone(), new_id.clone()],
+                    }));
                 }
                 spec.id = new_id.clone();
                 ops.push(Op::Supersede { id, new_id, spec });
@@ -1164,28 +1232,36 @@ pub fn prepare(
                 reshapes,
             });
         } else {
-            return Err(NotApplied::Refused(format!(
-                "contract `{id}` does not exist or is closed; change only contracts the plan \
-                 block lists as open or verified"
+            return Err(NotApplied::Refused(Refusal::of(
+                &id,
+                format!(
+                    "contract `{id}` does not exist or is closed; change only contracts the \
+                     plan block lists as open or verified"
+                ),
             )));
         }
     }
     for op in removes {
         let id = crate::plan::sanitize_id(&op.id);
         if !touched.insert(id.clone()) {
-            return Err(NotApplied::Refused(format!(
-                "contract `{id}` is changed or removed twice in one answer"
+            return Err(NotApplied::Refused(Refusal::of(
+                &id,
+                format!("contract `{id}` is changed or removed twice in one answer"),
             )));
         }
         if verified.contains(id.as_str()) {
-            return Err(NotApplied::Refused(format!(
-                "contract `{id}` is verified: verified work is not removed; change it instead \
-                 to get a follow-up"
+            return Err(NotApplied::Refused(Refusal::of(
+                &id,
+                format!(
+                    "contract `{id}` is verified: verified work is not removed; change it \
+                     instead to get a follow-up"
+                ),
             )));
         }
         if !open_ids.contains(id.as_str()) {
-            return Err(NotApplied::Refused(format!(
-                "contract `{id}` does not exist or is closed; remove only open contracts"
+            return Err(NotApplied::Refused(Refusal::of(
+                &id,
+                format!("contract `{id}` does not exist or is closed; remove only open contracts"),
             )));
         }
         ops.push(Op::Remove { id });
@@ -1198,7 +1274,7 @@ pub fn prepare(
             .find_map(|(s, c)| {
                 let writes: Vec<String> = s.writes.iter().map(|w| w.path.clone()).collect();
                 crate::shortfall::check_refusal(c, &writes, settings)
-                    .map(|why| format!("contract `{}`: {why}", s.id))
+                    .map(|why| Refusal::of(&s.id, format!("contract `{}`: {why}", s.id)))
             })
     {
         return Err(NotApplied::Refused(why));
@@ -1210,11 +1286,11 @@ pub fn prepare(
         .filter(|o| matches!(o, Op::Add(_) | Op::Followup { .. } | Op::Supersede { .. }))
         .count();
     if rules.max_contracts > 0 && new_contracts > rules.max_contracts {
-        return Err(NotApplied::Refused(format!(
+        return Err(NotApplied::Refused(Refusal::whole(format!(
             "the change makes {new_contracts} new contracts (added, follow-ups and new \
              revisions); at most {} are accepted per change",
             rules.max_contracts
-        )));
+        ))));
     }
     // Rule 4: the merged plan, open and added, with verified contracts as
     // external: only verified work can be depended on. A contract that was
@@ -1242,23 +1318,37 @@ pub fn prepare(
                 Closure::Superseded => "was split into other contracts",
                 Closure::Verified => "is closed",
             };
-            return Err(NotApplied::Refused(format!(
-                "contract `{}` depends on `{d}`, which {how} and was never verified; depend on \
-                 open or verified contracts only",
-                s.id
+            return Err(NotApplied::Refused(Refusal::of(
+                &s.id,
+                format!(
+                    "contract `{}` depends on `{d}`, which {how} and was never verified; depend \
+                     on open or verified contracts only",
+                    s.id
+                ),
             )));
         }
     }
     if !merged.is_empty() {
-        crate::plan::validate_plan_with(
-            &merged,
-            &external,
-            rules.roster,
-            rules.tools,
-            usize::MAX,
-            rules.bypass_git_files,
-        )
-        .map_err(refused)?;
+        let validate = |specs: &[ContractSpec], external: &BTreeSet<String>| {
+            crate::plan::validate_plan_with(
+                specs,
+                external,
+                rules.roster,
+                rules.tools,
+                usize::MAX,
+                rules.bypass_git_files,
+            )
+        };
+        validate(&merged, &external).map_err(|e| {
+            NotApplied::Refused(Refusal {
+                why: e.to_string(),
+                contracts: streamed_cause(&merged, change, |others, streamed| {
+                    let mut known = external.clone();
+                    known.insert(streamed.to_owned());
+                    others.is_empty() || validate(others, &known).is_ok()
+                }),
+            })
+        })?;
     }
     let class = classify(record, &ops);
     // Section 4: the orchestrator never throws verified work away with
@@ -1276,6 +1366,43 @@ pub fn prepare(
         )));
     }
     Ok(Prepared { ops, class, lost })
+}
+
+/// Whether `raw`, an add as the answer wrote it, is change `number`'s
+/// streamed contract: by id, since an add the sanitizer refuses has no form
+/// to compare.
+fn is_streamed_add(raw: &ContractSpec, streamed: &ContractSpec, number: u32) -> bool {
+    format!("d{number}.{}", crate::plan::sanitize_id(&raw.id)) == streamed.id
+}
+
+/// The cause of a refusal of `specs` that a plan check reported as text
+/// only: change `change`'s streamed contract, named, when `passes` says the
+/// other specs pass without it (its id given, to be taken as known); else
+/// none named. When the streamed contract is one of two causes (it and
+/// another contract break a rule only together), the others pass without it,
+/// so it is named: its later cut is then not counted against the planner
+/// route.
+pub(crate) fn streamed_cause(
+    specs: &[ContractSpec],
+    change: &RecordedChange,
+    passes: impl Fn(&[ContractSpec], &str) -> bool,
+) -> Vec<String> {
+    let Some(streamed) = change.streamed.as_ref() else {
+        return Vec::new();
+    };
+    if !specs.iter().any(|s| s.id == streamed.id) {
+        return Vec::new();
+    }
+    let others: Vec<ContractSpec> = specs
+        .iter()
+        .filter(|s| s.id != streamed.id)
+        .cloned()
+        .collect();
+    if passes(&others, &streamed.id) {
+        vec![streamed.id.clone()]
+    } else {
+        Vec::new()
+    }
 }
 
 fn op_spec(op: &Op) -> Option<&ContractSpec> {

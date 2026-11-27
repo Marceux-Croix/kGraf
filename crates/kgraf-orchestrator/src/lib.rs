@@ -110,6 +110,8 @@ mod placeholder;
 mod plan;
 mod plan_chain;
 mod plan_repo;
+// Whether a repository refusal of a change's plan is its streamed contract's doing.
+mod plan_repo_cause;
 mod plan_shapes;
 mod plan_stream;
 #[cfg(test)]

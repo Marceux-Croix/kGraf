@@ -161,6 +161,8 @@ pub use delta_hooks::{ChangeInput, Received};
 // cut of running work, the card that does not hold the loop, and staying
 // attached after the run completes.
 mod live_changes;
+// The timing of a change's rewrite of queued work and redirect of running work.
+mod live_latency;
 // A message the user sends straight to one work node (decision 0100, section 7a).
 mod direct_hooks;
 // Which intake row an inbound line becomes.

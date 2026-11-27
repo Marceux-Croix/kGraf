@@ -214,7 +214,7 @@ fn added_ids_take_the_change_prefix_and_a_collision_is_refused() {
         .plan_specs
         .insert("d1.x".into(), spec("d1.x", "q.rs", &[]));
     let refused = prep(&taken, vec![spec("x", "x.rs", &[])], Vec::new(), Vec::new());
-    assert!(matches!(refused, Err(NotApplied::Refused(why)) if why.contains("d1.x")));
+    assert!(matches!(refused, Err(NotApplied::Refused(r)) if r.why.contains("d1.x")));
 }
 
 /// Rule 3: a change on verified work is a follow-up that depends on it,
@@ -243,7 +243,7 @@ fn a_change_on_verified_work_is_a_follow_up_and_its_removal_is_refused() {
             why: String::new(),
         }],
     );
-    assert!(matches!(refused, Err(NotApplied::Refused(why)) if why.contains("verified")));
+    assert!(matches!(refused, Err(NotApplied::Refused(r)) if r.why.contains("verified")));
 }
 
 /// Rule 2 and the state table: an amendment of a running contract is a
@@ -410,11 +410,11 @@ fn the_merged_plan_is_checked_with_closed_ids_external_and_the_cap_per_change() 
     pinned.route = Some("gone".into());
     assert!(matches!(
         prep(&r, vec![pinned], Vec::new(), Vec::new()),
-        Err(NotApplied::Refused(why)) if why.contains("gone")
+        Err(NotApplied::Refused(r)) if r.why.contains("gone")
     ));
     assert!(matches!(
         prep(&r, vec![spec("z", "z.rs", &["nope"])], Vec::new(), Vec::new()),
-        Err(NotApplied::Refused(why)) if why.contains("nope")
+        Err(NotApplied::Refused(r)) if r.why.contains("nope")
     ));
     let roster = roster();
     let mut small_cap = rules(&roster, PermissionMode::Bypass);
@@ -427,7 +427,7 @@ fn the_merged_plan_is_checked_with_closed_ids_external_and_the_cap_per_change() 
         Vec::new(),
         &small_cap,
     );
-    assert!(matches!(two, Err(NotApplied::Refused(why)) if why.contains("at most 1")));
+    assert!(matches!(two, Err(NotApplied::Refused(r)) if r.why.contains("at most 1")));
 }
 
 /// Section 4: under Orchestrator decides, a change that supersedes verified
@@ -485,7 +485,7 @@ fn a_vacuous_own_check_is_refused_with_own_checks_on() {
         Vec::new(),
         &on,
     );
-    assert!(matches!(got, Err(NotApplied::Refused(why)) if why.contains("checks nothing")));
+    assert!(matches!(got, Err(NotApplied::Refused(r)) if r.why.contains("checks nothing")));
     s.check = Some("cargo test -p x".into());
     assert!(prepare(&r, &change(&r), vec![s], Vec::new(), Vec::new(), &on).is_ok());
 }
@@ -782,7 +782,7 @@ fn the_per_change_cap_counts_follow_ups_and_new_revisions() {
         &one,
     );
     assert!(
-        matches!(&got, Err(NotApplied::Refused(why)) if why.contains("2 new contracts")),
+        matches!(&got, Err(NotApplied::Refused(r)) if r.why.contains("2 new contracts")),
         "{got:?}"
     );
 }
@@ -803,7 +803,7 @@ fn depending_on_replaced_or_removed_work_is_refused_by_name() {
         Vec::new(),
     );
     assert!(
-        matches!(&got, Err(NotApplied::Refused(why)) if why.contains("`old`") && why.contains("replaced")),
+        matches!(&got, Err(NotApplied::Refused(r)) if r.why.contains("`old`") && r.why.contains("replaced")),
         "{got:?}"
     );
     assert!(prep(&r, vec![spec("x", "x.rs", &["v1"])], Vec::new(), Vec::new()).is_ok());

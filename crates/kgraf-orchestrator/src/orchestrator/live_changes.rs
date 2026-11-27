@@ -548,6 +548,9 @@ impl RunLoop {
         let Some(retry_after) = rate_limit_wait(error) else {
             return false;
         };
+        if !retry_within_ceiling(retry_after) {
+            return false;
+        }
         let mut retry = InteractiveRetry::new();
         let Some(wait) = retry.next_attempt(retry_after, RATE_LIMIT_RETRY_CEILING) else {
             return false;
@@ -721,6 +724,34 @@ fn released_cuts(
 /// named no retry-after.
 const RATE_LIMIT_RETRY_CEILING: Duration = Duration::from_secs(10);
 
+/// Whether the one further attempt can honor the vendor's retry-after within
+/// the ceiling. A retry-after past it would make the attempt early, against
+/// the vendor's word, and be refused again: the change is left pending at
+/// once instead, and said.
+fn retry_within_ceiling(retry_after: Option<Duration>) -> bool {
+    retry_after.is_none_or(|r| r <= RATE_LIMIT_RETRY_CEILING)
+}
+
+/// Why a rate-limited change is left pending, for the user: the vendor's
+/// wait when it named one, and that nothing retries it. `retried`: the one
+/// further attempt was made and limited too.
+pub(super) fn limited_pending_reason(retry_after: Option<Duration>, retried: bool) -> String {
+    let wait = match retry_after {
+        Some(w) => format!("the vendor asked to wait {:.1} s", w.as_secs_f64()),
+        None => "the vendor named no wait".to_owned(),
+    };
+    let why = if retried {
+        format!("its planner call was rate limited again after the one further attempt ({wait})")
+    } else {
+        format!(
+            "its planner call was rate limited and {wait}, longer than the {} s kGraf waits \
+             for a call you are waiting on, so no further attempt was made",
+            RATE_LIMIT_RETRY_CEILING.as_secs()
+        )
+    };
+    format!("{why}; the change stays pending until you send it again")
+}
+
 /// The wait of a rate-limited planner call, if `error` is one: the vendor's
 /// retry-after when it named one.
 pub(super) fn rate_limit_wait(error: &PlanError) -> Option<Option<Duration>> {
@@ -740,6 +771,34 @@ pub(super) fn rate_limit_wait(error: &PlanError) -> Option<Option<Duration>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pending_reason_names_the_wait_and_what_the_user_does() {
+        let past = limited_pending_reason(Some(Duration::from_millis(60_000)), false);
+        assert!(past.contains("wait 60.0 s"), "{past}");
+        assert!(past.contains("longer than the 10 s"), "{past}");
+        assert!(
+            past.ends_with("stays pending until you send it again"),
+            "{past}"
+        );
+        let again = limited_pending_reason(Some(Duration::from_secs(2)), true);
+        assert!(
+            again.contains("again after the one further attempt"),
+            "{again}"
+        );
+        assert!(again.contains("wait 2.0 s"), "{again}");
+        assert!(limited_pending_reason(None, true).contains("named no wait"));
+    }
+
+    #[test]
+    fn a_retry_after_past_the_ceiling_gets_no_early_attempt() {
+        assert!(retry_within_ceiling(None));
+        assert!(retry_within_ceiling(Some(Duration::from_secs(2))));
+        assert!(retry_within_ceiling(Some(RATE_LIMIT_RETRY_CEILING)));
+        assert!(!retry_within_ceiling(Some(
+            RATE_LIMIT_RETRY_CEILING + Duration::from_millis(1)
+        )));
+    }
 
     #[test]
     fn an_answer_kept_for_another_change_is_not_taken() {

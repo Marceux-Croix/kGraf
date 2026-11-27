@@ -69,13 +69,6 @@ pub fn adds_same_id(streamed: &ContractSpec, adds: &[ContractSpec], number: u32)
         .any(|raw| format!("d{number}.{}", crate::plan::sanitize_id(&raw.id)) == streamed.id)
 }
 
-/// Whether a refusal of the whole answer names the streamed contract: the
-/// final validation refused the answer because of it (an id it repeats, a
-/// rule it breaks with a later add), not for another add of the answer.
-pub fn refusal_names(why: &str, streamed: &ContractSpec) -> bool {
-    why.contains(&format!("`{}`", streamed.id))
-}
-
 /// The words a re-ask adds when the change has a live started contract.
 /// The re-ask's plan view does not show it ([`own_stream_view`]), so the
 /// planner is told what runs and is given the add as it wrote it, so that a

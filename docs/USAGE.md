@@ -605,8 +605,12 @@ What the early contract can and cannot do:
   stopped, its worktree and leases are released, what it used is recorded, and the cut is counted.
   An answer that is refused and asked again keeps it running until the new answer arrives, and is
   judged the same way. The re-ask tells the planner that the contract runs and gives its add as
-  written, so that the planner can keep it. When the refusal names the running contract itself
-  (for example, the answer adds its id twice), a cut that follows the re-ask is not counted.
+  written, so that the planner can keep it. When the refusal is the running contract's own doing,
+  a cut that follows the re-ask is not counted. kGraf decides this by the contract, not by the
+  refusal's words: a rule that names the contract it refused (for example, the answer adds its id
+  twice) names it; for a check that reports only a reason, the answer is checked again without the
+  running contract, and the contract is named when the answer then passes. So when the running
+  contract and another add break a rule only together, the running contract is named.
 - A change that is refused, or that you answer no to, stops it. So does a change left pending, a
   call that failed or was cut, a stop of the run, and a close of the session before the change
   applies. Only a cut the planner's answer or its rules caused counts against the route.
@@ -748,7 +752,10 @@ With live changes on (`--live-changes`, the run file key `live_changes`, or the 
 user setting; off by default), a line you type while a run is open is routed by rule, never by a
 model. Precedence is the flag, then the run file, then the user setting, then off;
 `kgraf orchestrate` reads no run file, so there it is the flag, then the user setting. With live
-changes off, every line is a note and a worker cannot report a `direct_change`.
+changes off, every line is a note and a worker cannot report a `direct_change`. With them on,
+every worker of the run is offered the `direct_change` report, so the tool list stays the same for
+the whole run; a report from a contract that has no direct message open is refused, and the worker
+is told to use another kind.
 
 A run that the desktop app starts can also stay open after its work is complete: the run file key
 `stay_attached`, or the `stay_attached` user setting (Settings > General > "Keep a finished run open
@@ -772,8 +779,14 @@ worker writes reaches that worker at its next boundary at once, before the plan 
 A queued or held contract is rewritten in place; a running one gets the new text as a redirect at
 its next boundary. A change that replaces or removes a running contract stops its worker, and the
 contract is closed and its worktree discarded only after the worker has ended; nothing the
-stopped worker made is verified or merged. When your permission mode asks, the card is shown and
-the run goes on meanwhile.
+stopped worker made is verified or merged. The stopped worker's call is counted as cancelled, with
+the usage it reported; a call stopped before any usage came is listed by `kgraf unreconciled`. A
+change to verified work becomes a follow-up contract that depends on it; the verified work stays
+merged. When your permission mode asks, the card is shown and the run goes on meanwhile.
+
+If the `replan_delta` call of a change is rate limited, it is asked once more after the vendor's
+retry-after, at most 10 seconds later; the run goes on meanwhile. A second limit, or a retry-after
+longer than 10 seconds, leaves the change pending, and the run says so.
 
 A line the rules read two ways gets one confirm card with the two readings, the first selected:
 question cues with change cues together, a box line that names the selected node's contract or

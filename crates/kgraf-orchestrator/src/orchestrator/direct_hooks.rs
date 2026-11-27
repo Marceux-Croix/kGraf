@@ -692,10 +692,13 @@ impl RunLoop {
                     )
             })
             .map(|c| (c.number, c.text.clone()));
+        // The kind is in every worker's schema for the whole run (one prefix,
+        // decision 0043), so the report is judged here, per contract.
         let Some((message, text)) = newest else {
-            return Ok(ContractReply::ShortfallAnswered(
-                "no direct message from the user is open for your contract; continue your \
-                 contract as it is"
+            return Ok(ContractReply::ShortfallInvalid(
+                "kind direct_change was refused: no direct message from the user is open for \
+                 your contract. Use kind permission or instructions if your brief cannot be \
+                 done as given; otherwise continue your contract as it is"
                     .into(),
             ));
         };

@@ -8,6 +8,7 @@ mod support;
 use kgraf_core::session::{InboxItem, InjectMode};
 use kgraf_core::{AgentId, RunId};
 use kgraf_orchestrator::delta::{ChangeSource, ChangeState};
+use kgraf_orchestrator::latency::LatencyKind;
 use kgraf_orchestrator::run_intake::NODE_NOTED;
 use kgraf_orchestrator::{
     InboundKind, Orchestrator, OrchestratorConfig, PortClient, RunStateRecord, RunStatus, RunStore,
@@ -215,8 +216,8 @@ async fn a_small_message_to_a_running_node_is_injected_and_amends_with_no_planne
     let report = bounded(rig.run).await.expect("join").expect("run");
     assert_eq!(report.status, RunStatus::Completed);
     // The trace is read once the run ended and released its file.
-    let steps: Vec<String> = trace_of(&p)
-        .await
+    let events = trace_of(&p).await;
+    let steps: Vec<String> = events
         .iter()
         .filter_map(|e| match e {
             TraceEvent::Change { step, .. } => Some(step.clone()),
@@ -224,6 +225,24 @@ async fn a_small_message_to_a_running_node_is_injected_and_amends_with_no_planne
         })
         .collect();
     assert!(steps.contains(&"direct_small".to_owned()), "{steps:?}");
+    // B14 (the message acknowledged) and B15 (handed to the worker holding
+    // the node), once each, all kGraf time, and never a box line's B1.
+    let count = |kind: LatencyKind| {
+        events
+            .iter()
+            .filter(|e| match e {
+                TraceEvent::Latency(l) if l.kind == kind => {
+                    assert_eq!(l.model_us, 0, "{l:?}");
+                    assert_eq!(l.kgraf_us + l.tools_us, l.wall_us, "{l:?}");
+                    true
+                }
+                _ => false,
+            })
+            .count()
+    };
+    assert_eq!(count(LatencyKind::NodeNoteAck), 1, "one B14");
+    assert_eq!(count(LatencyKind::NodeNoteDelivered), 1, "one B15");
+    assert_eq!(count(LatencyKind::NoteAck), 0, "the message is not a B1");
 }
 
 /// A small message to a queued node amends its instruction directly, with no
@@ -534,4 +553,143 @@ async fn a_message_to_a_verified_node_goes_through_the_delta_path() {
     hold.add_permits(16);
     let report = bounded(rig.run).await.expect("join").expect("run");
     assert_eq!(report.status, RunStatus::Completed);
+}
+
+/// `report_shortfall` as the run offers it, sent by `worker` with kind
+/// `direct_change`, through the loop's real handler.
+async fn report_direct_change(
+    handle: &kgraf_orchestrator::OrchestratorHandle,
+    worker: &AgentId,
+) -> kgraf_orchestrator::ContractReply {
+    handle
+        .contract(kgraf_orchestrator::ContractControl::Shortfall {
+            worker: worker.clone(),
+            kind: kgraf_orchestrator::ShortfallKind::DirectChange,
+            scope: kgraf_orchestrator::RequestScope::default(),
+            need: "a second file".into(),
+            why: "the user's message asks for one".into(),
+            grounding: None,
+            skill_refusal: None,
+        })
+        .await
+        .expect("the loop answered")
+}
+
+/// The report tool's schema, rendered as the shared prefix of one vendor and
+/// model (decision 0043).
+fn prefix_of(tool: &kgraf_orchestrator::ShortfallTool) -> kgraf_runtime::PrefixSnapshot {
+    use kgraf_tools::Tool;
+    kgraf_runtime::PrefixSnapshot::new(
+        kgraf_runtime::SharedPrefix {
+            vendor: "vendor-a".into(),
+            model: "m".into(),
+            system: Vec::new(),
+            tools: vec![tool.definition()],
+            skill_catalog: Vec::new(),
+            slice_pool: Vec::new(),
+            mcp_instructions: Vec::new(),
+        },
+        &kgraf_runtime::NeutralPrefixEncoder,
+    )
+    .expect("snapshot")
+}
+
+/// The tool schema does not change while a run runs: an attempt assembled
+/// before a direct message, one assembled while it is open and one after it
+/// closes all hold one prefix, so none is refused at spawn as a second prefix.
+/// The attempt that was running when the message came (assembled before it)
+/// is offered `direct_change`, so it can report the big change it is told to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_report_schema_is_one_prefix_before_during_and_after_a_direct_message() {
+    let dir = tempfile::tempdir().expect("dir");
+    let plan = plan_json(&[c("a", "make a", "src/a.rs", &[])]);
+    let p = Parts::open(
+        dir.path(),
+        planner(plan),
+        |_| SERVES.into(),
+        Duration::from_millis(5),
+    );
+    let hold = p.hold_workers("make a");
+    let mut rig = start(&p, &["a"]);
+    let line = kgraf_orchestrator::ContractLine::new();
+    line.bind(rig.handle.clone()).expect("bind");
+    let tool = kgraf_orchestrator::ShortfallTool::new(line, kgraf_runtime::RefusalDirectory::new())
+        .with_direct_change(true);
+    let registry = kgraf_runtime::PrefixRegistry::new();
+    until("a is running", || running(&p, "a")).await;
+    let before = prefix_of(&tool);
+    let kinds = |s: &kgraf_runtime::PrefixSnapshot| {
+        s.prefix().tools[0].input_schema["properties"]["kind"]["enum"].clone()
+    };
+    assert_eq!(
+        kinds(&before),
+        serde_json::json!(["permission", "instructions", "direct_change"]),
+        "an attempt assembled before the message can report it"
+    );
+    registry.admit(&before).expect("the first attempt");
+    let id = rig.nodes[0]
+        .send(InboundKind::Direct, "also change src/other.rs to match", 1)
+        .expect("send");
+    reply_to(&rig.nodes[0], &id).await;
+    until("the message is taken", || {
+        record_of(&p).is_some_and(|r| !direct_changes(&r).is_empty())
+    })
+    .await;
+    let worker = worker_of(&p, "a");
+    let during = prefix_of(&tool);
+    registry
+        .admit(&during)
+        .expect("an attempt assembled while the message is open");
+    // The worker that was running when the message came reports it.
+    let reply = report_direct_change(&rig.handle, &worker).await;
+    assert!(
+        matches!(&reply, kgraf_orchestrator::ContractReply::ShortfallAnswered(t) if t.contains("reconciled")),
+        "{reply:?}"
+    );
+    hold.add_permits(16);
+    let report = bounded(rig.run).await.expect("join").expect("run");
+    assert_eq!(report.status, RunStatus::Completed);
+    registry
+        .admit(&prefix_of(&tool))
+        .expect("an attempt assembled after the message closed");
+    assert!(
+        registry.invalidations().is_empty(),
+        "no prefix was replaced"
+    );
+}
+
+/// A `direct_change` report with no direct message open for the worker's
+/// contract is refused, saying so and naming the kinds to use instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_direct_change_report_with_no_open_message_is_refused() {
+    let dir = tempfile::tempdir().expect("dir");
+    let plan = plan_json(&[c("a", "make a", "src/a.rs", &[])]);
+    let p = Parts::open(
+        dir.path(),
+        planner(plan),
+        |_| SERVES.into(),
+        Duration::from_millis(5),
+    );
+    let hold = p.hold_workers("make a");
+    let rig = start(&p, &["a"]);
+    until("a is running", || running(&p, "a")).await;
+    let reply = report_direct_change(&rig.handle, &worker_of(&p, "a")).await;
+    match &reply {
+        kgraf_orchestrator::ContractReply::ShortfallInvalid(t) => {
+            assert!(t.contains("no direct message"), "{t}");
+            assert!(
+                t.contains("permission") && t.contains("instructions"),
+                "{t}"
+            );
+        }
+        other => panic!("refused: {other:?}"),
+    }
+    hold.add_permits(16);
+    let report = bounded(rig.run).await.expect("join").expect("run");
+    assert_eq!(report.status, RunStatus::Completed);
+    assert_eq!(
+        replan_calls(&p),
+        0,
+        "a refused report starts no reconciliation"
+    );
 }

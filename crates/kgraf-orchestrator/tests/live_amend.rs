@@ -9,6 +9,7 @@ mod support;
 
 use kgraf_core::{AgentId, RunId};
 use kgraf_orchestrator::delta::ChangeState;
+use kgraf_orchestrator::latency::LatencyKind;
 use kgraf_orchestrator::run_intake::CHANGE_NOTED;
 use kgraf_orchestrator::{
     Closure, InboundKind, Orchestrator, OrchestratorConfig, PortClient, RunStateRecord, RunStatus,
@@ -379,6 +380,32 @@ async fn a_change_rewrites_the_queued_contract_and_redirects_the_running_one() {
         row.delivered.is_some(),
         "the running worker never saw the redirect: {row:?}"
     );
+    // B5 for the queued contract the change rewrote, B6 for the running one
+    // it redirected; each all kGraf time, after the change was answered.
+    let events = trace_of(&p).await;
+    let latency = |kind: LatencyKind| -> Vec<Option<String>> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                TraceEvent::Latency(l) if l.kind == kind => {
+                    assert_eq!(l.model_us, 0, "{l:?}");
+                    assert_eq!(l.kgraf_us + l.tools_us, l.wall_us, "{l:?}");
+                    Some(l.contract.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        latency(LatencyKind::QueuedRewrite),
+        vec![Some("b".to_owned())],
+        "one B5, for the queued contract"
+    );
+    assert_eq!(
+        latency(LatencyKind::RunningRedirect),
+        vec![Some("a".to_owned())],
+        "one B6, for the running contract"
+    );
 }
 
 /// A supersession of a running contract cuts its worker; the contract is
@@ -480,6 +507,103 @@ async fn removing_a_running_contract_cancels_its_call_and_closes_it_removed() {
         .expect("a closed");
     assert_eq!(old.closure, Closure::Removed);
     assert!(r.is_verified("c"));
+    // The cut worker's held call settles cancelled, with what it used: it
+    // is never left unreconciled, which would list kGraf's own cut as
+    // unknown spend.
+    let cut_worker = old.workers.first().expect("a had a worker").to_string();
+    let rows: Vec<_> = p
+        .ledger
+        .calls()
+        .expect("calls")
+        .into_iter()
+        .filter(|c| c.agent_id == cut_worker)
+        .collect();
+    assert!(!rows.is_empty(), "the cut worker made a call");
+    for row in &rows {
+        assert_ne!(
+            row.settlement,
+            kgraf_provider::Settlement::Unreconciled,
+            "{row:?}"
+        );
+    }
+    assert!(
+        rows.iter()
+            .any(|c| c.settlement == kgraf_provider::Settlement::Cancelled),
+        "the call cut mid-flight settles cancelled: {rows:?}"
+    );
+    assert!(
+        p.ledger
+            .calls()
+            .expect("calls")
+            .iter()
+            .all(|c| c.settlement != kgraf_provider::Settlement::Unreconciled),
+        "no row of the run is unreconciled"
+    );
+}
+
+/// A box-typed change to verified work becomes a follow-up that depends on
+/// it: the verified contract stays verified and merged, never reopened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_live_change_to_verified_work_becomes_a_follow_up() {
+    let dir = tempfile::tempdir().expect("dir");
+    let plan = plan_json(&[
+        c("a", "make a", "src/a.rs", &[]),
+        c("b", "make b", "src/b.rs", &["a"]),
+    ]);
+    let delta = serde_json::json!({
+        "kind": "delta",
+        "change": [amend_json("a", "make a WRITE src/a.rs with a helper", "src/a.rs")],
+    })
+    .to_string();
+    let p = Parts::open(
+        dir.path(),
+        planner(plan, delta),
+        |_| SERVES.into(),
+        Duration::from_millis(5),
+    );
+    let hold = p.hold_workers("make b");
+    let (port, mut client) = channel_port("box", Arc::new(|| {}));
+    let o = orchestrator_with(&p, live()).with_permissions(modes(false));
+    o.attach_port(port);
+    let run = tokio::spawn(o.start(RunId::new("r1"), "make a then b".into()));
+    until("a is verified and b runs", || {
+        record_of_opt(&p).is_some_and(|r| {
+            r.is_verified("a") && r.contract("b").is_some_and(|c| !c.workers.is_empty())
+        })
+    })
+    .await;
+    client
+        .send(InboundKind::Change, "give a a helper", 1)
+        .expect("send");
+    until("the change is applied", || {
+        record_of_opt(&p).is_some_and(|r| {
+            r.changes
+                .first()
+                .is_some_and(|c| c.state == ChangeState::Applied)
+        })
+    })
+    .await;
+    let r = record_of(&p);
+    let applied = r.changes[0].applied.clone().expect("applied");
+    assert_eq!(applied.followups.len(), 1, "{applied:?}");
+    let (of, follow) = &applied.followups[0];
+    assert_eq!(of, "a");
+    assert!(applied.amended.is_empty(), "verified work is not amended");
+    assert!(r.is_verified("a"), "a stays verified");
+    assert!(r.contract("a").is_none(), "a is not reopened");
+    let f = r.contract(follow).expect("the follow-up is open");
+    assert!(f.instruction.contains("with a helper"), "{}", f.instruction);
+    assert!(
+        r.plan_specs
+            .get(follow)
+            .is_some_and(|s| s.depends_on.contains(&"a".to_owned())),
+        "the follow-up depends on the verified work"
+    );
+    hold.add_permits(16);
+    let report = bounded(run).await.expect("join").expect("run");
+    assert_eq!(report.status, RunStatus::Completed, "{report:?}");
+    let r = record_of(&p);
+    assert!(r.is_verified(follow), "the follow-up ran: {report:?}");
 }
 
 /// An ask never holds the loop: in Manual a cutting change waits on its card
@@ -1089,5 +1213,132 @@ async fn a_limited_change_is_not_overtaken_by_the_next_one() {
         seen.len() >= 3 && !seen[1].contains("SECONDLINE") && seen[2].contains("SECONDLINE"),
         "order of the delta calls: {} prompts",
         seen.len()
+    );
+}
+
+/// The planner: a delta prompt is answered by `deltas` in turn (the last one
+/// repeats), and each delta call's start is kept.
+fn planner_in_turn(
+    plan: String,
+    deltas: Vec<String>,
+    starts: Arc<std::sync::Mutex<Vec<Instant>>>,
+) -> impl Fn(&str) -> String + Send + Sync + 'static {
+    move |prompt: &str| {
+        if !prompt.contains(CHANGE_MARK) {
+            return plan.clone();
+        }
+        let mut s = starts.lock().expect("starts");
+        s.push(Instant::now());
+        let n = s.len() - 1;
+        deltas[n.min(deltas.len() - 1)].clone()
+    }
+}
+
+/// A box-typed change whose delta call is rate limited once is asked once
+/// more, no sooner than the vendor's retry-after, in the live loop, and
+/// applied; the run goes on and completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_limited_live_change_is_asked_once_more_after_the_retry_after_and_applied() {
+    let dir = tempfile::tempdir().expect("dir");
+    let plan = plan_json(&[c("a", "make a", "src/a.rs", &[])]);
+    let starts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let p = Parts::open(
+        dir.path(),
+        planner_in_turn(
+            plan,
+            vec![
+                "HTTP_STATUS:429:400".to_owned(),
+                serde_json::json!({"kind": "no_change", "answer": "ok"}).to_string(),
+            ],
+            starts.clone(),
+        ),
+        |_| SERVES.into(),
+        Duration::from_millis(5),
+    );
+    let hold = p.hold_workers("make a WRITE src/a.rs");
+    let (port, mut client) = channel_port("box", Arc::new(|| {}));
+    let o = orchestrator_with(&p, live()).with_permissions(modes(false));
+    o.attach_port(port);
+    let run = tokio::spawn(o.start(RunId::new("r1"), "make a".into()));
+    until("a is running", || {
+        record_of_opt(&p).is_some_and(|r| r.contract("a").is_some_and(|c| !c.workers.is_empty()))
+    })
+    .await;
+    client
+        .send(InboundKind::Change, "rename the log", 1)
+        .expect("send");
+    until("the change is applied", || {
+        record_of_opt(&p).is_some_and(|r| {
+            r.changes
+                .first()
+                .is_some_and(|c| c.state == ChangeState::Applied)
+        })
+    })
+    .await;
+    let s = starts.lock().expect("starts").clone();
+    assert_eq!(s.len(), 2, "one call and exactly one further attempt");
+    assert!(
+        s[1].duration_since(s[0]) >= Duration::from_millis(400),
+        "the further attempt honors the retry-after: {:?}",
+        s[1].duration_since(s[0])
+    );
+    assert_eq!(
+        record_of(&p).changes[0].calls.len(),
+        2,
+        "both are the change's"
+    );
+    hold.add_permits(16);
+    let report = bounded(run).await.expect("join").expect("run");
+    assert_eq!(report.status, RunStatus::Completed, "{report:?}");
+}
+
+/// A retry-after past the ceiling of the one further attempt gets no early,
+/// doomed attempt: the change is pending at once, kept, and said; the run
+/// goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_retry_after_past_the_ceiling_leaves_the_change_pending_with_no_second_call() {
+    let dir = tempfile::tempdir().expect("dir");
+    let plan = plan_json(&[c("a", "make a", "src/a.rs", &[])]);
+    let starts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let p = Parts::open(
+        dir.path(),
+        planner_in_turn(
+            plan,
+            vec!["HTTP_STATUS:429:60000".to_owned()],
+            starts.clone(),
+        ),
+        |_| SERVES.into(),
+        Duration::from_millis(5),
+    );
+    let hold = p.hold_workers("make a WRITE src/a.rs");
+    let (port, mut client) = channel_port("box", Arc::new(|| {}));
+    let o = orchestrator_with(&p, live()).with_permissions(modes(false));
+    o.attach_port(port);
+    let run = tokio::spawn(o.start(RunId::new("r1"), "make a".into()));
+    until("a is running", || {
+        record_of_opt(&p).is_some_and(|r| r.contract("a").is_some_and(|c| !c.workers.is_empty()))
+    })
+    .await;
+    client
+        .send(InboundKind::Change, "rename the log", 1)
+        .expect("send");
+    until("the change is pending", || {
+        record_of_opt(&p).is_some_and(|r| {
+            r.changes
+                .first()
+                .is_some_and(|c| matches!(c.state, ChangeState::Pending { .. }))
+        })
+    })
+    .await;
+    hold.add_permits(16);
+    let report = bounded(run).await.expect("join").expect("run");
+    assert_eq!(report.status, RunStatus::Completed, "{report:?}");
+    assert_eq!(starts.lock().expect("starts").len(), 1, "no second call");
+    assert!(
+        report.notices.iter().any(|n| n.contains("pending")
+            && n.contains("wait 60.0 s")
+            && n.contains("until you send it again")),
+        "said, with the vendor's wait and what to do: {:?}",
+        report.notices
     );
 }

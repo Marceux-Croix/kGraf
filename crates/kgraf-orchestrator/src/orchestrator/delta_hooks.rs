@@ -116,6 +116,8 @@ pub(super) struct DeltaRuntime {
     pub(super) stale_tasks: Vec<(u32, Vec<String>, tokio::task::JoinHandle<()>)>,
     /// Contracts started while a change's delta streamed.
     pub(super) stream: super::delta_stream_hooks::DeltaStreamRuntime,
+    /// The B5 and B6 clocks of the changes this process answered.
+    pub(super) timing: super::live_latency::LiveLatency,
 }
 
 impl Orchestrator {
@@ -571,6 +573,7 @@ impl RunLoop {
                 }
                 // Saved before anything of it applies (as `plan_progress`).
                 self.save()?;
+                self.delta_rt.timing.answered(change.number);
                 self.note_change(i, "answered", format!("{kind}, {tokens} tokens"))
                     .await?;
                 Ok(true)
@@ -608,9 +611,12 @@ impl RunLoop {
                 // A rate limit that outlasted the one further attempt is not a
                 // refusal of the change: it is kept, pending.
                 } else if self.config.live_changes
-                    && super::live_changes::rate_limit_wait(&e).is_some()
+                    && let Some(wait) = super::live_changes::rate_limit_wait(&e)
                 {
-                    self.pend_change(i, reason).await?;
+                    let retried = self.live.delta_retried.contains(&change.number);
+                    let why = super::live_changes::limited_pending_reason(wait, retried);
+                    self.pend_change(i, kgraf_secrets::scrub_persist_owned(why))
+                        .await?;
                 } else {
                     self.refuse_change(i, reason).await?;
                 }
@@ -629,6 +635,9 @@ impl RunLoop {
     }
 
     async fn refuse_change(&mut self, i: usize, reason: String) -> Result<(), OrchestratorError> {
+        if let Some(c) = self.record.changes.get(i) {
+            self.delta_rt.timing.forget(c.number);
+        }
         self.notices.insert(format!(
             "change {} was not applied: {reason}",
             self.record.changes.get(i).map_or(0, |c| c.number)
@@ -652,6 +661,9 @@ impl RunLoop {
     }
 
     async fn pend_change(&mut self, i: usize, reason: String) -> Result<(), OrchestratorError> {
+        if let Some(c) = self.record.changes.get(i) {
+            self.delta_rt.timing.forget(c.number);
+        }
         self.notices.insert(format!(
             "change {} is pending: {reason}",
             self.record.changes.get(i).map_or(0, |c| c.number)
@@ -671,11 +683,14 @@ impl RunLoop {
     }
 
     /// Re-ask change `i` once, quoting `why`; a second refusal refuses it.
+    /// `by_stream`: the refusing rule named the contract the change started
+    /// while its delta streamed, so the re-ask is that contract's doing.
     async fn reask_or_refuse(
         &mut self,
         i: usize,
         why: String,
         conflict: bool,
+        by_stream: bool,
     ) -> Result<(), OrchestratorError> {
         let spent = self.record.changes.get(i).is_some_and(|c| {
             if conflict {
@@ -702,10 +717,7 @@ impl RunLoop {
             } else {
                 c.reasks += 1;
             }
-            if c.streamed
-                .as_ref()
-                .is_some_and(|s| crate::delta_stream::refusal_names(&why, s))
-            {
+            if by_stream && c.streamed.is_some() {
                 c.stream_reasked = true;
             }
             c.refusal = Some(kgraf_secrets::scrub_persist_owned(quoted));
@@ -743,8 +755,10 @@ impl RunLoop {
         // ending, is not prepared again at every loop step: that is done once
         // the wait is over.
         if self.config.live_changes && self.live_change_waits(&change) {
+            self.delta_rt.timing.waits(change.number);
             return Ok(());
         }
+        self.delta_rt.timing.goes_on(change.number);
         let (adds, changes, removes) = match answer {
             DeltaAnswer::NoChange { answer } => {
                 let applied = AppliedOps {
@@ -822,13 +836,19 @@ impl RunLoop {
         };
         let prepared = match delta::prepare(&self.record, &change, adds, changes, removes, &rules) {
             Ok(p) => p,
-            Err(NotApplied::Refused(why)) => return self.reask_or_refuse(i, why, false).await,
+            Err(NotApplied::Refused(refusal)) => {
+                let by_stream = change
+                    .streamed
+                    .as_ref()
+                    .is_some_and(|s| refusal.names(&s.id));
+                return self.reask_or_refuse(i, refusal.why, false, by_stream).await;
+            }
             Err(NotApplied::Conflict(list)) => {
                 let why = format!(
                     "the plan moved while the change was planned: {}",
                     list.join("; ")
                 );
-                return self.reask_or_refuse(i, why, true).await;
+                return self.reask_or_refuse(i, why, true, false).await;
             }
             Err(NotApplied::Final(why)) => return self.refuse_change(i, why).await,
         };
@@ -852,10 +872,13 @@ impl RunLoop {
                 .iter()
                 .filter_map(|c| copy.plan_specs.get(&c.contract).cloned())
                 .collect();
-            if let Some(refusal) =
-                crate::plan_repo::refusal(&specs, &[], &crate::plan_repo::DiskRepo(root))
+            let repo = crate::plan_repo::DiskRepo(root);
+            if let Some((refusal, by_stream)) =
+                crate::plan_repo_cause::refusal_and_stream_cause(&specs, &change, &repo)
             {
-                return self.reask_or_refuse(i, refusal.to_string(), false).await;
+                return self
+                    .reask_or_refuse(i, refusal.to_string(), false, by_stream)
+                    .await;
             }
         }
         // A reconciliation the loop started from a worker's own work is not
@@ -895,9 +918,12 @@ impl RunLoop {
                 self.ask_for_change(&change, &prepared, users_yes).await?
             };
             match answered {
-                CardAnswer::Yes => {}
+                CardAnswer::Yes => self.delta_rt.timing.card_answered(change.number),
                 // The card waits; the loop goes on and asks again.
-                CardAnswer::Waiting => return Ok(()),
+                CardAnswer::Waiting => {
+                    self.delta_rt.timing.waits(change.number);
+                    return Ok(());
+                }
                 CardAnswer::No => {
                     // The user's no says nothing of the route: not counted.
                     self.cut_delta_streamed(i, "you answered no to the change", false)
@@ -923,6 +949,7 @@ impl RunLoop {
         // closes when the worker has finished: the delta applies at a later
         // step (`live_changes.rs`).
         if self.config.live_changes && self.cut_closed_contracts(&prepared, change.number).await? {
+            self.delta_rt.timing.waits(change.number);
             return Ok(());
         }
         // Whole or nothing: applied to a copy, which replaces the record in
@@ -1127,6 +1154,9 @@ impl RunLoop {
             self.record.status = RunStatus::Running;
         }
         self.save()?;
+        let number = self.record.changes.get(i).map_or(0, |c| c.number);
+        let ready = self.delta_rt.timing.applied(number);
+        self.emit_queued_rewrites(&applied, ready).await?;
         self.note_change(i, "applied", applied_detail(&applied))
             .await?;
         if let Some(lost) = &applied.lost {
@@ -1190,6 +1220,7 @@ impl RunLoop {
             InjectMode::AtBoundary
         };
         let store = sessions::sessions_of(&self.s);
+        let mut reached = 0usize;
         for worker in &c.workers {
             let row = delta::redirect_row_id(number, worker.as_str());
             // Written once: after a restart the row is already there.
@@ -1216,9 +1247,15 @@ impl RunLoop {
             } else if self.config.live_changes {
                 // A worker that runs now takes it at its next boundary (or at
                 // once); one that does not, at its resume.
-                self.inject_now_or_later(worker, &item);
+                if matches!(
+                    self.try_inject(worker, &item),
+                    sessions::InjectOutcome::Queued
+                ) {
+                    reached += 1;
+                }
             }
         }
+        self.emit_running_redirect(number, id, reached).await?;
         self.note_change(
             i,
             "redirected",
@@ -1283,6 +1320,9 @@ impl RunLoop {
         }
         if let Some(c) = self.record.changes.get_mut(i) {
             c.outside_done = true;
+        }
+        if let Some(c) = self.record.changes.get(i) {
+            self.delta_rt.timing.outside_done(c.number);
         }
         self.save()
     }

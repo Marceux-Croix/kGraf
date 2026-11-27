@@ -6,8 +6,8 @@
 use crate::coordination::{ClosedContract, Closure};
 use crate::delta::{self, ChangeSource, DeltaRules, NotApplied, RecordedChange};
 use crate::delta_stream::{
-    added_form, adds_same_id, apply_change, keep_note, own_stream_view, refusal_names,
-    streamed_index, without_keep_note,
+    added_form, adds_same_id, apply_change, keep_note, own_stream_view, streamed_index,
+    without_keep_note,
 };
 use crate::plan::ContractSpec;
 use crate::run_state::{RunStateRecord, WriteTarget};
@@ -147,7 +147,7 @@ fn without_the_stream_state_the_started_id_is_taken() {
     c.streamed = None;
     let got = prepare(&r, &c, vec![spec("b", "src/b.rs")]);
     assert!(
-        matches!(&got, Err(NotApplied::Refused(why)) if why.contains("already taken")),
+        matches!(&got, Err(NotApplied::Refused(r)) if r.why.contains("already taken") && r.names("d1.b")),
         "{got:?}"
     );
 }
@@ -232,19 +232,72 @@ fn the_keep_note_gives_the_add_that_keeps_the_started_contract() {
     assert_eq!(streamed_index(&form, &[raw], 1, false), Some(0));
 }
 
-/// Only a refusal that names the started contract is read as caused by it.
+/// The refusal names the started contract when the rule that refused found
+/// it the cause: a plan check that reports text only passes without it.
 #[test]
-fn a_refusal_is_the_started_contracts_only_when_it_names_it() {
-    let (_, _, form) = started();
-    assert!(refusal_names(
-        "added contract id `d1.b` is already taken in this run; choose another id",
-        &form
-    ));
-    assert!(!refusal_names(
-        "contract `d1.c` depends on unknown `nope`",
-        &form
-    ));
-    assert!(!refusal_names("contract `d1.bb` repeats", &form));
+fn a_refusal_names_the_started_contract_when_the_plan_passes_without_it() {
+    // The started contract pins a route the roster no longer has: the plan
+    // check refuses the answer, and passes with `c` alone.
+    let (mut r, mut c) = record();
+    let mut raw = spec("b", "src/b.rs");
+    raw.route = Some("gone".into());
+    let form = added_form(raw.clone(), 1, false).expect("form");
+    r.open_contracts.push(delta::open_of(&form, "r1", false));
+    c.streamed = Some(form.clone());
+    c.stream_started = true;
+    let got = prepare(&r, &c, vec![raw, spec("c", "src/c.rs")]);
+    match got {
+        Err(NotApplied::Refused(refusal)) => {
+            assert!(refusal.names(&form.id), "{refusal:?}");
+        }
+        other => panic!("refused: {other:?}"),
+    }
+}
+
+/// A refusal whose text quotes the answer's raw ids, not the started
+/// contract's, still names it: the cause is found by id. Here a second add
+/// whose id sanitizes to the started one's collides with it.
+#[test]
+fn a_refusal_in_raw_ids_still_names_the_started_contract() {
+    let (r, c, form) = started();
+    let got = prepare(&r, &c, vec![spec("b", "src/b.rs"), spec(" b", "src/x.rs")]);
+    match got {
+        Err(NotApplied::Refused(refusal)) => {
+            assert!(
+                !refusal.why.contains(&format!("`{}`", form.id)),
+                "the text does not quote the started id: {}",
+                refusal.why
+            );
+            assert!(refusal.names(&form.id), "{refusal:?}");
+        }
+        other => panic!("refused: {other:?}"),
+    }
+}
+
+/// Another add's own fault is not the started contract's, even when the
+/// text of the refusal quotes the started contract's id.
+#[test]
+fn a_refusal_another_add_causes_does_not_name_the_started_contract() {
+    let (r, c, form) = started();
+    let mut bad = spec("c", "src/c.rs");
+    bad.depends_on = vec!["nope".into()];
+    let got = prepare(&r, &c, vec![spec("b", "src/b.rs"), bad.clone()]);
+    match got {
+        Err(NotApplied::Refused(refusal)) => {
+            assert!(!refusal.names(&form.id), "{refusal:?}");
+        }
+        other => panic!("refused: {other:?}"),
+    }
+    // `c` names the started contract in its own instruction and still
+    // fails alone: not the started contract's doing.
+    bad.instruction = format!("extend `{}`", form.id);
+    let got = prepare(&r, &c, vec![spec("b", "src/b.rs"), bad]);
+    match got {
+        Err(NotApplied::Refused(refusal)) => {
+            assert!(!refusal.names(&form.id), "{refusal:?}");
+        }
+        other => panic!("refused: {other:?}"),
+    }
 }
 
 #[test]
