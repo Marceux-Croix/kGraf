@@ -13,6 +13,11 @@
 //!   files, and the predicted rest of the call is longer than the dispatch
 //!   overhead. A free worker slot is a sixth fact: a contract that cannot
 //!   start now is not started.
+//! - [`delta_call_gate`], once per delta call (section 3, rule 7): the same
+//!   setting, route and cut rate, an accepted plan, a mode that does not ask
+//!   before the change's adds apply, and one start per change. Each added
+//!   contract then meets [`contract_gate`]; a delta's adds are never
+//!   pre-split, so the split condition is not read for them.
 //!
 //! The cut rate is per planner route: a streamed contract the finished plan
 //! changed or dropped is a cut. Past one cut in four starts, the route plans
@@ -82,20 +87,84 @@ pub fn call_gate(f: &CallFacts) -> Result<(), Vec<String>> {
     if f.model_tools {
         unmet.push("the planner may call model tools, so its answer is not streamed".to_owned());
     }
-    if !f.route_recorded {
+    route_unmet(&f.route, f.route_recorded, f.rate, &mut unmet);
+    if unmet.is_empty() { Ok(()) } else { Err(unmet) }
+}
+
+/// The route's conditions, shared by a plan and a delta: a recorded
+/// streamed exchange, and a cut rate not past one in four. The rate is one
+/// per planner route: a plan's cuts and a delta's count together.
+fn route_unmet(route: &str, recorded: bool, rate: CutRate, unmet: &mut Vec<String>) {
+    if !recorded {
         unmet.push(format!(
-            "route `{}` has no recorded live streamed exchange, so the plan is asked as one \
-             complete call",
-            f.route
+            "route `{route}` has no recorded live streamed exchange, so the plan is asked as one \
+             complete call"
         ));
     }
-    if f.rate.too_high() {
+    if rate.too_high() {
         unmet.push(format!(
             "{} of {} streamed contracts on this planner route were cut, more than one in {}",
-            f.rate.cut, f.rate.started, CUT_RATE_DENOMINATOR
+            rate.cut, rate.started, CUT_RATE_DENOMINATOR
         ));
     }
+}
+
+/// What the call-level gate of a delta (a change's `replan_delta` call)
+/// reads. The setting, the route and its cut rate are the plan's; the rest
+/// is the delta's own (decision 0100, section 3, rule 7).
+#[derive(Clone, Debug, Default)]
+pub struct DeltaCallFacts {
+    /// The plan-streaming setting resolved on: one setting governs both.
+    pub enabled: bool,
+    pub rate: CutRate,
+    pub route: String,
+    pub route_recorded: bool,
+    /// The run's plan is accepted. Plan review's Change re-plans a plan the
+    /// user has not said yes to, so no worker starts on it.
+    pub plan_accepted: bool,
+    /// The permission mode may ask before this change applies: it asks for
+    /// some class of change that is not covered by the user's own words
+    /// (under every mode but Orchestrator decides and Bypass, a cutting
+    /// change asks even when the user typed it). The class is known only from
+    /// the whole answer, after the start, so no worker starts before a yes
+    /// the answer may need.
+    pub add_asks: bool,
+    /// A contract was started early for this change already, in this process
+    /// or before a restart. One start per change.
+    pub started_before: bool,
+}
+
+/// Every unmet condition of a delta call, with its reason. `Ok`: an added
+/// contract may start while the delta streams.
+pub fn delta_call_gate(f: &DeltaCallFacts) -> Result<(), Vec<String>> {
+    let mut unmet = Vec::new();
+    if !f.enabled {
+        unmet.push("plan streaming is off (flag, run file or setting)".to_owned());
+    }
+    route_unmet(&f.route, f.route_recorded, f.rate, &mut unmet);
+    if !f.plan_accepted {
+        unmet
+            .push("the plan is not accepted yet, so no worker starts on a change to it".to_owned());
+    }
+    if f.add_asks {
+        unmet.push(
+            "the permission mode may ask before this change applies (its class is known only \
+             from the whole answer), so no worker starts before the yes"
+                .to_owned(),
+        );
+    }
+    if f.started_before {
+        unmet.push("a contract was started early for this change already".to_owned());
+    }
     if unmet.is_empty() { Ok(()) } else { Err(unmet) }
+}
+
+/// The predicted length of a delta call with no measured one: decision
+/// 0100's first-run default per 1,000 output tokens (hosted 20 s, local
+/// 15 s), times the call's output cap.
+pub fn delta_default_ms(local: bool, cap: u32) -> u64 {
+    let per_thousand: u64 = if local { 15_000 } else { 20_000 };
+    per_thousand.saturating_mul(u64::from(cap)) / 1_000
 }
 
 /// What the per-contract gate reads.

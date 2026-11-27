@@ -29,7 +29,12 @@
 //! The route's cut rate (a streamed contract the finished plan changed or
 //! dropped) is kept in the graph's meta per planner model; past one in four
 //! the route plans as before ([`crate::stream_start`]).
+//!
+//! The tap loop, the early dispatch and the cut are shared with a change's
+//! streamed delta (`stream_early.rs`); this file holds the first plan's own
+//! rules.
 
+use super::stream_early::{EarlyDispatch, TapCall};
 use super::*;
 use crate::plan_tap::{PlanTap, TapEvent};
 use crate::stream_start::{self, CallFacts, ContractFacts, CutRate};
@@ -69,16 +74,17 @@ pub(super) struct PlanStreamRuntime {
     started_once: bool,
     /// The workers of contracts cut during this process's planning. A cut
     /// worker's last message can still be queued for the loop; it is dropped
-    /// when the loop reads it: it ends no attempt of the plan.
-    cut_workers: std::collections::BTreeSet<String>,
+    /// when the loop reads it: it ends no attempt of the plan. A contract a
+    /// change started while its delta streamed, once cut, is kept here too.
+    pub(super) cut_workers: std::collections::BTreeSet<String>,
     /// Files written by the contracts parsed in the current call.
     parsed_writes: Vec<String>,
 }
 
 /// One planner call's streaming state.
-struct CallState {
+pub(super) struct CallState {
     /// A contract was started, or the call gave up on starting one.
-    done: bool,
+    pub(super) done: bool,
     started_at: std::time::Instant,
 }
 
@@ -89,14 +95,6 @@ impl RunLoop {
         self.plan_stream.started.as_ref().map(|s| s.id.as_str())
     }
 
-    fn rate_key(&self) -> String {
-        format!("plan_stream/{}", self.s.decomposer.cost_basis().model)
-    }
-
-    fn route_rate(&self) -> Result<CutRate, OrchestratorError> {
-        self.meta_json(&self.rate_key())
-    }
-
     /// Where the run keeps that its plan started a contract early, so the
     /// rule of one start per plan holds across a restart.
     fn started_key(&self) -> String {
@@ -105,14 +103,6 @@ impl RunLoop {
 
     fn started_for_run(&self) -> Result<bool, OrchestratorError> {
         self.meta_json(&self.started_key())
-    }
-
-    fn count_rate(&self, started: u32, cut: u32) -> Result<(), OrchestratorError> {
-        let key = self.rate_key();
-        let mut rate: CutRate = self.meta_json(&key)?;
-        rate.started += started;
-        rate.cut += cut;
-        self.set_meta_json(&key, &rate)
     }
 
     /// Whether this planner call is the run's first plan: not a split, a
@@ -133,12 +123,29 @@ impl RunLoop {
     /// The planner route's `decompose` time, p50, from its measured calls, else
     /// the default for the route's class; and where it came from.
     fn decompose_speed(&self) -> (u64, String) {
+        self.planner_call_speed("decompose", |local| {
+            if local {
+                DEFAULT_LOCAL_CALL_MS
+            } else {
+                DEFAULT_HOSTED_CALL_MS
+            }
+        })
+    }
+
+    /// The planner route's time for calls of `kind`, p50, from its measured
+    /// calls, else `default` for the route's class (`true`: local); and where
+    /// it came from.
+    pub(super) fn planner_call_speed(
+        &self,
+        kind: &str,
+        default: impl Fn(bool) -> u64,
+    ) -> (u64, String) {
         let model = self.s.decomposer.cost_basis().model;
         let local = self.s.routes.iter().any(|r| r.local && r.model() == model);
         let measured = self
             .s
             .ledger
-            .recent_latencies_ms(&model, Some(&["decompose"]), crate::route_speed::WINDOW)
+            .recent_latencies_ms(&model, Some(&[kind]), crate::route_speed::WINDOW)
             .unwrap_or_default();
         if measured.len() >= crate::route_speed::MIN_CALLS {
             let n = measured.len();
@@ -147,32 +154,8 @@ impl RunLoop {
                 format!("measured from {n} calls"),
             );
         }
-        if local {
-            (
-                DEFAULT_LOCAL_CALL_MS,
-                "default for a local route".to_owned(),
-            )
-        } else {
-            (
-                DEFAULT_HOSTED_CALL_MS,
-                "default for a hosted route".to_owned(),
-            )
-        }
-    }
-
-    async fn trace_stream(
-        &mut self,
-        contract: &str,
-        detail: String,
-    ) -> Result<(), OrchestratorError> {
-        let at = self.now();
-        self.trace(TraceEvent::Notice {
-            at_ms: at,
-            contract: contract.to_owned(),
-            worker: String::new(),
-            detail: kgraf_secrets::scrub_persist_owned(format!("plan streaming: {detail}")),
-        })
-        .await
+        let class = if local { "local" } else { "hosted" };
+        (default(local), format!("default for a {class} route"))
     }
 
     /// The contracts call, streamed when the gate allows it: contracts that
@@ -215,70 +198,25 @@ impl RunLoop {
             .await);
         }
         let decomposer = self.s.decomposer.clone();
-        let (tap, mut rx) = PlanTap::channel();
+        let (tap, rx) = PlanTap::channel();
         let probe = stop.clone();
         let call = kgraf_provider::within_stop_scope(
             move || probe.is_cancelled(),
             decomposer.decompose_streaming(request, &tap),
         );
-        tokio::pin!(call);
         self.plan_stream.parsed_writes.clear();
         // One contract starts per plan, so a re-ask starts none after a
         // start, even when the plan then cut it; and a resumed run that plans
         // again starts none when the stopped process had started one.
         let started_once = self.plan_stream.started_once || self.started_for_run()?;
-        let mut state = CallState {
+        let mut state = TapCall::Plan(CallState {
             done: started_once,
             started_at: std::time::Instant::now(),
-        };
-        // The call's answer when it ended while an early start was being
-        // handled; the events it queued are still handled first.
-        let mut finished: Option<Result<crate::PlanOutput, PlanError>> = None;
-        let out = loop {
-            let event = if finished.is_some() {
-                match rx.try_recv() {
-                    Ok(event) => event,
-                    Err(_) => break finished.take(),
-                }
-            } else {
-                tokio::select! {
-                    biased;
-                    () = stop.cancelled() => break None,
-                    Some(event) = rx.recv() => event,
-                    result = &mut call => {
-                        finished = Some(result);
-                        continue;
-                    }
-                }
-            };
-            // The call keeps being read while the event is handled: a
-            // dispatch that waits must not stall the stream, or its time
-            // would land in the planner call's measured latency.
-            let handled = {
-                let handling = self.on_tap_event(event, &mut state);
-                tokio::pin!(handling);
-                loop {
-                    tokio::select! {
-                        biased;
-                        r = &mut handling => break r,
-                        result = &mut call, if finished.is_none() => finished = Some(result),
-                    }
-                }
-            };
-            // A failure here costs the early start, never the plan: the
-            // planner call goes on and is settled like any other.
-            if let Err(e) = handled {
-                state.done = true;
-                self.notices
-                    .insert(kgraf_secrets::scrub_persist_owned(format!(
-                        "plan streaming: no contract starts early: {e}"
-                    )));
-            }
-        };
-        Ok(out)
+        });
+        Ok(self.read_tapped(call, rx, &stop, &mut state).await)
     }
 
-    async fn on_tap_event(
+    pub(super) async fn on_tap_event(
         &mut self,
         event: TapEvent,
         state: &mut CallState,
@@ -426,45 +364,9 @@ impl RunLoop {
         if self.record.plan_root.is_none() {
             self.record.plan_root = Some(self.record.run.clone());
         }
-        self.record.open_contracts.push(contract);
-        // The contract is in the record for `try_dispatch` to read. When the
-        // dispatch fails, it is cut like any other started contract: its
-        // workers stopped, worktrees, slot and holds released, then its
-        // leases, and its workers' ids kept apart from the plan's own copy.
-        if let Err(e) = self.try_dispatch(&id).await {
-            match self.cancel_contract_worker(&id, None).await {
-                Ok(Some(contract)) => {
-                    self.mark_cut_workers(&contract);
-                    if !contract.workers.is_empty() {
-                        self.close_cut(&contract);
-                    }
-                    if let Err(save) = self.save() {
-                        eprintln!(
-                            "kgraf-orchestrator: the undo of a failed early dispatch could not \
-                             be saved: {save}"
-                        );
-                    }
-                }
-                Ok(None) => {}
-                Err(undo) => eprintln!(
-                    "kgraf-orchestrator: a contract whose early dispatch failed could not be \
-                     taken back: {undo}"
-                ),
-            }
-            return Err(e);
-        }
-        if !self.in_flight.contains_key(&id) {
-            let holder = self.record.contract(&id).map(|c| self.holder(c));
-            let status = self
-                .record
-                .contract(&id)
-                .map(|c| format!("{:?}", c.status))
-                .unwrap_or_default();
-            self.record.open_contracts.retain(|c| c.contract != id);
-            if let Some(holder) = holder {
-                self.release_leases_if_unused(&holder)?;
-            }
-            self.save()?;
+        // When the dispatch fails, it is cut like any other started contract,
+        // and its workers' ids kept apart from the plan's own copy.
+        if let EarlyDispatch::NotStarted(status) = self.dispatch_early(contract).await? {
             return self
                 .trace_stream(
                     &id,
@@ -535,33 +437,6 @@ impl RunLoop {
         contract.renewals += u32::try_from(cuts).unwrap_or(u32::MAX);
     }
 
-    /// Mark a cut contract's workers, whose finish message may still be
-    /// queued for the loop. Their transcripts are kept: the contract the plan
-    /// dispatches under the same id takes new worker ids
-    /// ([`Self::renew_if_cut`]), so no worker continues a cut one's
-    /// conversation, and the record of the paid work stays readable.
-    fn mark_cut_workers(&mut self, contract: &OpenContract) {
-        let mut ids: Vec<AgentId> = contract.workers.clone();
-        for attempt in 0..contract.attempts.max(1) as usize {
-            ids.push(self.worker_id(contract, attempt));
-        }
-        for id in ids {
-            self.plan_stream.cut_workers.insert(id.as_str().to_owned());
-        }
-    }
-
-    /// Record a cut contract as closed, superseded by the plan: the closure
-    /// is what renews the worker id of the contract the plan dispatches
-    /// under the same id.
-    fn close_cut(&mut self, contract: &OpenContract) {
-        let closed = crate::coordination::ClosedContract::of(
-            contract,
-            crate::coordination::Closure::Superseded,
-        );
-        self.record.coordination.closed.push(closed);
-        self.record.coordination.waits.remove(&contract.contract);
-    }
-
     /// Stop the started contract: its worker, worktree, slot and leases are
     /// released, what it used is recorded, and the cut is counted against
     /// the route.
@@ -580,35 +455,9 @@ impl RunLoop {
         let Some(started) = self.plan_stream.started.take() else {
             return Ok(());
         };
-        let id = started.id;
-        let Some(contract) = self.cancel_contract_worker(&id, None).await? else {
-            return Ok(());
-        };
-        self.mark_cut_workers(&contract);
-        let rows = self
-            .s
-            .ledger
-            .calls_under_task(contract.task.as_str(), None)
-            .unwrap_or_default();
-        let (calls, input, output) = (
-            rows.len(),
-            rows.iter().map(|r| r.usage.total_input()).sum::<u64>(),
-            rows.iter().map(|r| r.usage.total_output()).sum::<u64>(),
-        );
-        self.close_cut(&contract);
-        if counted {
-            self.count_rate(0, 1)?;
-        }
-        self.save()?;
-        let detail = format!(
-            "contract {id} was cut ({why}): {calls} calls, {input} input and {output} output \
-             tokens used; its worktree and leases are released"
-        );
-        self.notices
-            .insert(kgraf_secrets::scrub_persist_owned(format!(
-                "plan streaming: {detail}"
-            )));
-        self.trace_stream(&id, detail).await
+        self.cut_started(&started.id, why, counted, None)
+            .await
+            .map(|_| ())
     }
 
     /// The live contract to carry into the plan's open set, taken when the

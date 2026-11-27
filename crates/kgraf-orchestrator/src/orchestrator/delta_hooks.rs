@@ -114,6 +114,8 @@ pub(super) struct DeltaRuntime {
     /// Stale re-checks still running: the change's number, the work it
     /// checks, and the task, aborted with a notice if the run ends first.
     pub(super) stale_tasks: Vec<(u32, Vec<String>, tokio::task::JoinHandle<()>)>,
+    /// Contracts started while a change's delta streamed.
+    pub(super) stream: super::delta_stream_hooks::DeltaStreamRuntime,
 }
 
 impl Orchestrator {
@@ -289,6 +291,7 @@ impl RunLoop {
     /// Advance every change that still needs work, in order. A change left
     /// pending or refused does not stop the next.
     pub(super) async fn advance_changes(&mut self) -> Result<(), OrchestratorError> {
+        self.cut_streams_of_unapplied().await?;
         let open: Vec<usize> = self
             .record
             .changes
@@ -393,6 +396,11 @@ impl RunLoop {
             let Some(change) = self.record.changes.get(i).cloned() else {
                 return Ok(());
             };
+            // A contract a stopped process started while this change's
+            // delta streamed is cut before the change goes on.
+            if change.streamed.is_some() {
+                self.cut_leftover_delta_stream(i).await?;
+            }
             match change.state {
                 ChangeState::Received | ChangeState::Planning => {
                     if self.config.live_changes
@@ -444,12 +452,15 @@ impl RunLoop {
     async fn ask_delta(&mut self, i: usize) -> Result<bool, OrchestratorError> {
         if let Some(why) = self.planner_budget_gate("change").await? {
             let reason = format!("the run's planner time is spent ({why}); the change waits");
-            self.change_state(
+            // Not counted: the answer was not refused.
+            self.leave_unapplied(
                 i,
                 ChangeState::Pending {
                     reason: reason.clone(),
                 },
-            );
+                false,
+            )
+            .await?;
             self.save()?;
             self.note_change(i, "pending", reason).await?;
             return Ok(false);
@@ -491,17 +502,34 @@ impl RunLoop {
         let asked_at = self.now();
         let asked = std::time::Instant::now();
         self.publish_planning(Some("change"));
-        let call = self.interactive_delta_call(&request);
-        let out = match &close {
-            Some(close) => super::planner_tasks::cut_by_stop(
-                &stop,
-                super::planner_tasks::cut_by_stop(close, call),
-            )
-            .await
-            .flatten(),
-            None => super::planner_tasks::cut_by_stop(&stop, call).await,
+        // Streamed when plan streaming may start an added contract early
+        // (`delta_stream_hooks.rs`); else the call as before.
+        let out = match self.ask_delta_streamed(i, &request, close.as_ref()).await? {
+            Some(out) => out,
+            None => {
+                let call = self.interactive_delta_call(&request);
+                match &close {
+                    Some(close) => super::planner_tasks::cut_by_stop(
+                        &stop,
+                        super::planner_tasks::cut_by_stop(close, call),
+                    )
+                    .await
+                    .flatten(),
+                    None => super::planner_tasks::cut_by_stop(&stop, call).await,
+                }
+            }
         };
         let closed = close.as_ref().is_some_and(|c| c.is_cancelled()) && !stop.is_cancelled();
+        // A contract started while the call streamed lives only through the
+        // answer: a call that gave none leaves no worker of it behind. The
+        // cut comes after the call's hold is settled (below), so a cut that
+        // fails leaves no hold behind.
+        let cut_why = match &out {
+            Some(Ok(_)) => None,
+            None if closed => Some("the session was closed during the change's planner call"),
+            None => Some("the run was stopped during the change's planner call"),
+            Some(Err(_)) => Some("the change's planner call failed"),
+        };
         self.publish_planning(None);
         self.planner_budget
             .record(u64::try_from(self.now() - asked_at).unwrap_or(0));
@@ -515,6 +543,9 @@ impl RunLoop {
             }
             self.settle_call(reservation, None)?;
             self.count_stray_calls(i, asked_at);
+            if let Some(why) = cut_why {
+                self.cut_delta_streamed(i, why, false).await?;
+            }
             self.save()?;
             self.notices.insert(if closed {
                 "the session was closed during a change's planner call; the call may have billed \
@@ -552,6 +583,11 @@ impl RunLoop {
                     c.calls.extend(calls.iter().map(ToString::to_string));
                     c.tokens += tokens;
                 }
+                // Saved with the call's settle before the cut, which may fail.
+                self.save()?;
+                if let Some(why) = cut_why {
+                    self.cut_delta_streamed(i, why, false).await?;
+                }
                 let reason = kgraf_secrets::scrub_persist_owned(format!(
                     "the change's planner call failed: {e}"
                 ));
@@ -583,6 +619,15 @@ impl RunLoop {
         }
     }
 
+    /// Whether a cut of change `i`'s started contract counts against the
+    /// planner route: not after a re-ask that the contract itself caused.
+    fn stream_cut_counts(&self, i: usize) -> bool {
+        self.record
+            .changes
+            .get(i)
+            .is_some_and(|c| !c.stream_reasked)
+    }
+
     async fn refuse_change(&mut self, i: usize, reason: String) -> Result<(), OrchestratorError> {
         self.notices.insert(format!(
             "change {} was not applied: {reason}",
@@ -590,12 +635,18 @@ impl RunLoop {
         ));
         let number = self.record.changes.get(i).map_or(0, |c| c.number);
         self.drop_change_card(number);
-        self.change_state(
+        // A refused delta cuts what it started while it streamed, counted:
+        // the planner's answer did not stand. A cut the user caused was made
+        // before, uncounted.
+        let counted = self.stream_cut_counts(i);
+        self.leave_unapplied(
             i,
             ChangeState::Refused {
                 reason: reason.clone(),
             },
-        );
+            counted,
+        )
+        .await?;
         self.save()?;
         self.note_change(i, "refused", reason).await
     }
@@ -605,12 +656,16 @@ impl RunLoop {
             "change {} is pending: {reason}",
             self.record.changes.get(i).map_or(0, |c| c.number)
         ));
-        self.change_state(
+        // A change left pending does not apply now: what it started while it
+        // streamed is cut. Not counted: the answer was not refused.
+        self.leave_unapplied(
             i,
             ChangeState::Pending {
                 reason: reason.clone(),
             },
-        );
+            false,
+        )
+        .await?;
         self.save()?;
         self.note_change(i, "pending", reason).await
     }
@@ -632,13 +687,28 @@ impl RunLoop {
         if spent {
             return self.refuse_change(i, why).await;
         }
+        // A contract started while the delta streamed runs on through the
+        // re-ask: the planner is told what runs, so it can keep it.
+        let quoted = match self.record.changes.get(i) {
+            Some(c) => match &c.streamed {
+                Some(s) => format!("{why}\n{}", crate::delta_stream::keep_note(s, c.number)),
+                None => why.clone(),
+            },
+            None => why.clone(),
+        };
         if let Some(c) = self.record.changes.get_mut(i) {
             if conflict {
                 c.conflict_reasks += 1;
             } else {
                 c.reasks += 1;
             }
-            c.refusal = Some(kgraf_secrets::scrub_persist_owned(why.clone()));
+            if c.streamed
+                .as_ref()
+                .is_some_and(|s| crate::delta_stream::refusal_names(&why, s))
+            {
+                c.stream_reasked = true;
+            }
+            c.refusal = Some(kgraf_secrets::scrub_persist_owned(quoted));
             c.state = ChangeState::Received;
         }
         self.save()?;
@@ -658,6 +728,16 @@ impl RunLoop {
                 self.change_state(i, ChangeState::Received);
                 return self.save();
             }
+        };
+        // The whole answer against the contract started while it streamed:
+        // kept only when the answer adds it unchanged, else cut and counted.
+        let streamed = match &answer {
+            DeltaAnswer::Delta { add, .. } => self.reconcile_delta_stream(i, add).await?,
+            _ => self.reconcile_delta_stream(i, &[]).await?,
+        };
+        // As the change stands after that: a cut is in its stream state.
+        let Some(change) = self.record.changes.get(i).cloned() else {
+            return Ok(());
         };
         // A live change whose card waits, or whose cut workers are still
         // ending, is not prepared again at every loop step: that is done once
@@ -725,9 +805,8 @@ impl RunLoop {
             .map(|c| c.contract.clone())
             .chain(self.record.verified_contracts.iter().cloned())
             .collect();
-        let adds = self
-            .collapse_chains_with(adds, &BTreeSet::new(), &known)
-            .await?;
+        // The add started while the delta streamed is never absorbed.
+        let adds = self.collapse_adds(adds, streamed, &known).await?;
         let roster = self.roster();
         let tools = self.tools();
         let settings = self.perms.control.settings();
@@ -760,13 +839,14 @@ impl RunLoop {
             && let Some(root) = self.s.workspaces.repo_root()
         {
             let mut copy = self.record.clone();
-            delta::apply(
+            crate::delta_stream::apply_change(
                 &mut copy,
                 &prepared,
                 &self.run_id(),
                 own_checks,
-                change.number,
-            );
+                &change,
+            )
+            .map_err(OrchestratorError::Invariant)?;
             let specs: Vec<ContractSpec> = copy
                 .open_contracts
                 .iter()
@@ -819,6 +899,9 @@ impl RunLoop {
                 // The card waits; the loop goes on and asks again.
                 CardAnswer::Waiting => return Ok(()),
                 CardAnswer::No => {
+                    // The user's no says nothing of the route: not counted.
+                    self.cut_delta_streamed(i, "you answered no to the change", false)
+                        .await?;
                     return self
                         .refuse_change(i, "you answered no to the change".to_owned())
                         .await;
@@ -845,17 +928,25 @@ impl RunLoop {
         // Whole or nothing: applied to a copy, which replaces the record in
         // one save.
         let mut next = self.record.clone();
-        let applied = delta::apply(
+        let applied = crate::delta_stream::apply_change(
             &mut next,
             &prepared,
             &self.run_id(),
             own_checks,
-            change.number,
-        );
+            &change,
+        )
+        .map_err(OrchestratorError::Invariant)?;
+        // The contract started while the delta streamed is the plan's now,
+        // in the same save as the change.
+        let live = next.changes.get_mut(i).and_then(|c| c.streamed.take());
         self.record = next;
         let added = applied.added.clone();
         self.finish_apply(i, Some(prepared.class), applied).await?;
-        self.ask_added_interfaces(change.number, &added).await
+        self.ask_added_interfaces(change.number, &added).await?;
+        match live {
+            Some(spec) => self.release_delta_hold(&spec.id).await,
+            None => Ok(()),
+        }
     }
 
     /// Whether someone can answer a change card now: the box attends this

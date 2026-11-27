@@ -380,6 +380,27 @@ pub struct RecordedChange {
     /// was started (once the work replacing what it depends on merged).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stale_started: bool,
+    /// The added contract started while this change's delta streamed, as the
+    /// delta adds it ([`added_form`]): open in the record, its merge held
+    /// until the change applies. Cleared when the change applies it or it
+    /// is cut. Saved before its dispatch, so a restart finds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streamed: Option<ContractSpec>,
+    /// A contract was started early for this change: one start per change,
+    /// across a restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stream_started: bool,
+    /// Contracts started early for this change and cut, each closed as
+    /// superseded. The change may still add one under the same id: its
+    /// worker then takes a new id from that closure.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stream_cut: Vec<String>,
+    /// The change was asked again because the final validation refused an
+    /// answer for its started contract, and the re-ask named that contract.
+    /// A cut of it after that is not counted against the planner route:
+    /// the early-start gate could not see what the later adds would be.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stream_reasked: bool,
 }
 
 impl RecordedChange {
@@ -412,6 +433,10 @@ impl RecordedChange {
             applied: None,
             outside_done: false,
             stale_started: false,
+            streamed: None,
+            stream_started: false,
+            stream_cut: Vec::new(),
+            stream_reasked: false,
         }
     }
 }
@@ -745,6 +770,10 @@ pub fn delta_prompt(
     project_context: &str,
     by_id: bool,
 ) -> DeltaPrompt {
+    // A re-ask of a change that started a contract while it streamed shows
+    // the plan as it was before that start.
+    let view = crate::delta_stream::own_stream_view(record, change);
+    let record = view.as_ref().unwrap_or(record);
     let model = |s: &str| kgraf_secrets::model_copy(s).into_owned();
     let mut plan = String::new();
     plan.push_str(project_context);
@@ -996,6 +1025,11 @@ pub fn prepare(
     removes: Vec<RemoveOp>,
     rules: &DeltaRules<'_>,
 ) -> Result<Prepared, NotApplied> {
+    // A contract this change started while it streamed, and the ones it
+    // cut, are the change's own: its adds are judged against the plan
+    // without them (`delta_stream`).
+    let view = crate::delta_stream::own_stream_view(record, change);
+    let record = view.as_ref().unwrap_or(record);
     let now = snapshot(record);
     // Rule 5: an op whose target changed class since the snapshot (queued to
     // running, running to verified) or is gone (split by a handoff) is not
@@ -1526,7 +1560,7 @@ pub fn redirect_row_id(number: u32, worker: &str) -> String {
 }
 
 /// A fresh open contract for `spec`.
-fn open_of(spec: &ContractSpec, run: &str, own_checks: bool) -> OpenContract {
+pub(crate) fn open_of(spec: &ContractSpec, run: &str, own_checks: bool) -> OpenContract {
     let mut c = crate::plan::contract_from_spec(
         spec,
         spec.id.clone(),

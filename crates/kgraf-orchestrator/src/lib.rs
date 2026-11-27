@@ -75,6 +75,9 @@ pub mod cluster_cap;
 mod consumer_tests;
 mod coordination;
 pub mod delta;
+pub mod delta_stream;
+#[cfg(test)]
+mod delta_stream_tests;
 pub mod demand;
 mod derive_interface;
 pub mod direct_change;

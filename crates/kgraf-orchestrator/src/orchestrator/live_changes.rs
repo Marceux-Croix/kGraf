@@ -230,7 +230,15 @@ impl RunLoop {
     /// Run the open changes one step: forget the cuts of changes that ended,
     /// and advance each open change. Called by the loop between steps.
     pub(super) async fn advance_live_changes(&mut self) -> Result<(), OrchestratorError> {
-        if !self.config.live_changes || self.stopping {
+        if self.stopping {
+            return Ok(());
+        }
+        // At every step, with live changes or not (a resumed run whose change
+        // ended unapplied makes no change step): a change that ended
+        // unapplied keeps no started contract, whose merge would wait for an
+        // apply that never comes.
+        self.cut_streams_of_unapplied().await?;
+        if !self.config.live_changes {
             return Ok(());
         }
         let open: BTreeSet<u32> = self
@@ -525,16 +533,7 @@ impl RunLoop {
         &self,
         request: &crate::plan::DeltaRequest,
     ) -> Result<crate::plan::DeltaOutput, PlanError> {
-        use kgraf_provider::{Priority, within_priority};
-        // Live changes off: the call as it always was, no class, no retry.
-        if !self.config.live_changes {
-            return self.s.decomposer.replan_delta(request).await;
-        }
-        within_priority(
-            Priority::Interactive,
-            self.s.decomposer.replan_delta(request),
-        )
-        .await
+        delta_call(&*self.s.decomposer, self.config.live_changes, request, None).await
     }
 
     /// A delta call refused by a rate limit: when it has not been tried again,
@@ -665,6 +664,29 @@ impl RunLoop {
     pub(super) fn leave_idle(&mut self) {
         self.live.idle = false;
     }
+}
+
+/// A change's delta call: with live changes on, in the interactive class of
+/// the shared rate limiter; off, the call as it always was. With `tap`, the
+/// call streams its added contracts to it.
+pub(super) async fn delta_call(
+    decomposer: &dyn crate::plan::Decomposer,
+    live_changes: bool,
+    request: &crate::plan::DeltaRequest,
+    tap: Option<&crate::plan_tap::PlanTap>,
+) -> Result<crate::plan::DeltaOutput, PlanError> {
+    use kgraf_provider::{Priority, within_priority};
+    let call = async {
+        match tap {
+            Some(tap) => decomposer.replan_delta_streaming(request, tap).await,
+            None => decomposer.replan_delta(request).await,
+        }
+    };
+    // Live changes off: no class, no retry.
+    if !live_changes {
+        return call.await;
+    }
+    within_priority(Priority::Interactive, call).await
 }
 
 /// Take the answer kept for change `number`, and leave one kept for another

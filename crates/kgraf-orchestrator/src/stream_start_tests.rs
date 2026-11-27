@@ -5,7 +5,8 @@
 use crate::plan::ContractSpec;
 use crate::run_state::WriteTarget;
 use crate::stream_start::{
-    CallFacts, ContractFacts, CutRate, MIN_STARTS_FOR_RATE, call_gate, contract_gate, survives,
+    CallFacts, ContractFacts, CutRate, DeltaCallFacts, MIN_STARTS_FOR_RATE, call_gate,
+    contract_gate, delta_call_gate, delta_default_ms, survives,
 };
 
 fn spec(id: &str, write: &str, deps: &[&str]) -> ContractSpec {
@@ -143,6 +144,54 @@ fn each_contract_condition_alone_refuses_and_names_its_reason() {
     none.writes.clear();
     let reasons = contract_gate(&facts(&none)).expect_err("no writes");
     assert!(reasons[0].contains("no file it writes"), "{reasons:?}");
+}
+
+/// One change to a met set of delta call facts.
+type DeltaChange = Box<dyn Fn(&mut DeltaCallFacts)>;
+
+fn delta_ok() -> DeltaCallFacts {
+    DeltaCallFacts {
+        enabled: true,
+        rate: CutRate::default(),
+        route: "anthropic".into(),
+        route_recorded: true,
+        plan_accepted: true,
+        add_asks: false,
+        started_before: false,
+    }
+}
+
+/// The delta call's gate: the plan's setting and route conditions, and the
+/// delta's own; each alone refuses and names its reason.
+#[test]
+fn each_delta_call_condition_alone_refuses_and_names_its_reason() {
+    assert!(delta_call_gate(&delta_ok()).is_ok());
+    let cases: [(&str, DeltaChange); 6] = [
+        ("off", Box::new(|f| f.enabled = false)),
+        ("cut", Box::new(|f| f.rate = CutRate { started: 8, cut: 3 })),
+        ("recorded", Box::new(|f| f.route_recorded = false)),
+        ("not accepted", Box::new(|f| f.plan_accepted = false)),
+        ("may ask", Box::new(|f| f.add_asks = true)),
+        ("already", Box::new(|f| f.started_before = true)),
+    ];
+    for (word, change) in cases {
+        let mut f = delta_ok();
+        change(&mut f);
+        let reasons = delta_call_gate(&f).expect_err(word);
+        assert_eq!(reasons.len(), 1, "{word}: {reasons:?}");
+        assert!(
+            reasons[0].to_lowercase().contains(word),
+            "{word}: {reasons:?}"
+        );
+    }
+}
+
+/// With no measured delta call, its length is the first-run default per
+/// 1,000 output tokens times its cap.
+#[test]
+fn a_delta_call_is_predicted_from_its_cap_with_no_measured_call() {
+    assert_eq!(delta_default_ms(false, 1_200), 24_000);
+    assert_eq!(delta_default_ms(true, 2_000), 30_000);
 }
 
 /// A started contract survives only as the plan holds it, field for field.

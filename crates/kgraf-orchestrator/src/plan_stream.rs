@@ -4,6 +4,9 @@
 //! [`PlanStream`] takes the answer's bytes as they arrive and yields each
 //! element of the `contracts` array once its closing brace has been read, so
 //! the run can start the first independent contract before the answer ends.
+//! A delta answer (`{"kind":"delta","add":[ {...} ], ...}`) is read the same
+//! way with [`PlanStream::for_key`] and the key `add`: an added contract has
+//! a plan contract's fields.
 //!
 //! ```text
 //!   bytes --push--> LowLevelJsonParser events
@@ -35,9 +38,13 @@ pub enum PlanStreamError {
     /// The bytes are not JSON (or end early, at the final call).
     #[error("the plan is not valid JSON at byte {offset}: {message}")]
     Syntax { offset: u64, message: String },
-    /// An element of `contracts` closed but is not a contract.
-    #[error("element {index} of `contracts` is not a contract: {message}")]
-    Element { index: usize, message: String },
+    /// An element of the contracts array closed but is not a contract.
+    #[error("element {index} of `{key}` is not a contract: {message}")]
+    Element {
+        key: &'static str,
+        index: usize,
+        message: String,
+    },
     /// The root of the answer is not an object.
     #[error("the answer's root is not a JSON object")]
     Root,
@@ -60,6 +67,8 @@ pub struct PlanStream {
     depth: usize,
     /// The key just read at depth 1.
     key: Option<String>,
+    /// The root key whose array holds the contracts.
+    array_key: &'static str,
     in_contracts: bool,
     /// The root object closed: nothing after it is read.
     root_done: bool,
@@ -74,7 +83,13 @@ impl Default for PlanStream {
 }
 
 impl PlanStream {
+    /// A reader of a plan's `contracts` array.
     pub fn new() -> Self {
+        Self::for_key("contracts")
+    }
+
+    /// A reader of the contracts in the root array named `array_key`.
+    pub fn for_key(array_key: &'static str) -> Self {
         Self {
             parser: LowLevelJsonParser::new(),
             buf: Vec::new(),
@@ -84,6 +99,7 @@ impl PlanStream {
             started: false,
             depth: 0,
             key: None,
+            array_key,
             in_contracts: false,
             root_done: false,
             emitted: 0,
@@ -221,7 +237,7 @@ impl PlanStream {
                     self.failed = true;
                     return Err(PlanStreamError::Root);
                 }
-                if self.depth == 1 && self.key.as_deref() == Some("contracts") {
+                if self.depth == 1 && self.key.as_deref() == Some(self.array_key) {
                     self.in_contracts = true;
                 }
                 self.depth += 1;
@@ -249,6 +265,7 @@ impl PlanStream {
                         Err(e) => {
                             self.failed = true;
                             Err(PlanStreamError::Element {
+                                key: self.array_key,
                                 index,
                                 message: e.to_string(),
                             })

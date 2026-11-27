@@ -550,14 +550,18 @@ impl RunLoop {
                     } else if c.state.is_open() {
                         let number = c.number;
                         self.drop_change_card(number);
-                        self.change_state(
+                        // Not counted: the user's message was refused, not
+                        // the planner's answer.
+                        self.leave_unapplied(
                             i,
                             ChangeState::Refused {
                                 reason: kgraf_secrets::scrub_persist_owned(format!(
                                     "the message it reconciles was refused: {reason}"
                                 )),
                             },
-                        );
+                            false,
+                        )
+                        .await?;
                     }
                 }
                 let text = change
@@ -575,14 +579,24 @@ impl RunLoop {
                         )));
                 } else {
                     self.withdraw_amendment(&o.contract, &text);
-                    if let Some(c) = self.record.changes.get_mut(o.message as usize - 1) {
-                        c.state = ChangeState::Refused {
-                            reason: kgraf_secrets::scrub_persist_owned(format!(
-                                "{reason} (rule {})",
-                                rule.number()
-                            )),
-                        };
-                        c.applied = None;
+                    // Through `leave_unapplied`: the message's own change can
+                    // be a delta change with a started contract, which is
+                    // cut with it. Not counted: the user's message was
+                    // refused, not the planner's answer.
+                    let own = o.message as usize - 1;
+                    if own < self.record.changes.len() {
+                        self.leave_unapplied(
+                            own,
+                            ChangeState::Refused {
+                                reason: kgraf_secrets::scrub_persist_owned(format!(
+                                    "{reason} (rule {})",
+                                    rule.number()
+                                )),
+                            },
+                            false,
+                        )
+                        .await?;
+                        self.record.changes[own].applied = None;
                     }
                     self.notices
                         .insert(kgraf_secrets::scrub_persist_owned(format!(

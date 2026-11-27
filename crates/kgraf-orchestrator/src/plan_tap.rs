@@ -1,6 +1,7 @@
 //! The channel between a streaming planner call and the run: the call's text
 //! deltas go through a [`PlanStream`], and each contract it closes is sent to
-//! the run while the call is still open.
+//! the run while the call is still open. A plan's tap reads `contracts`; a
+//! delta's reads `add` ([`PlanTap::channel_for`]).
 //!
 //! The tap only reports. It never changes the answer the call returns: the
 //! whole answer is read and judged as before. A tapped call does go over the
@@ -30,13 +31,21 @@ pub enum TapEvent {
 #[derive(Clone, Debug)]
 pub struct PlanTap {
     tx: UnboundedSender<TapEvent>,
+    /// The answer's root key whose array holds the contracts.
+    key: &'static str,
 }
 
 impl PlanTap {
-    /// A tap and the receiver the run reads.
+    /// A tap of a plan's `contracts` and the receiver the run reads.
     pub fn channel() -> (Self, UnboundedReceiver<TapEvent>) {
+        Self::channel_for("contracts")
+    }
+
+    /// A tap of the contracts in the answer's root array `key` (`add` for a
+    /// delta answer) and the receiver the run reads.
+    pub fn channel_for(key: &'static str) -> (Self, UnboundedReceiver<TapEvent>) {
         let (tx, rx) = unbounded_channel();
-        (Self { tx }, rx)
+        (Self { tx, key }, rx)
     }
 
     /// The route this call went to does not stream, so nothing comes early.
@@ -48,7 +57,7 @@ impl PlanTap {
     /// A reader for one streamed call.
     pub fn sink(&self) -> TapSink {
         TapSink {
-            stream: PlanStream::new(),
+            stream: PlanStream::for_key(self.key),
             tx: self.tx.clone(),
             dead: false,
         }

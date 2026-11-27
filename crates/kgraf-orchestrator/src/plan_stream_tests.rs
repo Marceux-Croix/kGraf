@@ -196,3 +196,35 @@ fn a_character_split_across_chunks_is_kept() {
         assert!(got[0].instruction.contains("\u{1f600}"));
     }
 }
+
+/// A delta answer read for its `add` key: each added contract comes out as
+/// the whole delta parse holds it, at every chunking; the specs inside
+/// `change` ops and a `contracts` key are not added contracts.
+#[test]
+fn a_delta_answer_yields_its_added_contracts() {
+    let text = format!(
+        r#"{{"kind":"delta","change":[{{"id":"c9","spec":{},"why":"w"}}],"add":[{},{}],"contracts":[{}]}}"#,
+        contract("c9", ""),
+        contract("c1", ""),
+        contract("c2", r#","depends_on":["c1"]"#),
+        contract("c3", ""),
+    );
+    let crate::delta::DeltaAnswer::Delta { add, .. } =
+        crate::delta::parse_delta(&text).expect("whole parse")
+    else {
+        panic!("a delta");
+    };
+    assert_eq!(ids(&add), ["c1", "c2"]);
+    for size in [1, 2, 5, 9, 64, text.len()] {
+        let mut stream = PlanStream::for_key("add");
+        let mut got = Vec::new();
+        for chunk in text.as_bytes().chunks(size) {
+            got.extend(stream.push(chunk).expect("push"));
+        }
+        got.extend(stream.finish().expect("finish"));
+        assert_eq!(got, add, "chunk size {size}");
+    }
+    let mut plan = PlanStream::new();
+    let got = plan.push(text.as_bytes()).expect("push");
+    assert_eq!(ids(&got), ["c3"], "the plan reader reads only `contracts`");
+}

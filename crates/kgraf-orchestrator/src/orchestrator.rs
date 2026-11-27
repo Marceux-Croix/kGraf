@@ -145,6 +145,12 @@ mod compaction_hooks;
 /// 0100, section 6).
 mod plan_stream_hooks;
 use self::plan_stream_hooks::early_finish_refusal;
+/// A change's added contract starts while its delta streams (decision 0100,
+/// section 3, rule 7).
+mod delta_stream_hooks;
+/// What a streamed planner call shares, plan or delta: the tap loop, the
+/// early dispatch, the cut and the route's cut rate.
+mod stream_early;
 /// Small requests skip planning (decision 0100): the rule, the triage task,
 /// early start and its merge hold.
 mod triage_entry;
@@ -5070,6 +5076,7 @@ impl RunLoop {
             {
                 if self.stopping {
                     on_heap(|| self.stop_triage()).await?;
+                    on_heap(|| self.stop_delta_streams()).await?;
                     // A completed run that stayed open for changes is closed as
                     // it was: complete.
                     let closed_complete = self.live.idle
@@ -5080,6 +5087,13 @@ impl RunLoop {
                         self.record.status = RunStatus::Stopped;
                     }
                     break;
+                }
+                // A closed session applies no further change: a contract a
+                // change started while its delta streamed is cut before the
+                // run's end is read, not counted (the close says nothing of
+                // the route), so no held flight is left for the end to miss.
+                if self.live.close_requested {
+                    on_heap(|| self.close_delta_streams()).await?;
                 }
                 // A contract job still running may yet release or hold work.
                 if !self.contract_jobs_busy()
@@ -8955,6 +8969,11 @@ impl RunLoop {
         // Decision 0100: an early-started contract verifies, but merges only
         // once the triage answer that justified it arrives.
         let Some((contract, flight)) = self.hold_merge_for_triage(contract, flight).await? else {
+            return Ok(());
+        };
+        // A contract started while its change's delta streamed merges only
+        // once the change is applied.
+        let Some((contract, flight)) = self.hold_merge_for_delta(contract, flight).await? else {
             return Ok(());
         };
         self.finalize_ordinary(contract, flight).await

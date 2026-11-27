@@ -582,6 +582,19 @@ pub trait Decomposer: Send + Sync {
             "this planner makes no delta call".to_owned(),
         ))
     }
+    /// [`Self::replan_delta`], reporting each added contract on `tap` as it
+    /// is complete, while the answer still streams (decision 0100, section
+    /// 3, rule 7). The return value is the whole answer, and the tap never
+    /// changes it. A planner that cannot stream says so on the tap and
+    /// answers as `replan_delta` does.
+    async fn replan_delta_streaming(
+        &self,
+        request: &DeltaRequest,
+        tap: &crate::plan_tap::PlanTap,
+    ) -> Result<DeltaOutput, PlanError> {
+        tap.not_streamed("this planner does not stream");
+        self.replan_delta(request).await
+    }
 
     /// How long the planner's provider keeps a cached prefix, or `None` where
     /// its route takes no cache breakpoints (so none is marked).
@@ -1625,6 +1638,8 @@ impl ModelCaller {
     /// sit between them) and an optional cache key, for a call held to `cap` with reasoning off unless
     /// its kind's own level is set ([`Self::once_effort_and_limit`], the
     /// triage call's rule): an interactive call whose answer size kGraf knows.
+    /// Its first call streams its text to `tap` when one is given.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn ask_read_capped<T>(
         &self,
         kind: &str,
@@ -1633,6 +1648,7 @@ impl ModelCaller {
         cache_key: Option<String>,
         cap: u32,
         parse: &impl Fn(&str) -> Result<T, PlanError>,
+        tap: Option<&crate::plan_tap::PlanTap>,
     ) -> (Result<ReadAnswer<T>, PlanError>, Vec<CallId>) {
         let (effort, limit) = self.once_effort_and_limit(kind, cap);
         let mut request = Request::new(self.model.clone(), "", limit);
@@ -1653,7 +1669,7 @@ impl ModelCaller {
         request.reasoning_effort = effort;
         request.system = vec![kgraf_provider::Content::text(system)];
         request.cache_key = cache_key;
-        self.read_request(kind, request, parse, None).await
+        self.read_request(kind, request, parse, tap).await
     }
 
     async fn read_request<T>(
@@ -2367,39 +2383,15 @@ impl Decomposer for ModelDecomposer {
     }
 
     async fn replan_delta(&self, request: &DeltaRequest) -> Result<DeltaOutput, PlanError> {
-        let mut calls = Vec::new();
-        let mut cap = request.cap;
-        let mut cut_once = false;
-        let system = with_own_check_note(crate::delta::DELTA_SYSTEM, request.own_checks);
-        loop {
-            let (result, these) = self
-                .0
-                .ask_read_capped(
-                    "replan_delta",
-                    &system,
-                    request.prompt.content(request.mark_plan),
-                    request.cache_layout.then(|| format!("run:{}", self.0.task)),
-                    cap,
-                    &crate::delta::parse_delta,
-                )
-                .await;
-            calls.extend(these);
-            match result {
-                Ok(read) => {
-                    let answer = read
-                        .parsed
-                        .map_err(|e| PlanError::attributed(calls.clone(), e))?;
-                    return Ok(DeltaOutput { answer, calls });
-                }
-                // A cut answer is never read: asked once more with the cap
-                // doubled (section 3), then refused.
-                Err(e) if !cut_once && matches!(e.inner(), PlanError::Truncated { .. }) => {
-                    cut_once = true;
-                    cap = cap.saturating_mul(2);
-                }
-                Err(e) => return Err(PlanError::attributed(calls.clone(), e.into_unattributed())),
-            }
-        }
+        self.replan_delta_with(request, None).await
+    }
+
+    async fn replan_delta_streaming(
+        &self,
+        request: &DeltaRequest,
+        tap: &crate::plan_tap::PlanTap,
+    ) -> Result<DeltaOutput, PlanError> {
+        self.replan_delta_with(request, Some(tap)).await
     }
 
     async fn decompose(&self, request: &PlanRequest) -> Result<PlanOutput, PlanError> {
@@ -2443,6 +2435,52 @@ impl Decomposer for ModelDecomposer {
             text: read.text,
             calls,
         })
+    }
+}
+
+impl ModelDecomposer {
+    /// The delta call; `tap` receives the added contracts of the first call
+    /// as they stream. An answer cut at its cap is asked again untapped: the
+    /// run already acted on what the first call showed.
+    async fn replan_delta_with(
+        &self,
+        request: &DeltaRequest,
+        tap: Option<&crate::plan_tap::PlanTap>,
+    ) -> Result<DeltaOutput, PlanError> {
+        let mut calls = Vec::new();
+        let mut cap = request.cap;
+        let mut cut_once = false;
+        let system = with_own_check_note(crate::delta::DELTA_SYSTEM, request.own_checks);
+        loop {
+            let (result, these) = self
+                .0
+                .ask_read_capped(
+                    "replan_delta",
+                    &system,
+                    request.prompt.content(request.mark_plan),
+                    request.cache_layout.then(|| format!("run:{}", self.0.task)),
+                    cap,
+                    &crate::delta::parse_delta,
+                    tap.filter(|_| !cut_once),
+                )
+                .await;
+            calls.extend(these);
+            match result {
+                Ok(read) => {
+                    let answer = read
+                        .parsed
+                        .map_err(|e| PlanError::attributed(calls.clone(), e))?;
+                    return Ok(DeltaOutput { answer, calls });
+                }
+                // A cut answer is never read: asked once more with the cap
+                // doubled (section 3), then refused.
+                Err(e) if !cut_once && matches!(e.inner(), PlanError::Truncated { .. }) => {
+                    cut_once = true;
+                    cap = cap.saturating_mul(2);
+                }
+                Err(e) => return Err(PlanError::attributed(calls.clone(), e.into_unattributed())),
+            }
+        }
     }
 }
 

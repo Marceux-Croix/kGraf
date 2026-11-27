@@ -1588,3 +1588,78 @@ async fn an_early_dispatch_whose_spend_trace_fails_is_cut_in_full() {
     let o = early_dispatch_whose_trace_write_fails(Failing::SpendAfterDispatch).await;
     assert_full_cut(&o);
 }
+
+/// An early dispatch that fails before any worker exists (here the trace
+/// write of its lease wait fails: another holder has `src/a.rs`) is undone
+/// and closed as superseded, so the plan's own copy of c1 takes a renewed
+/// worker id. Without the closure that copy would take the id the undo
+/// marked as cut, its finish would be dropped, and the run would wait for
+/// good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_early_dispatch_that_fails_before_a_worker_lets_the_plans_copy_finish() {
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let fired = armed.clone();
+    let fault = TraceFault::when(move |e| {
+        matches!(e, TraceEvent::Deferred { contract, .. } if contract == "c1")
+            && armed.swap(false, Ordering::SeqCst)
+    });
+    let o = run_faulted(
+        vec![two()],
+        streaming(true),
+        "make the files",
+        &[],
+        Duration::ZERO,
+        Some(fault),
+        |p, _| {
+            {
+                let g = p.graph.lock().expect("lock");
+                kgraf_graph::LeaseRegistry::new(&g)
+                    .with_ttl_ms(600_000)
+                    .acquire_all(
+                        "other/x@1",
+                        "other/x",
+                        &["src/a.rs".to_owned()],
+                        &[None],
+                        now_ms(),
+                    )
+                    .expect("lease");
+            }
+            // Held until the early dispatch has failed on it, whatever the
+            // machine's load, then released so the plan's copy can run.
+            let graph = p.graph.clone();
+            let fired = fired.clone();
+            tokio::spawn(async move {
+                while fired.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                let g = graph.lock().expect("lock");
+                kgraf_graph::LeaseRegistry::new(&g)
+                    .release_all("other/x@1")
+                    .expect("release");
+            });
+        },
+    )
+    .await;
+    assert!(
+        !fired.load(Ordering::SeqCst),
+        "precondition: the early dispatch failed on the foreign lease"
+    );
+    assert_eq!(o.report.status, RunStatus::Completed, "{:?}", o.report);
+    assert_eq!(o.report.verified, ["c1", "c2"]);
+    let r = kgraf_orchestrator::RunStore::new(o.p.graph.clone())
+        .load(&RunId::new("r1"))
+        .expect("load")
+        .expect("record");
+    assert!(
+        r.coordination
+            .closed
+            .iter()
+            .any(|c| c.contract == "c1" && c.closure == kgraf_orchestrator::Closure::Superseded),
+        "the undone dispatch is closed as superseded"
+    );
+    let workers = o._dir.path().join("runs").join("r1").join("workers");
+    assert!(
+        workers.join("r1-c1-r0n1-a0.jsonl").exists(),
+        "the plan's copy has a renewed worker id"
+    );
+}

@@ -171,7 +171,7 @@ overwrites a node you changed.
 | `--zero-test-plans`, `--no-zero-test-plans` | off | Apply the zero-test rule of [Small requests](#small-requests) to every contract. Also the run file key `zero_test_plans` and the `zero_test_plans` user setting. |
 | `--concurrent-planner`, `--no-concurrent-planner` | off | Run the planner calls a contract waits on before it starts (an interface's handshake, its stub land, its consumers' tests, a re-grounding) beside the run: other contracts keep verifying, merging and starting meanwhile, and the contract that needs the answer waits for it. Off, the run waits for each such call, as before. The first plan is made the same way either way. Also the run file key `concurrent_planner`, the `concurrent_planner` user setting (Settings > General > "Keep work moving during planner calls" in the app). |
 | `--cache-layout`, `--no-cache-layout` | off | A change to a finished run sends its plan block in contract id order and marks it for the provider's prompt cache where the route takes marks and a read can still come, with the run's cache key. See [Change a run](#change-a-run). Also the run file key `cache_layout` and the `cache_layout` user setting (Settings > General). |
-| `--plan-streaming`, `--no-plan-streaming` | off (on in the app) | While the first plan streams, start its first contract that depends on nothing as soon as the planner has written it. See [Start work while the plan streams](#start-work-while-the-plan-streams). Also the run file key `plan_streaming` and the `plan_streaming` user setting (Settings > General > "Start work while the plan streams", on by default). |
+| `--plan-streaming`, `--no-plan-streaming` | off (on in the app) | While the first plan streams, start its first contract that depends on nothing as soon as the planner has written it; while a change's answer streams, the same for the first contract it adds. See [Start work while the plan streams](#start-work-while-the-plan-streams) and [Start work while a change streams](#start-work-while-a-change-streams). Also the run file key `plan_streaming` and the `plan_streaming` user setting (Settings > General > "Start work while the plan streams", on by default). |
 | `--local-priority`, `--no-local-priority` | off | When the planner and the workers use one local model server, a worker round waits at its boundary while the plan or the box is answering, and with 5 or more server slots one slot stays free while you are typing. See [Answer first on a shared local server](#answer-first-on-a-shared-local-server). Also the run file key `local_priority` and the `local_priority` user setting (Settings > General > "Answer me first on a shared local server"). |
 | `--local-slots N` | unknown | The local server's parallel slots, as you set them on the server (`OLLAMA_NUM_PARALLEL`, the llama.cpp slot count). kGraf cannot read it. Unset, local priority stays off; the run says so when it starts (a notice, and a warning on standard error for the command line), and the run report says so again. Also the run file key `local_slots` and the `local_slots` user setting (Settings > General, "Server slots"). |
 | `--live-changes`, `--no-live-changes` | off | Take in the lines typed while the run runs and apply them to the plan between loop steps, and let a worker report a `direct_change`. Off, every line is a note and a worker is offered two kinds of report. See [Change a run while it works](#change-a-run-while-it-works). Also the run file key `live_changes` and the `live_changes` user setting (Settings > General > "Apply what I type to a running plan"). A `kgraf schedule run-now` run takes the user setting only. |
@@ -524,7 +524,8 @@ What the early contract can and cannot do:
 - If you turn plan review on while the plan streams, the early contract is stopped when the plan
   arrives (not counted as a cut) and the whole plan is shown for review.
 - It is off when plan review is on, when the planner may call model tools, and for a plan that is
-  not the run's first (a split, a re-plan, a change).
+  not the run's first (a split, a re-plan). A change has its own rule: see
+  [Start work while a change streams](#start-work-while-a-change-streams).
 - It is off for a planner route with no recorded streamed exchange with the real service. Today
   those are `anthropic` and `ollama` (table "Streamed calls" in
   [MODEL-SUPPORT.md](MODEL-SUPPORT.md)). On any other route the plan is one complete call, and a
@@ -566,6 +567,56 @@ catalog entries, both on `localhost:8080`) share it. Two routes that reach one s
 different addresses are not seen as one. A worker measures its rounds without the time a call waited
 at the boundary, so a hold does not make the worker expect longer rounds. The wait still uses the
 worker's time limit: the limit is wall-clock time.
+
+### Start work while a change streams
+
+A change to a run (`--change`, `--edit`, a line typed with live changes on) costs one
+`replan_delta` call. The same setting (`--plan-streaming`, the run file key and the user setting
+`plan_streaming`) lets kGraf read that answer while it arrives and start the first contract the
+change adds, before the rest of the answer has been written. The added contract starts when:
+
+- the run's plan is accepted (plan review's Change re-plans a plan you have not said yes to, so
+  nothing starts on it),
+- your permission mode does not ask before any change applies. The kind of the change (additive,
+  reshaping or cutting) is known only from the whole answer, so a mode that could ask holds the
+  start. A change you wrote or typed does not ask when it only adds or reshapes, but a cutting
+  change asks in every mode except Orchestrator decides and Bypass. So an added contract starts
+  early only in those two modes. If you change the mode to one that asks while the answer
+  streams, the contract that started runs on while the change waits on its card, and it merges
+  only after your yes,
+- the planner route has a recorded streamed exchange and its cut rate is not past one in four (the
+  same route rule as the first plan, and the same count),
+- the contract has no `depends_on`, writes a file that no open contract and no add before it
+  writes, has an id not taken in the run, and passes the plan's intake rules,
+- a worker slot is free, and the call is predicted to last longer than kGraf's dispatch (1.5 s).
+  The prediction is the route's measured `replan_delta` time, else 20 s for each 1,000 output
+  tokens of the call's cap on a hosted route and 15 s on a local one.
+
+An added contract is never pre-split, so the sizer's projection is not read for it. Only one
+contract starts per change, also after a re-ask and after a run is stopped and resumed. Each
+condition that is not met is in the trace as a notice that starts with `plan streaming:`.
+
+What the early contract can and cannot do:
+
+- It merges only after the whole change is applied. It may finish its work meanwhile, for example
+  while the change waits on its card.
+- When the whole answer adds the contract exactly as it was written, the change applies with that
+  contract as its add: its worker goes on. When the answer changes it or drops it, the worker is
+  stopped, its worktree and leases are released, what it used is recorded, and the cut is counted.
+  An answer that is refused and asked again keeps it running until the new answer arrives, and is
+  judged the same way. The re-ask tells the planner that the contract runs and gives its add as
+  written, so that the planner can keep it. When the refusal names the running contract itself
+  (for example, the answer adds its id twice), a cut that follows the re-ask is not counted.
+- A change that is refused, or that you answer no to, stops it. So does a change left pending, a
+  call that failed or was cut, a stop of the run, and a close of the session before the change
+  applies. Only a cut the planner's answer or its rules caused counts against the route.
+- If the early dispatch fails, it is undone as a cut: the change adds the contract as any other,
+  with a new worker id.
+- When the change still adds a contract under the id of a stopped one, that contract runs with a
+  new worker id, so the stopped worker's transcript and ledger rows stay its own.
+- If the process ends before the change applies (it is killed, the machine stops), the resumed run
+  stops the early contract first and counts the cut. It then asks the change again as one complete
+  call, or applies the answer it saved, and adds the contract as any other.
 
 ### Resume and stop
 
