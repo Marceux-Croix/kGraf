@@ -54,7 +54,7 @@ use crate::run_state::OpenContract;
 use kgraf_core::cost::{Money, PriceTable};
 use kgraf_core::model_profile::{KindTally, ProfileError, ProfileStore, Source, TaskKind};
 use kgraf_graph::GraphStore;
-use kgraf_graph::cochange::{CoChangeQuery, partners_of};
+use kgraf_graph::cochange::{CoChangeQuery, pairs_among};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -478,6 +478,24 @@ pub fn cluster_contracts(
     min_count: u32,
     now: i64,
 ) -> BTreeMap<String, usize> {
+    let query = CoChangeQuery {
+        min_count,
+        ..CoChangeQuery::default()
+    };
+    cluster_with(contracts, |paths| {
+        pairs_among(graph, paths, query, now)
+            .map(|pairs| pairs.into_iter().map(|p| (p.path_a, p.path_b)).collect())
+            .unwrap_or_default()
+    })
+}
+
+/// [`cluster_contracts`] with the co-change lookup passed in: `pairs(paths)`
+/// returns the co-change pairs among `paths`, the distinct paths the contracts
+/// write. Called once per clustering.
+fn cluster_with(
+    contracts: &[OpenContract],
+    pairs: impl FnOnce(&[&str]) -> Vec<(String, String)>,
+) -> BTreeMap<String, usize> {
     let mut parent: BTreeMap<String, String> = contracts
         .iter()
         .map(|c| (c.contract.clone(), c.contract.clone()))
@@ -509,41 +527,31 @@ pub fn cluster_contracts(
         }
     }
 
-    let paths_of = |c: &OpenContract| -> BTreeSet<String> {
-        c.writes.iter().map(|w| w.path.clone()).collect()
-    };
-    let query = CoChangeQuery {
-        min_count,
-        ..CoChangeQuery::default()
-    };
-    for i in 0..contracts.len() {
-        for j in (i + 1)..contracts.len() {
-            let a = paths_of(&contracts[i]);
-            let b = paths_of(&contracts[j]);
-            if !a.is_disjoint(&b) {
-                union(&mut parent, &contracts[i].contract, &contracts[j].contract);
-                continue;
+    // Work grows with the number of distinct paths, not with contract pairs:
+    // one co-change lookup covers every path, and the contracts that write a
+    // path are joined to the contracts that write its co-change partners.
+    // Comparing every pair of contracts looked each path up once per pair, so
+    // a dispatch of n contracts did O(n^2) graph queries, and a round O(n^3).
+    let mut writers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for c in contracts {
+        for w in &c.writes {
+            let v = writers.entry(w.path.as_str()).or_default();
+            if !v.contains(&c.contract.as_str()) {
+                v.push(c.contract.as_str());
             }
-            let mut coupled = false;
-            for pa in &a {
-                let Ok(partners) = partners_of(graph, pa, query, now) else {
-                    continue;
-                };
-                if partners.iter().any(|p| {
-                    let other = if &p.path_a == pa {
-                        &p.path_b
-                    } else {
-                        &p.path_a
-                    };
-                    b.contains(other)
-                }) {
-                    coupled = true;
-                    break;
-                }
-            }
-            if coupled {
-                union(&mut parent, &contracts[i].contract, &contracts[j].contract);
-            }
+        }
+    }
+    // Contracts that write one path overlap.
+    for v in writers.values() {
+        for pair in v.windows(2) {
+            union(&mut parent, pair[0], pair[1]);
+        }
+    }
+    let paths: Vec<&str> = writers.keys().copied().collect();
+    for (a, b) in pairs(&paths) {
+        if let (Some(mine), Some(theirs)) = (writers.get(a.as_str()), writers.get(b.as_str())) {
+            // Each side is already one set (shared path), so one join links all.
+            union(&mut parent, mine[0], theirs[0]);
         }
     }
 
@@ -731,6 +739,45 @@ mod tests {
         let graph = graph_with_cochange(&[("src/a.rs", "src/b.rs", CLUSTER_COCHANGE_MIN_COUNT)]);
         let clusters = cluster_contracts(&contracts, &graph, CLUSTER_COCHANGE_MIN_COUNT, 1_000_000);
         assert_eq!(clusters["c1"], clusters["c2"]);
+    }
+
+    /// One clustering makes one co-change lookup, over the distinct paths the
+    /// contracts write, however many contracts there are (it used to make one
+    /// lookup per path per pair of contracts).
+    #[test]
+    fn clustering_looks_up_each_path_once() {
+        let paths: Vec<String> = (0..40).map(|i| format!("src/p{i}.rs")).collect();
+        let contracts: Vec<_> = paths
+            .iter()
+            .enumerate()
+            .map(|(i, p)| contract(&format!("c{i}"), &[p.as_str()], &[]))
+            .collect();
+        let mut lookups = Vec::new();
+        let clusters = cluster_with(&contracts, |paths| {
+            lookups.push(paths.len());
+            // p0 and p1 change together; nothing else does.
+            vec![("src/p0.rs".to_owned(), "src/p1.rs".to_owned())]
+        });
+        assert_eq!(lookups, vec![40]);
+        assert_eq!(clusters["c0"], clusters["c1"]);
+        assert_ne!(clusters["c0"], clusters["c2"]);
+        assert_ne!(clusters["c2"], clusters["c3"]);
+    }
+
+    /// A co-change pair stored in either order still joins the two contracts,
+    /// and a shared path joins contracts with no edge at all.
+    #[test]
+    fn clustering_joins_overlap_and_a_one_sided_cochange_edge() {
+        let contracts = vec![
+            contract("a", &["x.rs"], &[]),
+            contract("b", &["x.rs"], &[]),
+            contract("c", &["y.rs"], &[]),
+            contract("d", &["z.rs"], &[]),
+        ];
+        let clusters = cluster_with(&contracts, |_| vec![("y.rs".to_owned(), "x.rs".to_owned())]);
+        assert_eq!(clusters["a"], clusters["b"]);
+        assert_eq!(clusters["a"], clusters["c"]);
+        assert_ne!(clusters["a"], clusters["d"]);
     }
 
     // ---- vendor pin + per-kind model choice ----

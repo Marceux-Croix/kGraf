@@ -372,7 +372,7 @@ pub fn partners_of(
     now: i64,
 ) -> Result<Vec<CoChangePair>> {
     let conn = store.conn();
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT path_a, path_b, count, last_commit_ts, min_commit_size
          FROM cochange
          WHERE (path_a = ?1 OR path_b = ?1)
@@ -402,6 +402,65 @@ pub fn partners_of(
         },
     )?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Paths per statement in [`pairs_among`]: well under SQLite's bound-parameter limit.
+const PAIRS_AMONG_CHUNK: usize = 400;
+
+/// Every pair whose two paths are both in `paths`, under the given filters
+/// (`query.limit` does not apply: the set bounds the result). One statement
+/// per [`PAIRS_AMONG_CHUNK`] paths, where [`partners_of`] takes one per path.
+pub fn pairs_among(
+    store: &GraphStore,
+    paths: &[&str],
+    query: CoChangeQuery,
+    now: i64,
+) -> Result<Vec<CoChangePair>> {
+    let wanted: std::collections::HashSet<&str> = paths.iter().copied().collect();
+    let conn = store.conn();
+    let cutoff = query.max_age_seconds.map(|age| now - age);
+    let mut out = Vec::new();
+    for chunk in paths.chunks(PAIRS_AMONG_CHUNK) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let sql = format!(
+            "SELECT path_a, path_b, count, last_commit_ts, min_commit_size
+             FROM cochange
+             WHERE (path_a IN ({marks}) OR path_b IN ({marks}))
+               AND count >= ?
+               AND (? IS NULL OR min_commit_size <= ?)
+               AND (? IS NULL OR last_commit_ts >= ?)"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mut args: Vec<rusqlite::types::Value> = Vec::with_capacity(2 * chunk.len() + 5);
+        for _ in 0..2 {
+            args.extend(
+                chunk
+                    .iter()
+                    .map(|p| rusqlite::types::Value::from((*p).to_owned())),
+            );
+        }
+        args.push(i64::from(query.min_count).into());
+        args.push(query.max_commit_size.map(i64::from).into());
+        args.push(query.max_commit_size.map(i64::from).into());
+        args.push(cutoff.into());
+        args.push(cutoff.into());
+        let rows = stmt.query_map(rusqlite::params_from_iter(args), |row| {
+            Ok(CoChangePair {
+                path_a: row.get(0)?,
+                path_b: row.get(1)?,
+                count: row.get(2)?,
+                last_commit_ts: row.get(3)?,
+                min_commit_size: row.get(4)?,
+            })
+        })?;
+        for pair in rows {
+            let pair = pair?;
+            if wanted.contains(pair.path_a.as_str()) && wanted.contains(pair.path_b.as_str()) {
+                out.push(pair);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Record a worker's observed write set for a task.
@@ -567,6 +626,38 @@ mod tests {
             .find(|p| p.path_b == "c.rs" || p.path_a == "c.rs")
             .expect("a-c pair");
         assert_eq!(ac.count, 1, "a single-observation pair must survive");
+    }
+
+    #[test]
+    fn pairs_among_returns_only_pairs_inside_the_set_under_the_filters() {
+        let (_dir, store) = store();
+        let commits = vec![
+            commit(100, &["a.rs", "b.rs"]),
+            commit(200, &["a.rs", "b.rs"]),
+            commit(300, &["a.rs", "outside.rs"]),
+            commit(400, &["b.rs", "c.rs"]),
+        ];
+        build_from_commits(&store, &commits, 500).expect("build");
+        let set = ["a.rs", "b.rs", "c.rs"];
+        let all = pairs_among(&store, &set, CoChangeQuery::default(), 1000).expect("query");
+        let mut names: Vec<_> = all
+            .iter()
+            .map(|p| (p.path_a.as_str(), p.path_b.as_str()))
+            .collect();
+        names.sort();
+        assert_eq!(names, vec![("a.rs", "b.rs"), ("b.rs", "c.rs")]);
+        let twice = CoChangeQuery {
+            min_count: 2,
+            ..CoChangeQuery::default()
+        };
+        let strong = pairs_among(&store, &set, twice, 1000).expect("query");
+        assert_eq!(strong.len(), 1);
+        assert_eq!(strong[0].count, 2);
+        assert!(
+            pairs_among(&store, &[], CoChangeQuery::default(), 1000)
+                .expect("query")
+                .is_empty()
+        );
     }
 
     #[test]

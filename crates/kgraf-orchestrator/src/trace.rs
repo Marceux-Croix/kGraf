@@ -420,11 +420,17 @@ pub enum TraceEvent {
         held_micros: i64,
         run_spent_micros: i64,
     },
+    /// A verification ended. `duration_ms` is its measured wall time (the
+    /// project's checks run in it); the time limit's reserve is sized from it
+    /// in later runs (`check_history.rs`). Absent in a trace written before
+    /// the field existed.
     Verdict {
         at_ms: i64,
         contract: String,
         worker: String,
         passed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
         detail: String,
     },
     /// A worker reported that it cannot do its brief as given, and how the
@@ -824,12 +830,14 @@ fn scrub_trace_fields(event: TraceEvent) -> TraceEvent {
             contract,
             worker,
             passed,
+            duration_ms,
             detail,
         } => TraceEvent::Verdict {
             at_ms,
             contract,
             worker,
             passed,
+            duration_ms,
             detail: s(detail),
         },
         TraceEvent::Notice {
@@ -1564,6 +1572,7 @@ mod tests {
                 contract: "c1".into(),
                 worker: "w1".into(),
                 passed: false,
+                duration_ms: None,
                 detail: format!("stderr tail: {registered}\nstdout tail: {pattern}"),
             },
             TraceEvent::Gate {

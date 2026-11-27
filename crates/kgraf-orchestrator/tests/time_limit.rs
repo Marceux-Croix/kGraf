@@ -152,6 +152,48 @@ async fn a_slow_worker_under_a_time_limit_stops_before_it_and_its_tree_is_verifi
     );
 }
 
+/// An earlier run of the project measured a 1 s verification and a 1 s gate
+/// (its trace records the durations). A run under a 4 s limit keeps back that
+/// time with headroom, held at half the limit (2 s), instead of the fixed
+/// tenth (0.4 s): the worker deadline is 2 s, not 3.6 s, and the run still
+/// ends inside its limit with the tree verified. Without the history the
+/// deadline is the fixed 3.6 s (the test above).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_reserve_follows_the_checks_an_earlier_run_measured() {
+    let dir = tempfile::tempdir().expect("dir");
+    let prior = dir.path().join("runs").join("earlier");
+    std::fs::create_dir_all(&prior).expect("prior run");
+    std::fs::write(
+        prior.join("trace.jsonl"),
+        concat!(
+            r#"{"event":"verdict","at_ms":1,"duration_ms":1000,"contract":"c","worker":"w","passed":true,"detail":"d"}"#,
+            "\n",
+            r#"{"event":"gate","at_ms":2,"duration_ms":1000,"gate":"g","state":"passed","detail":""}"#,
+            "\n"
+        ),
+    )
+    .expect("prior trace");
+    let instruction = "LONGRUN part WRITE src/long.rs";
+    let p = Parts::open(
+        dir.path(),
+        move |_| plan(instruction),
+        |_| SERVES.into(),
+        Duration::from_millis(400),
+    );
+    let (report, took, trace) = run(&p, limited(Some(4))).await;
+    assert_eq!(report.status, RunStatus::Completed, "{report:?}");
+    assert!(took < Duration::from_secs(4), "the run took {took:?}");
+    let deadline = trace.iter().find_map(|e| match e {
+        TraceEvent::TimeLimit {
+            action,
+            deadline_ms,
+            ..
+        } if action == "worker_stopped" => Some(*deadline_ms),
+        _ => None,
+    });
+    assert_eq!(deadline, Some(2_000), "{trace:?}");
+}
+
 /// A worker cut at the deadline with nothing written leaves the contract to
 /// retry, and no time is left for a round: the retry is not started, a notice
 /// and a trace record say so with the numbers, and the run ends with what it

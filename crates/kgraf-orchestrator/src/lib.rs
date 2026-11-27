@@ -68,6 +68,7 @@ pub mod cache_report;
 mod call_intent;
 mod challenge;
 mod challenge_tool;
+mod check_history;
 mod check_runner;
 mod checks;
 mod clock;

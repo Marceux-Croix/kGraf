@@ -3,7 +3,11 @@
 //! A run given a time limit (`OrchestratorConfig::time_limit`, `kgraf
 //! orchestrate --time-limit`) is measured from the moment it opens. A share of
 //! the limit at its end is held back for what follows the last worker: the
-//! verification of its tree, the merge and the run-wide gate. Every attempt
+//! verification of its tree, the merge and the run-wide gate. The share is a
+//! tenth of the limit (at most two minutes) until checks are measured; then it
+//! is the measured time with headroom ([`reserve_ms`]), read from the
+//! project's earlier runs (`check_history.rs`) and raised by this run's own
+//! verifications. Every attempt
 //! the run starts gets the rest as its deadline
 //! (`kgraf_runtime::WorkerDeadline`), and stops at a round boundary before it
 //! (`kgraf-runtime`'s `deadline.rs`), so what it delivered is verified and
@@ -38,6 +42,35 @@ pub(crate) const RESERVE_PERCENT: u64 = 10;
 /// minutes of worker time.
 pub(crate) const MAX_RESERVE_MS: u64 = 120_000;
 
+/// A measured check time is held back with this much added (a quarter) and
+/// [`MEASURED_MARGIN_MS`]: the next run's checks can be slower than the
+/// recorded ones, and a stopped tool call gets up to its cancel grace.
+pub(crate) const MEASURED_HEADROOM_PERCENT: u64 = 25;
+
+/// See [`MEASURED_HEADROOM_PERCENT`].
+pub(crate) const MEASURED_MARGIN_MS: u64 = 2_000;
+
+/// A measured reserve never holds back more than this share of the limit,
+/// so a slow gate cannot take the whole window from the workers.
+pub(crate) const MAX_MEASURED_RESERVE_PERCENT: u64 = 50;
+
+/// The reserve for a limit: the fixed share ([`RESERVE_PERCENT`], at most
+/// [`MAX_RESERVE_MS`]) when no check time is measured; else the measured time
+/// with headroom, never below the fixed share (the fixed share covers a tool
+/// call's cancel grace and the process start) and never above
+/// [`MAX_MEASURED_RESERVE_PERCENT`] of the limit.
+pub(crate) fn reserve_ms(limit_ms: u64, measured_ms: Option<u64>) -> u64 {
+    let fixed = (limit_ms.saturating_mul(RESERVE_PERCENT) / 100).min(MAX_RESERVE_MS);
+    let Some(m) = measured_ms else {
+        return fixed;
+    };
+    let sized = m
+        .saturating_add(m.saturating_mul(MEASURED_HEADROOM_PERCENT) / 100)
+        .saturating_add(MEASURED_MARGIN_MS);
+    let ceiling = limit_ms.saturating_mul(MAX_MEASURED_RESERVE_PERCENT) / 100;
+    sized.max(fixed).min(ceiling.max(fixed))
+}
+
 /// The floor before any round is measured in the run. A first round on a
 /// hosted route took 5 to 20 s in measured runs (the brief, one call and its
 /// tool calls); 15 s starts an attempt that can make one round on a fast
@@ -54,6 +87,9 @@ pub(crate) struct RunDeadline {
     started_ms: i64,
     limit_ms: u64,
     reserve_ms: u64,
+    /// The longest measured cost of the checks after a worker (verify, merge,
+    /// gate): from earlier runs at the start, raised by this run's own.
+    measured_ms: Option<u64>,
     /// The last measured round per route (`WorkerResult::recent_round_ms`):
     /// the seed of the next worker on the route, and the floor's source.
     rounds: BTreeMap<String, u64>,
@@ -101,13 +137,42 @@ impl RunDeadline {
     /// `None` without a limit.
     pub(crate) fn new(limit: Option<Duration>, started_ms: i64) -> Option<Self> {
         let limit_ms = as_ms(limit?);
-        let reserve_ms = (limit_ms.saturating_mul(RESERVE_PERCENT) / 100).min(MAX_RESERVE_MS);
         Some(Self {
             started_ms,
             limit_ms,
-            reserve_ms,
+            reserve_ms: reserve_ms(limit_ms, None),
+            measured_ms: None,
             rounds: BTreeMap::new(),
         })
+    }
+
+    /// Size the reserve from `measured_ms`, the cost of the checks after a
+    /// worker in earlier runs (`check_history.rs`). `None` keeps the fixed share.
+    pub(crate) fn with_measured(mut self, measured_ms: Option<u64>) -> Self {
+        self.measured_ms = measured_ms;
+        self.reserve_ms = reserve_ms(self.limit_ms, self.measured_ms);
+        self
+    }
+
+    /// A check of this run took `ms`: the reserve grows to hold it, for the
+    /// attempts that start after. Never shrinks it.
+    pub(crate) fn observe_check(&mut self, ms: u64) {
+        if self.measured_ms.is_none_or(|m| ms > m) {
+            self.measured_ms = Some(ms);
+            self.reserve_ms = self
+                .reserve_ms
+                .max(reserve_ms(self.limit_ms, self.measured_ms));
+        }
+    }
+
+    /// Whether any check time is known (from history or this run).
+    pub(crate) fn is_measured(&self) -> bool {
+        self.measured_ms.is_some()
+    }
+
+    /// The reserve after the worker deadline.
+    pub(crate) fn reserve_ms(&self) -> u64 {
+        self.reserve_ms
     }
 
     pub(crate) fn limit_ms(&self) -> u64 {
@@ -202,6 +267,34 @@ mod tests {
         assert_eq!(run(900).deadline_ms(), 810_000);
         assert_eq!(run(3_600).deadline_ms(), 3_480_000);
         assert_eq!(run(10).deadline_ms(), 9_000);
+    }
+
+    #[test]
+    fn a_slow_measured_gate_reserves_more_and_none_measured_falls_back() {
+        // The canary: a 90 s limit, checks of about 14 s.
+        assert_eq!(run(90).reserve_ms(), 9_000, "nothing measured: a tenth");
+        let sized = run(90).with_measured(Some(14_000));
+        assert_eq!(sized.reserve_ms(), 14_000 + 3_500 + 2_000);
+        assert_eq!(sized.deadline_ms(), 90_000 - 19_500);
+        assert_eq!(run(90).with_measured(None).reserve_ms(), 9_000);
+        // A fast check never goes below the fixed share.
+        assert_eq!(run(900).with_measured(Some(300)).reserve_ms(), 90_000);
+        // A slow one is held at half the limit.
+        assert_eq!(run(900).with_measured(Some(800_000)).reserve_ms(), 450_000);
+        // Past the old two-minute ceiling when the checks need it.
+        assert_eq!(
+            run(3_600).with_measured(Some(200_000)).reserve_ms(),
+            252_000
+        );
+    }
+
+    #[test]
+    fn a_check_measured_in_the_run_grows_the_reserve_and_never_shrinks_it() {
+        let mut d = run(90);
+        d.observe_check(14_000);
+        assert_eq!(d.reserve_ms(), 19_500);
+        d.observe_check(1_000);
+        assert_eq!(d.reserve_ms(), 19_500);
     }
 
     #[test]

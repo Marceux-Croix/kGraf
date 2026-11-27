@@ -56,6 +56,14 @@ impl RunLoop {
         Ok(false)
     }
 
+    /// A verification of this run took `ms` (`None`: not measured): the
+    /// reserve after the worker deadline grows to hold a check that long.
+    pub(super) fn note_verify_time(&mut self, ms: Option<u64>) {
+        if let (Some(d), Some(ms)) = (self.run_deadline.as_mut(), ms) {
+            d.observe_check(ms);
+        }
+    }
+
     /// The refusal of a continuation (a hand-back's re-split) for lack of
     /// time, so the handed-back tree is verified as it stands instead of
     /// waiting on children that will not start.

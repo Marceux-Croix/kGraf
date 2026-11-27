@@ -170,6 +170,7 @@ mod checkpoint_hooks;
 use checkpoint_hooks::checkpoint_note;
 mod speculate;
 // The run's time limit applied to its workers (`run_deadline.rs`).
+mod check_probe;
 mod time_limit;
 // The loop's side of interactive priority on a shared local server.
 mod local_priority_hooks;
@@ -1364,6 +1365,8 @@ enum LoopMsg {
     /// (decision 0100, section 7a).
     DirectObserved(Box<direct_hooks::Observed>),
     GateFinished(Box<coord::GateDone>),
+    /// The check probe ended (`check_probe.rs`).
+    CheckProbe(Box<check_probe::ProbeDone>),
     /// A contract check, recompute or classification finished off the loop.
     ContractWork(Box<contract_hooks::WorkDone>),
     /// A paid session call (an orchestrator-first answer, a connection
@@ -2940,6 +2943,8 @@ struct RunLoop {
     /// Contracts whose attempt the time limit refused: one notice and one
     /// trace record each, though the dispatch round asks every tick.
     time_refused: BTreeSet<String>,
+    /// The check probe's hold on dispatch (`check_probe.rs`).
+    check_probe: check_probe::ProbeState,
     /// Worktrees that could not be removed after use (`Workspaces::take_problems`),
     /// reported as warnings with the run.
     workspace_problems: Vec<String>,
@@ -3265,8 +3270,15 @@ impl RunLoop {
             i64::try_from(config.route_fault_cooldown.as_millis()).unwrap_or(i64::MAX);
         let time_limit = config.time_limit;
         // The run's clock starts as it opens.
+        // The reserve after the worker deadline is sized from the checks the
+        // project's earlier runs measured (`check_history.rs`).
         let run_deadline =
-            crate::run_deadline::RunDeadline::new(time_limit, services.clock.now_ms());
+            crate::run_deadline::RunDeadline::new(time_limit, services.clock.now_ms()).map(|d| {
+                d.with_measured(crate::check_history::measured_checks_ms(
+                    &services.runs_dir,
+                    &record.run.to_string(),
+                ))
+            });
         let mut me = Self {
             since_reground: 0,
             reground_on_resume: resumed,
@@ -3317,6 +3329,7 @@ impl RunLoop {
             out_of_time: None,
             limit_refused: Vec::new(),
             time_refused: BTreeSet::new(),
+            check_probe: Default::default(),
             workspace_problems: Vec::new(),
             subagents: subagents::Subagents::default(),
             spec: speculate::SpecRuntime::default(),
@@ -3391,6 +3404,7 @@ impl RunLoop {
         // Input a box or stdin line left while no loop ran (decision 0100):
         // folded before anything else reads the record.
         me.fold_intake().await?;
+        me.start_check_probe();
         me.publish_live(true);
         me.publish_snapshot();
         Ok(me)
@@ -5185,6 +5199,7 @@ impl RunLoop {
                 Some(LoopMsg::GateFinished(done)) => {
                     on_heap(|| self.on_gate_finished(*done)).await?
                 }
+                Some(LoopMsg::CheckProbe(done)) => on_heap(|| self.on_check_probe(*done)).await?,
                 Some(LoopMsg::Session(w)) => on_heap(|| self.on_session_work(*w)).await?,
                 Some(LoopMsg::Subagent(m)) => on_heap(|| self.on_subagent(*m)).await?,
                 Some(LoopMsg::Speculated(done)) => on_heap(|| self.on_speculated(*done)).await?,
@@ -5744,6 +5759,11 @@ impl RunLoop {
         let order = &self.record.coordination.user_order;
         let (pinned, free): (Vec<String>, Vec<String>) =
             ids.into_iter().partition(|id| order.contains(id));
+        // Nothing to place: the running items' terms are not worth building
+        // (every loop pass with work in flight and none ready comes here).
+        if free.is_empty() {
+            return pinned;
+        }
         let item = |id: &String| {
             self.record
                 .contract(id)
@@ -6484,6 +6504,11 @@ impl RunLoop {
         let Some(contract) = self.record.contract(id).cloned() else {
             return Ok(());
         };
+        // A first attempt waits for the check probe, up to the fixed reserve
+        // (`check_probe.rs`).
+        if self.check_probe_holds() {
+            return Ok(());
+        }
         // The run's time limit: no attempt starts that cannot run one round
         // (`run_deadline.rs`). First, since the checks below can call models.
         let time_ok = self.time_for_attempt(id).await?;
@@ -8650,9 +8675,14 @@ impl RunLoop {
         review: Option<crate::interface_review::ReviewRecord>,
         producer_challenge: Option<Box<Challenge>>,
     ) -> Result<(), OrchestratorError> {
+        let verify_ms = self.latency.contracts.get(&contract_id).and_then(|c| {
+            c.verify_started
+                .map(|t| u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX))
+        });
         if let Some(clock) = self.latency.contracts.get_mut(&contract_id) {
             clock.verify_ended = Some(std::time::Instant::now());
         }
+        self.note_verify_time(verify_ms);
         let Some(mut flight) = self.in_flight.remove(&contract_id) else {
             return Ok(());
         };
@@ -8758,6 +8788,7 @@ impl RunLoop {
             contract: contract_id.clone(),
             worker: worker.to_string(),
             passed,
+            duration_ms: verify_ms,
             detail: match &verdict {
                 Verdict::Pass { by, .. } => by.clone(),
                 Verdict::Fail { reason } => reason.clone(),
