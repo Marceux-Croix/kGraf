@@ -472,12 +472,16 @@ pub fn escalate_route(
 /// their write sets share a co-change edge at or above `min_count`. A union-find
 /// over contract ids; returns each contract id's cluster index (dense, from
 /// `0`), so contracts in the same cluster compare equal.
+///
+/// A failed co-change read is an error, not an empty edge set: clusters
+/// without their co-change edges would let the cluster cap admit coupled
+/// work it must hold.
 pub fn cluster_contracts(
     contracts: &[OpenContract],
     graph: &GraphStore,
     min_count: u32,
     now: i64,
-) -> BTreeMap<String, usize> {
+) -> Result<BTreeMap<String, usize>, kgraf_graph::GraphError> {
     let query = CoChangeQuery {
         min_count,
         ..CoChangeQuery::default()
@@ -485,17 +489,16 @@ pub fn cluster_contracts(
     cluster_with(contracts, |paths| {
         pairs_among(graph, paths, query, now)
             .map(|pairs| pairs.into_iter().map(|p| (p.path_a, p.path_b)).collect())
-            .unwrap_or_default()
     })
 }
 
 /// [`cluster_contracts`] with the co-change lookup passed in: `pairs(paths)`
 /// returns the co-change pairs among `paths`, the distinct paths the contracts
 /// write. Called once per clustering.
-fn cluster_with(
+fn cluster_with<E>(
     contracts: &[OpenContract],
-    pairs: impl FnOnce(&[&str]) -> Vec<(String, String)>,
-) -> BTreeMap<String, usize> {
+    pairs: impl FnOnce(&[&str]) -> Result<Vec<(String, String)>, E>,
+) -> Result<BTreeMap<String, usize>, E> {
     let mut parent: BTreeMap<String, String> = contracts
         .iter()
         .map(|c| (c.contract.clone(), c.contract.clone()))
@@ -548,7 +551,7 @@ fn cluster_with(
         }
     }
     let paths: Vec<&str> = writers.keys().copied().collect();
-    for (a, b) in pairs(&paths) {
+    for (a, b) in pairs(&paths)? {
         if let (Some(mine), Some(theirs)) = (writers.get(a.as_str()), writers.get(b.as_str())) {
             // Each side is already one set (shared path), so one join links all.
             union(&mut parent, mine[0], theirs[0]);
@@ -563,7 +566,7 @@ fn cluster_with(
         let id = *cluster_ids.entry(root).or_insert(next);
         out.insert(c.contract.clone(), id);
     }
-    out
+    Ok(out)
 }
 
 /// The cluster's own vendor pin : the vendor with the
@@ -715,7 +718,8 @@ mod tests {
             contract("c2", &["src/b.rs"], &["c1"]),
         ];
         let graph = graph_with_cochange(&[]);
-        let clusters = cluster_contracts(&contracts, &graph, CLUSTER_COCHANGE_MIN_COUNT, 1_000_000);
+        let clusters = cluster_contracts(&contracts, &graph, CLUSTER_COCHANGE_MIN_COUNT, 1_000_000)
+            .expect("clusters");
         assert_eq!(clusters["c1"], clusters["c2"], "a depends_on edge clusters");
     }
 
@@ -726,7 +730,8 @@ mod tests {
             contract("c2", &["src/b.rs"], &[]),
         ];
         let graph = graph_with_cochange(&[]);
-        let clusters = cluster_contracts(&contracts, &graph, CLUSTER_COCHANGE_MIN_COUNT, 1_000_000);
+        let clusters = cluster_contracts(&contracts, &graph, CLUSTER_COCHANGE_MIN_COUNT, 1_000_000)
+            .expect("clusters");
         assert_ne!(clusters["c1"], clusters["c2"]);
     }
 
@@ -737,7 +742,8 @@ mod tests {
             contract("c2", &["src/b.rs"], &[]),
         ];
         let graph = graph_with_cochange(&[("src/a.rs", "src/b.rs", CLUSTER_COCHANGE_MIN_COUNT)]);
-        let clusters = cluster_contracts(&contracts, &graph, CLUSTER_COCHANGE_MIN_COUNT, 1_000_000);
+        let clusters = cluster_contracts(&contracts, &graph, CLUSTER_COCHANGE_MIN_COUNT, 1_000_000)
+            .expect("clusters");
         assert_eq!(clusters["c1"], clusters["c2"]);
     }
 
@@ -756,12 +762,24 @@ mod tests {
         let clusters = cluster_with(&contracts, |paths| {
             lookups.push(paths.len());
             // p0 and p1 change together; nothing else does.
-            vec![("src/p0.rs".to_owned(), "src/p1.rs".to_owned())]
-        });
+            Ok::<_, ()>(vec![("src/p0.rs".to_owned(), "src/p1.rs".to_owned())])
+        })
+        .expect("clusters");
         assert_eq!(lookups, vec![40]);
         assert_eq!(clusters["c0"], clusters["c1"]);
         assert_ne!(clusters["c0"], clusters["c2"]);
         assert_ne!(clusters["c2"], clusters["c3"]);
+    }
+
+    /// A failed co-change lookup fails the clustering: it is not read as "no
+    /// co-change edges", which would weaken the cluster cap without a word.
+    #[test]
+    fn a_failed_co_change_lookup_fails_the_clustering() {
+        let contracts = vec![contract("a", &["x.rs"], &[]), contract("b", &["y.rs"], &[])];
+        let got = cluster_with(&contracts, |_| {
+            Err::<Vec<(String, String)>, _>("read failed")
+        });
+        assert_eq!(got, Err("read failed"));
     }
 
     /// A co-change pair stored in either order still joins the two contracts,
@@ -774,7 +792,10 @@ mod tests {
             contract("c", &["y.rs"], &[]),
             contract("d", &["z.rs"], &[]),
         ];
-        let clusters = cluster_with(&contracts, |_| vec![("y.rs".to_owned(), "x.rs".to_owned())]);
+        let clusters = cluster_with(&contracts, |_| {
+            Ok::<_, ()>(vec![("y.rs".to_owned(), "x.rs".to_owned())])
+        })
+        .expect("clusters");
         assert_eq!(clusters["a"], clusters["b"]);
         assert_eq!(clusters["a"], clusters["c"]);
         assert_ne!(clusters["a"], clusters["d"]);

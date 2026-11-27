@@ -1159,7 +1159,7 @@ fn cluster_cap_check(
 ) -> Result<Option<cluster_cap::ClusterCapHold>, OrchestratorError> {
     let clusters = {
         let g = graph.lock().map_err(|_| StoreError::Poisoned)?;
-        routing::cluster_contracts(open, &g, routing::CLUSTER_COCHANGE_MIN_COUNT, now)
+        routing::cluster_contracts(open, &g, routing::CLUSTER_COCHANGE_MIN_COUNT, now)?
     };
     Ok(cluster_cap::check(contract, &clusters, in_flight, cap))
 }
@@ -5973,6 +5973,7 @@ impl RunLoop {
                 routing::CLUSTER_COCHANGE_MIN_COUNT,
                 now,
             )
+            .ok()?
         };
         let cluster_id = clusters.get(&c.contract).copied();
         let kind_of = |oc: &OpenContract| oc.task_kind.unwrap_or(kind_default());
