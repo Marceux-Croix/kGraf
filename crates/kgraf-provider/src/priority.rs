@@ -66,10 +66,16 @@ pub fn reserved_for(priority: Priority, burst: u32, reserve_on: bool) -> u32 {
     }
 }
 
-/// The longest one interactive attempt after a 429 waits: the vendor's
-/// retry-after when it names one, never more than the route's wait limit.
-pub fn attempt_bound(retry_after: Option<Duration>, max_wait: Duration) -> Duration {
-    retry_after.map_or(max_wait, |r| r.min(max_wait))
+/// The wait before one interactive attempt after a 429: the vendor's
+/// retry-after when it names one, else the route's wait limit. `None` when the
+/// vendor asks for longer than the limit: an attempt sooner than the vendor
+/// allows would be refused again, so there is no attempt to make.
+pub fn attempt_bound(retry_after: Option<Duration>, max_wait: Duration) -> Option<Duration> {
+    match retry_after {
+        Some(r) if r > max_wait => None,
+        Some(r) => Some(r),
+        None => Some(max_wait),
+    }
 }
 
 /// The one further attempt of an interactive call after a 429.
@@ -84,7 +90,8 @@ impl InteractiveRetry {
     }
 
     /// The wait before the one further attempt, or `None` when it is already
-    /// spent: the call then fails loud and its change stays pending.
+    /// spent or the vendor asks for longer than `max_wait`: the call then
+    /// fails loud and its change stays pending.
     pub fn next_attempt(
         &mut self,
         retry_after: Option<Duration>,
@@ -93,8 +100,9 @@ impl InteractiveRetry {
         if self.spent {
             return None;
         }
+        let wait = attempt_bound(retry_after, max_wait)?;
         self.spent = true;
-        Some(attempt_bound(retry_after, max_wait))
+        Some(wait)
     }
 }
 
@@ -121,10 +129,20 @@ mod tests {
         let max = Duration::from_secs(10);
         assert_eq!(
             attempt_bound(Some(Duration::from_secs(2)), max),
-            Duration::from_secs(2)
+            Some(Duration::from_secs(2))
         );
-        assert_eq!(attempt_bound(Some(Duration::from_secs(90)), max), max);
-        assert_eq!(attempt_bound(None, max), max);
+        assert_eq!(attempt_bound(Some(max), max), Some(max));
+        assert_eq!(attempt_bound(None, max), Some(max));
+    }
+
+    /// A retry-after past the wait limit gives no attempt: one made at the
+    /// limit would come before the vendor allows it.
+    #[test]
+    fn a_retry_after_past_the_wait_limit_gives_no_attempt() {
+        let max = Duration::from_secs(10);
+        assert_eq!(attempt_bound(Some(Duration::from_secs(90)), max), None);
+        let mut retry = InteractiveRetry::new();
+        assert_eq!(retry.next_attempt(Some(Duration::from_secs(90)), max), None);
     }
 
     #[test]
