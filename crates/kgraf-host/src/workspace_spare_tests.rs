@@ -51,10 +51,6 @@ fn commit(root: &Path, message: &str) {
 }
 
 fn fixture(files: usize) -> Fixture {
-    fixture_with(files, None)
-}
-
-fn fixture_with(files: usize, trace: Option<PathBuf>) -> Fixture {
     let dir = tempfile::tempdir().expect("dir");
     let root = dir.path().join("repo");
     let base = dir.path().join("ws");
@@ -83,10 +79,7 @@ fn fixture_with(files: usize, trace: Option<PathBuf>) -> Fixture {
         _dir: dir,
         root,
         base,
-        ws: Arc::new(match trace {
-            Some(path) => GitWorkspaces::new(manager, merge_back).with_trace_file(path),
-            None => GitWorkspaces::new(manager, merge_back),
-        }),
+        ws: Arc::new(GitWorkspaces::new(manager, merge_back)),
     }
 }
 
@@ -132,7 +125,7 @@ async fn a_second_prepare_in_a_large_repository_claims_the_spare() {
             .expect("second");
     assert_eq!(git(&first, &["rev-parse", "HEAD"]), tip);
     assert_eq!(git(&second, &["rev-parse", "HEAD"]), tip);
-    let lines = f.ws.take_spare_trace();
+    let lines = f.ws.take_claim_notices();
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(
         lines[0].worker == "w-1" && lines[0].detail.contains("claimed the spare"),
@@ -158,7 +151,7 @@ async fn a_small_repository_never_makes_a_spare() {
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(f.ws.manager.spare_commit(), None);
     assert!(spare_dirs(&f.base).is_empty());
-    let lines = f.ws.take_spare_trace();
+    let lines = f.ws.take_claim_notices();
     assert!(
         lines.iter().all(|l| l.detail.contains("made fresh")),
         "no line says claimed: {lines:?}"
@@ -225,7 +218,7 @@ async fn a_spare_at_an_old_base_is_not_used_after_the_tip_moves() {
         "the worker is at the new tip"
     );
     assert!(root.join("moved.txt").exists());
-    let lines = f.ws.take_spare_trace();
+    let lines = f.ws.take_claim_notices();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].detail.contains("stale"), "{lines:?}");
     assert!(!lines[0].detail.contains("claimed"), "{lines:?}");
@@ -233,34 +226,22 @@ async fn a_spare_at_an_old_base_is_not_used_after_the_tip_moves() {
     wait_spare(&f, &new);
 }
 
+/// The provider hands the orchestrator each claim once, in order, and writes
+/// nothing itself: the trace is the orchestrator's.
 #[tokio::test]
-async fn closing_writes_each_claim_to_the_run_trace_as_a_notice() {
-    let trace_dir = tempfile::tempdir().expect("dir");
-    let trace = trace_dir.path().join("trace.jsonl");
-    let f = fixture_with(LARGE, Some(trace.clone()));
+async fn each_claim_is_handed_over_once_and_closing_adds_none() {
+    let f = fixture(LARGE);
     let tip = git(&f.root, &["rev-parse", "kgraf/r-1"]);
     f.ws.warm_spare();
     wait_spare(&f, &tip);
     f.ws.prepare(&contract(), &"w-1".into())
         .await
         .expect("prepare");
+    let first = f.ws.take_claim_notices();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0].worker, "w-1");
+    assert!(first[0].detail.contains("claimed the spare"), "{first:?}");
+    assert!(f.ws.take_claim_notices().is_empty(), "taken once");
     f.ws.close_spare();
-    let read = || async {
-        kgraf_orchestrator::TraceLog::open(&trace)
-            .await
-            .expect("open")
-            .load()
-            .await
-            .expect("load")
-    };
-    let events = read().await;
-    assert_eq!(events.len(), 1, "{events:?}");
-    let kgraf_orchestrator::TraceEvent::Notice { worker, detail, .. } = &events[0] else {
-        panic!("not a notice: {events:?}");
-    };
-    assert_eq!(worker, "w-1");
-    assert!(detail.contains("claimed the spare"), "{detail}");
-    // Written once: a second close adds nothing.
-    f.ws.close_spare();
-    assert_eq!(read().await, events);
+    assert!(f.ws.take_claim_notices().is_empty(), "close adds none");
 }

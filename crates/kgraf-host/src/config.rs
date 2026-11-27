@@ -675,6 +675,12 @@ impl RunConfig {
         if unset("plan_streaming") {
             self.plan_streaming = self.plan_streaming.or(user.plan_streaming);
         }
+        if unset("local_priority") {
+            self.local_priority = self.local_priority.or(user.local_priority);
+        }
+        if unset("local_slots") {
+            self.local_slots = self.local_slots.or(user.local_slots);
+        }
         // Scope by scope: a scope the file sets wins, one it leaves out takes
         // the user's setting (decision 0098).
         self.reasoning = self.reasoning.over(user.reasoning);
@@ -783,15 +789,6 @@ impl RunConfig {
                 "--max-checkpoints must be at least 1: 1 keeps the fixed round limit".into(),
             ));
         }
-        // The local-route priority is built but no run reads it yet, so asking
-        // for it must refuse rather than run without it.
-        if self.local_priority == Some(true) {
-            return Err(Error::Invalid(
-                "--local-priority (or `local_priority` in run.json) is not wired into runs yet; \
-                 turn it off"
-                    .into(),
-            ));
-        }
         // An empty command runs as a no-op shell and passes, so an empty
         // acceptance or gate command would accept everything.
         if self.verify.trim().is_empty() {
@@ -833,19 +830,19 @@ impl RunConfig {
 
     /// The interactive-priority setting this file gives a run (decision 0100,
     /// section 3). Off unless `local_priority` is true. A shared local server
-    /// is one the planner's route and a worker route both name, on a route
-    /// that needs no credential; `local_slots` is what the user configured on
+    /// is one the planner's route and a worker route both name, by route or
+    /// by address, on routes that need no credential; `local_slots` is what the user configured on
     /// the server, and unset means unknown.
     pub fn local_priority_config(&self) -> kgraf_orchestrator::local_priority::PriorityConfig {
         let shared_local_route = (|| {
             let first = self.routes.first()?;
             let planner = RouteSpec::parse(self.planner.as_deref().unwrap_or(first)).ok()?;
-            let local = kgraf_fleet::entry(&planner.route).ok()?;
-            let shared = self
-                .routes
-                .iter()
-                .any(|r| split_route(r).is_ok_and(|(route, _)| route == planner.route));
-            Some(!local.requires_credential && shared)
+            let shared = self.routes.iter().any(|r| {
+                split_route(r).is_ok_and(|(route, _)| {
+                    crate::local_server::same_local_server(&planner.route, &route)
+                })
+            });
+            Some(shared)
         })()
         .unwrap_or(false);
         kgraf_orchestrator::local_priority::PriorityConfig {
@@ -1606,12 +1603,39 @@ mod tests {
     /// Interactive priority is off unless the file turns it on, and it takes
     /// the planner's route as a shared local server only when a worker uses
     /// that same local route.
+    /// The user's setting turns it on for a run file that is silent; the file
+    /// outranks the setting either way.
     #[test]
-    fn asking_for_local_priority_refuses_until_runs_read_it() {
-        let mut c = RunConfig::new("/p", vec!["ollama:llama3".into()], "p.json");
-        c.local_priority = Some(true);
-        let err = c.check_bounds().expect_err("refused");
-        assert!(err.to_string().contains("not wired into runs yet"), "{err}");
+    fn the_user_setting_turns_local_priority_on_and_the_run_file_outranks_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("run.json");
+        let user = crate::limits::UserLimits {
+            local_priority: Some(true),
+            ..Default::default()
+        };
+        std::fs::write(&path, r#"{"routes": ["ollama:m"], "prices": "p.json"}"#).expect("write");
+        let c = RunConfig::load_with(dir.path(), &path, &user).expect("load");
+        assert_eq!(c.local_priority, Some(true));
+        assert!(c.local_priority_config().enabled);
+        std::fs::write(
+            &path,
+            r#"{"routes": ["ollama:m"], "prices": "p.json", "local_priority": false}"#,
+        )
+        .expect("write");
+        let c = RunConfig::load_with(dir.path(), &path, &user).expect("load");
+        assert_eq!(c.local_priority, Some(false), "the file wins");
+        assert!(!c.local_priority_config().enabled);
+    }
+
+    /// The server is the unit, not the route name: a planner on one catalog
+    /// route and a worker on another at the same address share slots.
+    #[test]
+    fn two_routes_at_one_local_address_share_the_server() {
+        let mut c = RunConfig::new("/p", vec!["tei:m".into()], "p.json");
+        c.planner = Some("llama-cpp:m".into());
+        assert!(c.local_priority_config().shared_local_route);
+        c.routes = vec!["ollama:m".into()];
+        assert!(!c.local_priority_config().shared_local_route);
     }
 
     #[test]
@@ -1780,6 +1804,8 @@ mod tests {
             concurrent_planner: None,
             cache_layout: None,
             plan_streaming: None,
+            local_priority: None,
+            local_slots: None,
         };
         std::fs::write(
             &path,

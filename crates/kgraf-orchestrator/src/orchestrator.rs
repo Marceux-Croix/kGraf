@@ -165,6 +165,11 @@ use checkpoint_hooks::checkpoint_note;
 mod speculate;
 // The run's time limit applied to its workers (`run_deadline.rs`).
 mod time_limit;
+// The loop's side of interactive priority on a shared local server.
+mod local_priority_hooks;
+// Spare-worktree claims written to the trace as they happen.
+mod spare_claims;
+pub use spare_claims::ClaimNotice;
 // Input taken in outside the loop and the snapshot the loop publishes
 // (decision 0100, section 4; `run_intake.rs`).
 mod intake_hooks;
@@ -331,6 +336,14 @@ pub trait Workspaces: Send + Sync {
     /// to do, so a second call (after a restart) does nothing. The default,
     /// for plain directories, does nothing.
     async fn discard_stopped(&self, _contract: &OpenContract, _worker: &AgentId) {}
+    /// The spare-worktree claims made since the last call, one per worktree a
+    /// call to [`Self::prepare`] made (a claimed spare, or a fresh worktree
+    /// and why). The orchestrator writes each to the trace when it takes
+    /// them, right after the call, so a claim is traced when it happens. A
+    /// provider that keeps no spare has none.
+    fn take_claim_notices(&self) -> Vec<ClaimNotice> {
+        Vec::new()
+    }
     /// Worktrees or attempts [`Self::release`] could not remove, since the last
     /// call: the run's report shows each as a warning, so a removal that failed
     /// is never silent. A provider that removes nothing has none.
@@ -731,6 +744,13 @@ pub struct OrchestratorConfig {
     /// change until the session is closed. The desktop shell sets it; a
     /// command-line run ends at `Completed`.
     pub stay_attached: bool,
+    /// Interactive priority on a shared local server (decision 0100, section
+    /// 3), built by the host from the user's setting. `None`: the setting is
+    /// off and nothing is held. The host wraps the planner's and the workers'
+    /// providers with it (`local_priority_provider.rs`); the loop notes the
+    /// user's input, keeps the measured slowdown current, and reports the
+    /// slot-time used.
+    pub local_priority: Option<Arc<crate::local_priority::SharedPriority>>,
 }
 
 impl Default for OrchestratorConfig {
@@ -766,6 +786,7 @@ impl Default for OrchestratorConfig {
             plan_stream_route_recorded: false,
             live_changes: false,
             stay_attached: false,
+            local_priority: None,
         }
     }
 }
@@ -2694,6 +2715,7 @@ impl Orchestrator {
             port,
             self.tx.clone(),
             self.config.live_changes,
+            self.config.local_priority.clone(),
         ));
     }
 
@@ -2896,6 +2918,8 @@ struct RunLoop {
     /// clock: the cache layout's lifetime gate. Not kept across a resume (no
     /// mark is the safe answer when it is not known).
     last_delta_ms: Option<i64>,
+    /// When the local-priority slowdown is next read from the ledger.
+    local_priority_next_ms: i64,
     /// The run's time limit applied to its workers (`run_deadline.rs`).
     /// `None`: the run has no limit.
     run_deadline: Option<crate::run_deadline::RunDeadline>,
@@ -3282,6 +3306,7 @@ impl RunLoop {
             intake_notices: Vec::new(),
             planner_budget: crate::planner_budget::PlannerBudget::new(time_limit),
             last_delta_ms: None,
+            local_priority_next_ms: 0,
             run_deadline,
             out_of_time: None,
             limit_refused: Vec::new(),
@@ -4339,7 +4364,10 @@ impl RunLoop {
         // survive, and the plan's own copy of it is dispatched as any other.
         self.cut_leftover_streamed().await?;
         let mut progress = match self.record.plan_progress.take() {
-            Some(p) => p,
+            Some(p) => match self.approved_plan_interfaces(p).await? {
+                Some(p) => p,
+                None => return Ok(false),
+            },
             None => {
                 if self.stop_requested() {
                     return Ok(false);
@@ -5028,6 +5056,7 @@ impl RunLoop {
             // injector (sessions.rs, connections.rs).
             self.pump_sessions()?;
             self.speculate_tick();
+            self.local_priority_tick();
             if !self.stopping {
                 self.start_due_stale_rechecks()?;
             }
@@ -5439,6 +5468,7 @@ impl RunLoop {
         // Every route whose calls failed at the transport, named with its
         // count and last error, so an outage is never silent in the output.
         notices.extend(self.route_health.summary_lines());
+        notices.extend(self.local_priority_notice());
         match self.unpriced_models(true) {
             Ok(m) if m.is_empty() => {}
             Ok(m) => notices.push(format!(
@@ -6724,6 +6754,7 @@ impl RunLoop {
             for w in &dropped {
                 let reopened = self.s.workspaces.prepare(&contract, w).await;
                 self.latency.mark("worktree_reopen_dropped");
+                self.trace_spare_claims().await;
                 match reopened {
                     Ok(path) => {
                         self.s.workspaces.release(&path, false).await;
@@ -7268,6 +7299,7 @@ impl RunLoop {
             _ => self.s.workspaces.prepare(contract, &worker).await,
         };
         self.latency.mark("worktree_prepare");
+        self.trace_spare_claims().await;
         let mut attempt = Attempt::scattering(worker.clone(), route_name.clone(), PathBuf::new());
         flight.running += 1;
         let tx = self.tx.clone();

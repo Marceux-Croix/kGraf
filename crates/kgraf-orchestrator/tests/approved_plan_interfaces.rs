@@ -98,11 +98,9 @@ fn handshake(prompt: &str) -> String {
     .to_string()
 }
 
-// Passes once `RunLoop::plan` calls `approved_plan_interfaces` on the progress
-// it takes from the record; until then the run plans no interface. Remove the
-// `ignore` with that call.
+// `RunLoop::plan` calls `approved_plan_interfaces` on the progress it takes
+// from the record, so an approved plan registers its interfaces.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs the approved_plan_interfaces call in RunLoop::plan"]
 async fn an_approved_corpus_plan_registers_and_checks_its_interface_like_a_planned_run() {
     let dir = tempfile::tempdir().expect("dir");
     corpus(dir.path());

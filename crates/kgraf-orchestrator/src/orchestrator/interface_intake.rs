@@ -268,10 +268,6 @@ impl RunLoop {
     /// checks are off, the plan holds fewer than two contracts, or sizing has
     /// started (a resumed plan keeps what it recorded). `Ok(None)`: a stop
     /// arrived during a call.
-    // Called from `RunLoop::plan` when it takes saved progress; that call site
-    // is in `orchestrator.rs`, which another change holds. Remove this
-    // expectation when the call is added: the compiler then says so.
-    #[expect(dead_code, reason = "wired from RunLoop::plan, see the comment")]
     pub(super) async fn approved_plan_interfaces(
         &mut self,
         mut progress: PlanProgress,

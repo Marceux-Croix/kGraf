@@ -83,6 +83,10 @@ pub struct RunNowArgs {
     /// `--keep-worktrees` (decision 0088), this command's only source for it:
     /// `run-now` does not read `.kgraf/run.json`.
     pub worktrees: kgraf_host::WorktreeRetention,
+    /// The `local_priority` user setting (`run-now` has no flag for it).
+    pub local_priority: Option<bool>,
+    /// The `local_slots` user setting.
+    pub local_slots: Option<u32>,
 }
 
 /// Opens the graph and moves any schedule still in the old graph-meta layout onto
@@ -718,8 +722,8 @@ fn run_now_with(
             concurrent_planner: false,
             cache_layout: false,
             plan_streaming: false,
-            local_priority: false,
-            local_slots: None,
+            local_priority: args.local_priority,
+            local_slots: args.local_slots,
             edits: Default::default(),
         },
     );
@@ -1177,6 +1181,8 @@ mod tests {
             shell_timeout: None,
             fetch_deps: kgraf_host::deps::RunFetch::Stored,
             worktrees: kgraf_host::WorktreeRetention::default(),
+            local_priority: None,
+            local_slots: None,
         }
     }
 

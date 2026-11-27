@@ -500,8 +500,6 @@ pub(crate) struct GitWorkspaces {
     /// The run's spare worktree: claimed by `prepare`, refilled after each
     /// claim, removed when the run closes or this value drops.
     spare: Arc<SpareKeeper>,
-    /// The run's trace file, for the spare-claim notices.
-    trace_file: Option<PathBuf>,
 }
 
 /// A detached worktree at the integration tip that the graph reads merged
@@ -591,7 +589,6 @@ impl GitWorkspaces {
             retention: WorktreeRetention::default(),
             permissions: Arc::new(kgraf_tools::PermissionControl::manual()),
             spare: Arc::new(SpareKeeper::new(manager.clone(), problems.clone())),
-            trace_file: None,
             problems,
             manager,
             merge_back,
@@ -627,40 +624,9 @@ impl GitWorkspaces {
         }
     }
 
-    /// Remove the spare, stop refilling, and write the claim notices to the
-    /// trace (run close, host shutdown).
+    /// Remove the spare and stop refilling (run close, host shutdown).
     pub(crate) fn close_spare(&self) {
         self.spare.close();
-        self.write_spare_trace();
-    }
-
-    /// The spare-claim lines recorded since the last call.
-    pub(crate) fn take_spare_trace(&self) -> Vec<crate::workspace_spare::ClaimLine> {
-        self.spare.take_trace_lines()
-    }
-
-    /// Where the run's trace file is. At close, the claim lines are appended
-    /// to it as notices.
-    pub(crate) fn with_trace_file(mut self, path: PathBuf) -> Self {
-        self.trace_file = Some(path);
-        self
-    }
-
-    /// Append the recorded claim lines to the run's trace file, one notice
-    /// each. Called when the run is over, so the orchestrator has no writer
-    /// open. A failure is a problem for the run's report, never dropped.
-    fn write_spare_trace(&self) {
-        let lines = self.take_spare_trace();
-        let Some(path) = self.trace_file.as_deref().filter(|_| !lines.is_empty()) else {
-            return;
-        };
-        let written = crate::workspace_spare::append_notices(path, &lines);
-        if let Err(e) = written {
-            self.problem(format!(
-                "the spare worktree claims were not written to {}: {e}",
-                path.display()
-            ));
-        }
     }
 
     fn bypass_git_files(&self) -> bool {
@@ -934,6 +900,10 @@ impl GitWorkspaces {
 impl Workspaces for GitWorkspaces {
     fn repo_root(&self) -> Option<PathBuf> {
         Some(self.manager.repo().to_path_buf())
+    }
+
+    fn take_claim_notices(&self) -> Vec<kgraf_orchestrator::ClaimNotice> {
+        self.spare.take_trace_lines()
     }
 
     async fn prepare(

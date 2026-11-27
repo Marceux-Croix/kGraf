@@ -41,6 +41,8 @@ use kgraf_core::heap_future::on_heap;
 use kgraf_core::{ParallelismLimits, PriceTable, RunId};
 use kgraf_graph::{GraphStore, Indexer};
 use kgraf_interpret::ApprovedPlan;
+use kgraf_orchestrator::local_priority::SharedPriority;
+use kgraf_orchestrator::local_priority_provider::{PrioritizedProvider, Role};
 use kgraf_orchestrator::{
     Admission, AttemptEnvs, ChallengeTool, CheckBase, ContractChecks, ContractLine,
     DEFAULT_MAX_REVIEWS, DEFAULT_MAX_SUPERSESSIONS, DEFAULT_RECOMPUTE_RUNS, GateDecision,
@@ -188,6 +190,10 @@ pub enum Notice {
     /// not limit spend (decision 0080), so they are ignored. The sentence is
     /// the whole notice; it is also traced.
     CapsIgnored(String),
+    /// Interactive priority on a shared local server is turned on, but cannot
+    /// act: no shared local route, no slot count, or one slot. The sentence
+    /// says what to set. It is also traced; the run goes on.
+    LocalPriorityOff(String),
 }
 
 /// Say, once per run, that checks run with the network open: the notice for
@@ -602,6 +608,10 @@ impl Host {
             plan_stream_route_recorded: crate::stream_route::streamable(&planner.route, |k| {
                 std::env::var(k).ok()
             }),
+            // Decision 0100, section 3: one state for the host, since one
+            // local server serves every run it starts. Off unless asked for.
+            local_priority: (config.local_priority == Some(true))
+                .then(|| SharedPriority::new(config.local_priority_config())),
             ..OrchestratorConfig::default()
         };
         // Decision 0075: loaded once here, so a malformed store fails loud at
@@ -1163,6 +1173,21 @@ impl Host {
         }
     }
 
+    /// The host's interactive-priority state, when the setting is on.
+    #[cfg(test)]
+    pub(crate) fn local_priority(&self) -> Option<Arc<SharedPriority>> {
+        self.orchestrator_config.local_priority.clone()
+    }
+
+    /// `provider` inside the local server's priority, when the user turned it
+    /// on; the provider itself otherwise.
+    pub(crate) fn prioritized(&self, provider: Arc<dyn Provider>, role: Role) -> Arc<dyn Provider> {
+        match &self.orchestrator_config.local_priority {
+            Some(shared) => Arc::new(PrioritizedProvider::new(provider, shared.clone(), role)),
+            None => provider,
+        }
+    }
+
     /// The output caps in force: a worker reply's and an orchestrator call's,
     /// after the models' supported limits were applied.
     pub fn output_caps(&self) -> (u32, u32) {
@@ -1472,8 +1497,22 @@ impl Host {
         }
     }
 
-    /// The planner's caller for `run`: its calls are attributed to the run.
-    fn caller(&self, run: &RunId) -> Result<ModelCaller> {
+    /// The planner's caller for `run` for a call nobody waits on at once (a
+    /// review, a re-grounding): attributed to the run, and outside the local
+    /// server's priority, so it neither holds worker rounds nor waits for
+    /// them.
+    pub(crate) fn caller(&self, run: &RunId) -> Result<ModelCaller> {
+        self.caller_as(
+            &format!("orchestrator:{}", run.as_str()),
+            &run.to_string(),
+            None,
+        )
+    }
+
+    /// [`Self::caller`] for a call a person waits on: the plan, the corpus
+    /// reading and the answer to a question. On a shared local server it
+    /// holds worker rounds while it runs (decision 0100, section 3).
+    pub(crate) fn interactive_caller(&self, run: &RunId) -> Result<ModelCaller> {
         self.planner_caller(&format!("orchestrator:{}", run.as_str()), &run.to_string())
     }
 
@@ -1482,12 +1521,22 @@ impl Host {
     /// and the orchestrator answering a question itself), which needs a
     /// provider and the ledger but not a whole `Orchestrator` or run id.
     /// `agent` and `task` are the ledger attribution the caller chooses in
-    /// their place.
+    /// their place. Its calls are ones a person waits on.
     pub fn planner_caller(&self, agent: &str, task: &str) -> Result<ModelCaller> {
+        self.caller_as(agent, task, Some(Role::Interactive))
+    }
+
+    /// The planner route's caller, inside the local server's priority as
+    /// `role` when one is given.
+    fn caller_as(&self, agent: &str, task: &str, role: Option<Role>) -> Result<ModelCaller> {
+        let provider = self.provider(&self.planner.route, &self.planner.model)?;
         Ok(ModelCaller {
             // Each call resolves its own kind's level (decision 0098).
             reasoning: self.reasoning,
-            provider: self.provider(&self.planner.route, &self.planner.model)?,
+            provider: match role {
+                Some(role) => self.prioritized(provider, role),
+                None => provider,
+            },
             ledger: self.ledger.clone(),
             model: self.planner.model.clone(),
             max_output_tokens: self.planner_cap,
@@ -1629,7 +1678,7 @@ impl Host {
     /// the ledger calls already charged, are in the [`Intake`].
     pub async fn read_corpus(&self, run: &RunId, request: CorpusRequest) -> Result<Intake> {
         let asker = ModelAsker {
-            caller: self.caller(run)?,
+            caller: self.interactive_caller(run)?,
             route: self.planner.route.clone(),
         };
         let mut interpret =
@@ -1872,13 +1921,7 @@ impl Host {
         let workspaces = Arc::new(
             GitWorkspaces::new(manager.clone(), merge_back.clone())
                 .with_retention(self.worktree_retention())
-                .with_permissions(self.permissions.clone())
-                .with_trace_file(
-                    self.state
-                        .join("runs")
-                        .join(run.as_str())
-                        .join("trace.jsonl"),
-                ),
+                .with_permissions(self.permissions.clone()),
         );
         workspaces.warm_spare();
         let read_denies = state_read_denies(
@@ -1929,7 +1972,16 @@ impl Host {
             parts.insert(
                 format!("{route}:{model}"),
                 RouteParts {
-                    provider: self.provider(&route, &model)?,
+                    // A worker on the planner's own server shares its slots,
+                    // whether it names the same route or another route at
+                    // the same address.
+                    provider: if route == self.planner.route
+                        || crate::local_server::same_local_server(&route, &self.planner.route)
+                    {
+                        self.prioritized(self.provider(&route, &model)?, Role::Worker)
+                    } else {
+                        self.provider(&route, &model)?
+                    },
                     vendor,
                     vendor_name,
                     model,
@@ -2154,7 +2206,7 @@ impl Host {
             ledger: self.ledger.clone(),
             prices: self.prices()?,
             routes,
-            decomposer: Arc::new(ModelDecomposer(self.caller(&run)?)),
+            decomposer: Arc::new(ModelDecomposer(self.interactive_caller(&run)?)),
             grounder: Arc::new(ModelGrounder(self.caller(&run)?)),
             verifier: Arc::new(CommandVerifier {
                 command: self.config.verify.clone(),
@@ -2202,7 +2254,7 @@ impl Host {
             // (`InteractiveRun::start` sets `Box` on the built orchestrator): a
             // question nobody can answer is answered at once, not after a wait.
             .with_question_attendance(kgraf_orchestrator::QuestionAttendance::Unattended)
-            .with_question_answerer(Arc::new(ModelAnswerer(self.caller(&run)?)))
+            .with_question_answerer(Arc::new(ModelAnswerer(self.interactive_caller(&run)?)))
             // The user's answer wait; unset, each call's wait is derived from
             // the planner model's recent latencies in this ledger.
             .with_answer_wait(

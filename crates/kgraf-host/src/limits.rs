@@ -69,6 +69,14 @@ pub const KEY_CACHE_LAYOUT: &str = "cache_layout";
 /// `settings.toml` key: whether the first contract of a streaming plan
 /// starts before the plan ends (decision 0100). Unset is off.
 pub const KEY_PLAN_STREAMING: &str = "plan_streaming";
+/// `settings.toml` key: interactive priority on a shared local server (decision
+/// 0100). Unset is off.
+pub const KEY_LOCAL_PRIORITY: &str = "local_priority";
+/// `settings.toml` key: the local server's parallel slots, as the user set
+/// the server up. Unset is unknown, and interactive priority stays off.
+pub const KEY_LOCAL_SLOTS: &str = "local_slots";
+/// Bounds of the local server's slot count.
+pub const LOCAL_SLOTS_BOUNDS: (u32, u32) = (1, 256);
 
 /// Slider bounds (inclusive).
 pub const ROUNDS_BOUNDS: (u32, u32) = (4, 200);
@@ -133,6 +141,11 @@ pub struct UserLimits {
     /// Not a limit: start the first contract while the plan streams
     /// (decision 0100).
     pub plan_streaming: Option<bool>,
+    /// Not a limit: interactive priority on a shared local server (decision
+    /// 0100). Off unless set.
+    pub local_priority: Option<bool>,
+    /// Not a limit: the local server's parallel slots. `None` is unknown.
+    pub local_slots: Option<u32>,
 }
 
 /// `settings.toml` table: the reasoning level of each model call (decision
@@ -216,6 +229,8 @@ impl UserLimits {
             concurrent_planner: read_bool_key(&table, KEY_CONCURRENT_PLANNER)?,
             cache_layout: read_bool_key(&table, KEY_CACHE_LAYOUT)?,
             plan_streaming: read_bool_key(&table, KEY_PLAN_STREAMING)?,
+            local_priority: read_bool_key(&table, KEY_LOCAL_PRIORITY)?,
+            local_slots: b32(KEY_LOCAL_SLOTS, LOCAL_SLOTS_BOUNDS)?,
         })
     }
 
@@ -310,6 +325,10 @@ pub struct ResolvedLimits {
     pub cache_layout: (bool, Source),
     /// Off by default.
     pub plan_streaming: (bool, Source),
+    /// Off by default.
+    pub local_priority: (bool, Source),
+    /// Unknown by default.
+    pub local_slots: (Option<u32>, Source),
 }
 
 impl ResolvedLimits {
@@ -353,6 +372,12 @@ impl ResolvedLimits {
             concurrent_planner: pick(flags.concurrent_planner, user.concurrent_planner, false),
             cache_layout: pick(flags.cache_layout, user.cache_layout, false),
             plan_streaming: pick(flags.plan_streaming, user.plan_streaming, false),
+            local_priority: pick(flags.local_priority, user.local_priority, false),
+            local_slots: pick(
+                flags.local_slots.map(Some),
+                user.local_slots.map(Some),
+                None,
+            ),
         }
     }
 
@@ -847,5 +872,34 @@ mod tests {
             (false, Source::Flag),
             "the flag outranks the user setting"
         );
+    }
+
+    /// Interactive priority resolves like plan streaming, and the slot count
+    /// beside it: the flag, then the user setting, then the default.
+    #[test]
+    fn local_priority_and_slots_resolve_flag_then_setting_then_default() {
+        let user =
+            UserLimits::from_toml_str("local_priority = true\nlocal_slots = 6\n").expect("read");
+        assert_eq!(
+            (user.local_priority, user.local_slots),
+            (Some(true), Some(6))
+        );
+        assert!(UserLimits::from_toml_str("local_priority = \"yes\"").is_err());
+        assert!(UserLimits::from_toml_str("local_slots = 0").is_err());
+        assert!(UserLimits::from_toml_str("local_slots = \"four\"").is_err());
+        let none = ResolvedLimits::resolve(&UserLimits::default(), &UserLimits::default(), 30);
+        assert_eq!(none.local_priority, (false, Source::Default));
+        assert_eq!(none.local_slots, (None, Source::Default));
+        let setting = ResolvedLimits::resolve(&UserLimits::default(), &user, 30);
+        assert_eq!(setting.local_priority, (true, Source::Setting));
+        assert_eq!(setting.local_slots, (Some(6), Source::Setting));
+        let flags = UserLimits {
+            local_priority: Some(false),
+            local_slots: Some(3),
+            ..UserLimits::default()
+        };
+        let flag = ResolvedLimits::resolve(&flags, &user, 30);
+        assert_eq!(flag.local_priority, (false, Source::Flag), "the flag wins");
+        assert_eq!(flag.local_slots, (Some(3), Source::Flag));
     }
 }

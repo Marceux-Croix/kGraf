@@ -718,10 +718,25 @@ impl RouteLimiter {
     }
 }
 
-/// Closes a call's row as failed if the wait for a slot is abandoned.
-struct FailIfDropped<'a, 'l> {
+/// Closes a call's row as failed if the wait for a slot is abandoned. Any
+/// wait that sits in front of a provider call, after the caller opened the
+/// row, arms one: the request has not left, so the row bills nothing.
+pub struct FailIfDropped<'a, 'l> {
     token: &'a CallToken<'l>,
     armed: bool,
+}
+
+impl<'a, 'l> FailIfDropped<'a, 'l> {
+    /// Armed from the moment it is made.
+    pub fn arm(token: &'a CallToken<'l>) -> Self {
+        Self { token, armed: true }
+    }
+
+    /// The wait is over and the request is about to leave: dropping this
+    /// guard no longer touches the row.
+    pub fn disarm(&mut self) {
+        self.armed = false;
+    }
 }
 
 impl Drop for FailIfDropped<'_, '_> {

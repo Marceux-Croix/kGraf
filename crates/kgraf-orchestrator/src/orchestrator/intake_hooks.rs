@@ -30,10 +30,18 @@ pub(super) async fn serve_port(
     port: Arc<dyn MessagePort>,
     tx: mpsc::Sender<LoopMsg>,
     live: bool,
+    priority: Option<Arc<crate::local_priority::SharedPriority>>,
 ) {
     loop {
         match port.receive().await {
-            Ok(Some(m)) => take_one(&intake, &port, &tx, m, live).await,
+            Ok(Some(m)) => {
+                // A line typed in the box is the user at work: it starts the
+                // reserved slot's window on a shared local server.
+                if let Some(p) = &priority {
+                    p.note_user_input();
+                }
+                take_one(&intake, &port, &tx, m, live).await
+            }
             Ok(None) => break,
             Err(e) => {
                 let _ = tx.try_send(LoopMsg::PortError(format!("message port failed: {e}")));

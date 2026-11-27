@@ -172,6 +172,8 @@ overwrites a node you changed.
 | `--concurrent-planner`, `--no-concurrent-planner` | off | Run the planner calls a contract waits on before it starts (an interface's handshake, its stub land, its consumers' tests, a re-grounding) beside the run: other contracts keep verifying, merging and starting meanwhile, and the contract that needs the answer waits for it. Off, the run waits for each such call, as before. The first plan is made the same way either way. Also the run file key `concurrent_planner`, the `concurrent_planner` user setting (Settings > General > "Keep work moving during planner calls" in the app). |
 | `--cache-layout`, `--no-cache-layout` | off | A change to a finished run sends its plan block in contract id order and marks it for the provider's prompt cache where the route takes marks and a read can still come, with the run's cache key. See [Change a run](#change-a-run). Also the run file key `cache_layout` and the `cache_layout` user setting (Settings > General). |
 | `--plan-streaming`, `--no-plan-streaming` | off (on in the app) | While the first plan streams, start its first contract that depends on nothing as soon as the planner has written it. See [Start work while the plan streams](#start-work-while-the-plan-streams). Also the run file key `plan_streaming` and the `plan_streaming` user setting (Settings > General > "Start work while the plan streams", on by default). |
+| `--local-priority`, `--no-local-priority` | off | When the planner and the workers use one local model server, a worker round waits at its boundary while the plan or the box is answering, and with 5 or more server slots one slot stays free while you are typing. See [Answer first on a shared local server](#answer-first-on-a-shared-local-server). Also the run file key `local_priority` and the `local_priority` user setting (Settings > General > "Answer me first on a shared local server"). |
+| `--local-slots N` | unknown | The local server's parallel slots, as you set them on the server (`OLLAMA_NUM_PARALLEL`, the llama.cpp slot count). kGraf cannot read it. Unset, local priority stays off; the run says so when it starts (a notice, and a warning on standard error for the command line), and the run report says so again. Also the run file key `local_slots` and the `local_slots` user setting (Settings > General, "Server slots"). |
 | `--check-timeout SECS`, `--check-compile-timeout SECS` | 600, 600 | Limits for one contract-check test run and compile. |
 | `--keep-worktrees` | off | Keep every worker's worktree and build output. |
 | `--interactive` | off | Read notes and `?` status questions from stdin during the run, and answer a change's ask with y or n. A note is acknowledged as soon as it is saved, and a status question answered, even while the run waits on a planner call. |
@@ -535,6 +537,32 @@ The app and the command line share `settings.toml`. Each time the app saves its 
 `plan_streaming` (true unless you switched it off), so after one save in the app, command-line
 runs and scheduled runs read the setting as on. Pass `--no-plan-streaming`, or set the key to
 `false` in `settings.toml`, for a run that must not start work early.
+
+### Answer first on a shared local server
+
+A local model server has a few parallel slots. When the planner and the workers share it, your own call
+(a planner call, an answer in the box) is slow while workers run: a small call took 4.0 s alone and
+48.6 s overlapped in one measurement. With `--local-priority`, two measures give your call the server:
+
+- A worker round that is about to start waits at its boundary while a call you wait on is running: the
+  plan, the reading of your instruction, and an answer in the box. Calls nobody waits on at that moment
+  (a review, a re-grounding, a check) do not hold workers. Rounds already running finish.
+- With 5 or more slots, worker calls stay one below the slot count while you have typed in the last 10
+  minutes.
+
+Both count against one cap: 20% of the workers' slot-time over any 10 minutes. Past the cap your call
+takes its turn like any other. It is off unless all of this holds: you turned it on, the planner and a
+worker use the same local route, `--local-slots` is 2 or more, and overlapped calls were measured more
+than twice as slow as lone ones. Otherwise the run report names the reason that applies. At the run's
+end the report also says how long rounds were held and how long the slot was reserved. If you turned
+it on and it cannot act (no slot count, one slot, no shared local route), the run says so when it starts.
+Benchmark drivers pass `--no-local-priority`. Precedence is the flag, then the run file, then the user
+setting, then off; `kgraf orchestrate` reads no run file, so there it is the flag, then the user setting.
+
+The server is the unit: two routes that point at one address (for example the llama.cpp and TEI
+catalog entries, both on `localhost:8080`) share it. Two routes that reach one server through
+different addresses are not seen as one. A round that waits at its boundary counts as round time for the
+worker's time limit; a worker near its limit can stop because of the wait.
 
 ### Resume and stop
 

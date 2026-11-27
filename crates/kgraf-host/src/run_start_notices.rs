@@ -40,6 +40,10 @@ pub(crate) fn announce(
         notices(Notice::CapsIgnored(sentence.clone()));
         sentences.push(sentence);
     }
+    if let Some(sentence) = crate::local_priority_notice::start_sentence(config) {
+        notices(Notice::LocalPriorityOff(sentence.clone()));
+        sentences.push(sentence);
+    }
     sentences
 }
 
@@ -48,7 +52,9 @@ impl Notice {
     /// for any other notice.
     pub fn plain_text(&self) -> Option<&str> {
         match self {
-            Notice::VerifyVacuous(s) | Notice::CapsIgnored(s) => Some(s),
+            Notice::VerifyVacuous(s) | Notice::CapsIgnored(s) | Notice::LocalPriorityOff(s) => {
+                Some(s)
+            }
             _ => None,
         }
     }

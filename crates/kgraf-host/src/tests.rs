@@ -7726,6 +7726,12 @@ mod rule_names;
 #[path = "run_start_notices_tests.rs"]
 mod run_start_notices;
 
+#[path = "local_priority_tests.rs"]
+mod local_priority;
+
+#[path = "spare_claim_trace_tests.rs"]
+mod spare_claim_trace;
+
 #[path = "protected_write_tests.rs"]
 mod protected_write;
 

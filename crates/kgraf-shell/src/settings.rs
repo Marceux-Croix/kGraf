@@ -450,6 +450,8 @@ impl RunLimitSliders {
             concurrent_planner: None,
             cache_layout: None,
             plan_streaming: None,
+            local_priority: None,
+            local_slots: None,
         }
     }
 
@@ -649,6 +651,14 @@ pub struct Settings {
     /// complete (decision 0100). On by default; the file always records the
     /// choice so the command line agrees with the app.
     pub plan_streaming: bool,
+    /// Give the user's own calls the shared local server first (decision 0100,
+    /// section 3): worker rounds wait while the planner or the box is
+    /// answering. Off by default.
+    pub local_priority: bool,
+    /// The local server's parallel slots, as the user set the server up
+    /// (`OLLAMA_NUM_PARALLEL`, the llama.cpp slot count). kGraf cannot read
+    /// it. `None` is unknown, and the toggle above then cannot act.
+    pub local_slots: Option<u32>,
     /// The routes declared in Settings > Providers: provider, model and model
     /// kind, never a key. A project with no `.kgraf/run.json` runs on them; a
     /// run file outranks them. Each provider's key is read from its
@@ -657,6 +667,25 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// What to tell the user beside the interactive-priority toggle when it
+    /// is on and cannot act for want of a slot count. `None` when it is off
+    /// or the count is known to be 2 or more. Whether the planner and a worker
+    /// share a local route is a property of a project's routes, which the run
+    /// start notice names.
+    pub fn local_priority_warning(&self) -> Option<&'static str> {
+        if !self.local_priority {
+            return None;
+        }
+        match self.local_slots {
+            None => Some(
+                "On, but it does nothing until you set the server's slot count below. \
+                 kGraf cannot read it from the server.",
+            ),
+            Some(1) => Some("On, but a server with one slot has nothing to hold."),
+            Some(_) => None,
+        }
+    }
+
     /// The switch as the host takes it.
     pub fn worktree_retention(&self) -> kgraf_host::WorktreeRetention {
         kgraf_host::WorktreeRetention::from_delete(self.delete_worker_worktrees)
@@ -682,6 +711,8 @@ impl Settings {
             // Always set: on is the app's default, and an off choice must
             // reach the run as an off, not as an unset.
             plan_streaming: Some(self.plan_streaming),
+            local_priority: self.local_priority.then_some(true),
+            local_slots: self.local_slots,
             ..self.limits.user_limits()
         }
     }
@@ -715,6 +746,8 @@ impl Default for Settings {
             concurrent_planner: false,
             cache_layout: false,
             plan_streaming: true,
+            local_priority: false,
+            local_slots: None,
             routes: Vec::new(),
         }
     }
@@ -815,6 +848,10 @@ struct SettingsFile {
     cache_layout: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     plan_streaming: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_priority: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_slots: Option<u32>,
     /// `[[routes]]`: provider, model and kind per route. No key field exists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     routes: Vec<kgraf_host::user_routes::UserRoute>,
@@ -888,6 +925,8 @@ impl Settings {
         settings.concurrent_planner = user.concurrent_planner.unwrap_or(false);
         settings.cache_layout = user.cache_layout.unwrap_or(false);
         settings.plan_streaming = user.plan_streaming.unwrap_or(true);
+        settings.local_priority = user.local_priority.unwrap_or(false);
+        settings.local_slots = user.local_slots;
         settings.limits = RunLimitSliders::from_user_limits(user);
         if let Some(a) = file.appearance {
             settings.appearance = a;
@@ -984,6 +1023,8 @@ impl Settings {
             concurrent_planner: self.concurrent_planner.then_some(true),
             cache_layout: self.cache_layout.then_some(true),
             plan_streaming: Some(self.plan_streaming),
+            local_priority: self.local_priority.then_some(true),
+            local_slots: self.local_slots,
             routes: self.routes.clone(),
         };
         toml::to_string(&file).map_err(|e| ShellError::Config(e.to_string()))
@@ -1599,6 +1640,84 @@ mod tests {
         let text = std::fs::read_to_string(&path).expect("read");
         let user = kgraf_host::limits::UserLimits::from_toml_str(&text).expect("host reads it");
         assert_eq!(user.plan_streaming, Some(true), "the command line agrees");
+    }
+
+    /// Interactive priority: off and absent from a saved file by default; on,
+    /// it round-trips through the file the command line reads and reaches
+    /// every run the app starts.
+    #[test]
+    fn the_local_priority_toggle_defaults_off_round_trips_and_reaches_the_run_limits() {
+        let fresh = Settings::from_toml_str("").expect("valid");
+        assert!(!fresh.local_priority, "off by default");
+        assert_eq!(fresh.run_limits().local_priority, None);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.toml");
+        Settings::default().save(&path).expect("save");
+        assert!(
+            !std::fs::read_to_string(&path)
+                .expect("read")
+                .contains("local_priority")
+        );
+        let on = Settings {
+            local_priority: true,
+            ..Settings::default()
+        };
+        on.save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let user = kgraf_host::limits::UserLimits::from_toml_str(&text).expect("host reads it");
+        assert_eq!(user.local_priority, Some(true));
+        let loaded = Settings::load(&path).expect("load");
+        assert!(loaded.local_priority);
+        assert_eq!(loaded.run_limits().local_priority, Some(true));
+    }
+
+    /// The slot count beside the interactive-priority toggle: unset by default
+    /// and absent from a saved file, round-trips as the file key the command
+    /// line reads, reaches every run, and the toggle on without it warns.
+    #[test]
+    fn the_local_slots_setting_round_trips_reaches_runs_and_the_toggle_warns_without_it() {
+        let fresh = Settings::from_toml_str("").expect("valid");
+        assert_eq!(fresh.local_slots, None);
+        assert_eq!(fresh.run_limits().local_slots, None);
+        assert_eq!(
+            fresh.local_priority_warning(),
+            None,
+            "toggle off: no warning"
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.toml");
+        Settings::default().save(&path).expect("save");
+        assert!(
+            !std::fs::read_to_string(&path)
+                .expect("read")
+                .contains("local_slots")
+        );
+        let on = Settings {
+            local_priority: true,
+            ..Settings::default()
+        };
+        assert!(
+            on.local_priority_warning()
+                .is_some_and(|w| w.contains("slot count")),
+            "on with no count says what to set"
+        );
+        let set = Settings {
+            local_slots: Some(4),
+            ..on
+        };
+        assert_eq!(set.local_priority_warning(), None);
+        set.save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let user = kgraf_host::limits::UserLimits::from_toml_str(&text).expect("host reads it");
+        assert_eq!(user.local_slots, Some(4));
+        let loaded = Settings::load(&path).expect("load");
+        assert_eq!(loaded.local_slots, Some(4));
+        assert_eq!(loaded.run_limits().local_slots, Some(4));
+        let single = Settings {
+            local_slots: Some(1),
+            ..loaded
+        };
+        assert!(single.local_priority_warning().is_some());
     }
 
     /// The concurrent-planner toggle: off and absent from a saved file by

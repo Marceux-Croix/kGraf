@@ -3250,6 +3250,47 @@ impl ShellApp {
              It has no effect when plan review is on.",
             &mut self.settings.plan_streaming,
         );
+        ui.add_space(8.0);
+        settings_rows::toggle(
+            ui,
+            p,
+            "Answer me first on a shared local server",
+            "Off by default. On: when the planner and the workers use one local model server, \
+             worker rounds wait at their boundary while the planner or the box is answering, \
+             and one server slot is kept free while you are typing. It applies only when the \
+             server's slot count is set below and overlapped calls are measured more than \
+             twice as slow as lone ones; the run report says why it was off. It takes at \
+             most a fifth of the workers' time.",
+            &mut self.settings.local_priority,
+        );
+        settings_rows::indented(ui, |ui| {
+            ui.horizontal(|ui| {
+                settings_rows::label(ui, p, "Server slots");
+                // Zero is unset: kGraf cannot read the slot count from the server.
+                let mut slots = self.settings.local_slots.unwrap_or(0);
+                ui.add(
+                    egui::DragValue::new(&mut slots)
+                        .range(0..=256)
+                        .custom_formatter(|n, _| {
+                            if n < 1.0 {
+                                "not set".to_owned()
+                            } else {
+                                format!("{n:.0}")
+                            }
+                        }),
+                );
+                self.settings.local_slots = (slots > 0).then_some(slots);
+            });
+            settings_rows::helper(
+                ui,
+                p,
+                "The parallel slots of your local server (OLLAMA_NUM_PARALLEL, or the \
+                 llama.cpp slot count).",
+            );
+            if let Some(warning) = self.settings.local_priority_warning() {
+                settings_rows::error(ui, p, warning);
+            }
+        });
     }
 
     /// Runs: everything a run the app starts takes from Settings. A change

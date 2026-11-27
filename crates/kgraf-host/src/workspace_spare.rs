@@ -1,5 +1,6 @@
 //! The run's use of the sandbox's spare worktree: refill off the dispatch
-//! path, claim at prepare, one trace line per claim, removal at close.
+//! path, claim at prepare, one claim line per worktree made (the orchestrator
+//! writes it to the trace as it happens), removal at close.
 //!
 //! The sandbox keeps at most one spare per repository, at one base commit,
 //! and refuses a spare whose commit is not the wanted one. This module
@@ -7,29 +8,20 @@
 //! integration tip then) and what to say about each claim.
 
 use crate::workspaces::Problems;
+use kgraf_orchestrator::ClaimNotice;
 use kgraf_sandbox::{
     FreshReason, SpareClaim, Workspace, WorkspaceError, WorkspaceManager, WorkspaceSpec,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// One claim, as a trace notice.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ClaimLine {
-    pub(crate) at_ms: i64,
-    pub(crate) worker: String,
-    /// `worktree: claimed the spare`, or `worktree: made fresh, spare not
-    /// used: <why>`.
-    pub(crate) detail: String,
-}
-
 pub(crate) struct SpareKeeper {
     manager: Arc<WorkspaceManager>,
     /// Set by [`Self::close`]. A refill that finishes after the close removes
     /// what it made, so no spare outlives the run.
     closed: Arc<AtomicBool>,
-    /// One line per claim, in order, for the run's trace.
-    trace: Mutex<Vec<ClaimLine>>,
+    /// One line per claim, in order, until the orchestrator takes them.
+    trace: Mutex<Vec<ClaimNotice>>,
     problems: Problems,
 }
 
@@ -89,7 +81,7 @@ impl SpareKeeper {
         self.trace
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push(ClaimLine {
+            .push(ClaimNotice {
                 at_ms: (crate::workspaces::now_nanos() / 1_000_000) as i64,
                 worker: name.to_owned(),
                 detail: claim.to_string(),
@@ -97,7 +89,7 @@ impl SpareKeeper {
     }
 
     /// The claim lines recorded since the last call.
-    pub(crate) fn take_trace_lines(&self) -> Vec<ClaimLine> {
+    pub(crate) fn take_trace_lines(&self) -> Vec<ClaimNotice> {
         std::mem::take(&mut *self.trace.lock().unwrap_or_else(|p| p.into_inner()))
     }
 
@@ -115,40 +107,4 @@ impl Drop for SpareKeeper {
     fn drop(&mut self) {
         self.close();
     }
-}
-
-/// Append `lines` to the run's trace file as notices, through the trace log
-/// itself, so sequence numbers and the file lock are the log's own.
-///
-/// The caller is synchronous and may sit on a runtime thread, so the log is
-/// opened on a short-lived thread with its own runtime. Called after the
-/// run's orchestrator has closed its log.
-pub(crate) fn append_notices(path: &std::path::Path, lines: &[ClaimLine]) -> Result<(), String> {
-    let path = path.to_path_buf();
-    let events: Vec<kgraf_orchestrator::TraceEvent> = lines
-        .iter()
-        .map(|l| kgraf_orchestrator::TraceEvent::Notice {
-            at_ms: l.at_ms,
-            contract: String::new(),
-            worker: l.worker.clone(),
-            detail: l.detail.clone(),
-        })
-        .collect();
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| e.to_string())?;
-        runtime.block_on(async {
-            let mut log = kgraf_orchestrator::TraceLog::open(&path)
-                .await
-                .map_err(|e| e.to_string())?;
-            for event in events {
-                log.record(event).await.map_err(|e| e.to_string())?;
-            }
-            Ok(())
-        })
-    })
-    .join()
-    .map_err(|_| "the trace writer panicked".to_owned())?
 }

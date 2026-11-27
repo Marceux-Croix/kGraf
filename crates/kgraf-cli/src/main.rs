@@ -1432,6 +1432,8 @@ fn run_cli() -> Result<()> {
                     concurrent_planner: plan_entry.concurrent_planner(),
                     cache_layout: plan_entry.cache_layout(),
                     plan_streaming: plan_entry.plan_streaming(),
+                    local_priority: plan_entry.local_priority(),
+                    local_slots: plan_entry.local_slots,
                 },
                 kgraf_host::limits::DEFAULT_ROUNDS_ORCHESTRATED,
                 true,
@@ -1501,8 +1503,10 @@ fn run_cli() -> Result<()> {
                     concurrent_planner: limits.concurrent_planner.0,
                     cache_layout: limits.cache_layout.0,
                     plan_streaming: limits.plan_streaming.0,
-                    local_priority: plan_entry.local_priority() == Some(true),
-                    local_slots: plan_entry.local_slots,
+                    // Resolved: flag, then the user's setting (this command
+                    // reads no run file).
+                    local_priority: limits.local_priority.0.then_some(true),
+                    local_slots: limits.local_slots.0,
                     edits,
                 },
             )
@@ -1551,6 +1555,8 @@ fn run_cli() -> Result<()> {
                     concurrent_planner: None,
                     cache_layout: None,
                     plan_streaming: None,
+                    local_priority: None,
+                    local_slots: None,
                 },
                 kgraf_host::limits::DEFAULT_ROUNDS_SINGLE_WORKER,
                 false,
@@ -1651,6 +1657,8 @@ fn run_cli() -> Result<()> {
                         concurrent_planner: None,
                         cache_layout: None,
                         plan_streaming: None,
+                        local_priority: None,
+                        local_slots: None,
                     },
                     kgraf_host::limits::DEFAULT_ROUNDS_ORCHESTRATED,
                     true,
@@ -1678,6 +1686,8 @@ fn run_cli() -> Result<()> {
                         shell_timeout: shell_timeout.map(std::time::Duration::from_secs),
                         fetch_deps: fetch_choice(fetch_deps, no_fetch_deps),
                         worktrees: kgraf_host::WorktreeRetention::from_delete(!keep_worktrees),
+                        local_priority: limits.local_priority.0.then_some(true),
+                        local_slots: limits.local_slots.0,
                     },
                 )
             }
@@ -3274,6 +3284,8 @@ mod tests {
             concurrent_planner: None,
             cache_layout: None,
             plan_streaming: None,
+            local_priority: None,
+            local_slots: None,
         };
         let user = UserLimits {
             rounds: Some(40),

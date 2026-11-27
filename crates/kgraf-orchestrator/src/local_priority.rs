@@ -133,6 +133,19 @@ pub struct LocalPriority {
     ledger: VecDeque<(i64, u64, Kind)>,
     total_held: u64,
     total_reserved: u64,
+    /// Worker calls running on the server now (see [`SharedPriority::worker_round`]).
+    workers: u32,
+}
+
+/// What a worker round that asks to start is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admit {
+    /// The round starts; the caller owns one worker slot until it ends.
+    Started,
+    /// An interactive call runs: wait at the boundary. The wait is booked.
+    Held,
+    /// The reserved slot is held back: wait until a worker call ends.
+    Limited,
 }
 
 impl LocalPriority {
@@ -147,7 +160,27 @@ impl LocalPriority {
             ledger: VecDeque::new(),
             total_held: 0,
             total_reserved: 0,
+            workers: 0,
         }
+    }
+
+    /// A worker round asks to start at `now_ms`. The hold is checked first,
+    /// then the worker limit; `Started` takes a slot, released by
+    /// [`Self::worker_ended`].
+    pub fn try_begin_worker(&mut self, now_ms: i64) -> Admit {
+        let d = self.decide(now_ms);
+        if d.hold_rounds {
+            return Admit::Held;
+        }
+        if d.worker_limit.is_some_and(|limit| self.workers >= limit) {
+            return Admit::Limited;
+        }
+        self.workers += 1;
+        Admit::Started
+    }
+
+    pub fn worker_ended(&mut self) {
+        self.workers = self.workers.saturating_sub(1);
     }
 
     /// The latest overlapped-over-lone ratio ([`overlap_slowdown`]).
@@ -161,6 +194,10 @@ impl LocalPriority {
 
     pub fn interactive_began(&mut self) {
         self.interactive += 1;
+    }
+
+    pub fn interactive_count(&self) -> u32 {
+        self.interactive
     }
 
     pub fn interactive_ended(&mut self) {
@@ -287,6 +324,18 @@ pub struct InteractiveCall {
     shared: Arc<SharedPriority>,
 }
 
+/// A worker call's slot on the local server. Dropping it frees the slot.
+#[must_use = "the worker slot is held while this guard lives"]
+pub struct WorkerRound {
+    shared: Arc<SharedPriority>,
+}
+
+impl Drop for WorkerRound {
+    fn drop(&mut self) {
+        self.shared.with(|p, _| p.worker_ended());
+    }
+}
+
 impl Drop for InteractiveCall {
     fn drop(&mut self) {
         self.shared.with(|p, _| p.interactive_ended());
@@ -316,6 +365,17 @@ impl SharedPriority {
         self.with(|p, now| p.note_user_input(now));
     }
 
+    /// Book a held wait without sleeping, to put a test past the cap.
+    #[cfg(test)]
+    pub(crate) fn book_held(&self, waited_ms: u64) {
+        self.with(|p, now| p.record_held(now, waited_ms));
+    }
+
+    /// Interactive calls running now.
+    pub fn interactive_calls(&self) -> u32 {
+        self.with(|p, _| p.interactive_count())
+    }
+
     pub fn set_slowdown(&self, ratio: Option<f64>) {
         self.with(|p, _| p.set_slowdown(ratio));
     }
@@ -338,6 +398,45 @@ impl SharedPriority {
 
     pub fn off_reason(&self) -> Option<OffReason> {
         self.with(|p, _| p.off_reason())
+    }
+
+    /// Called before a worker call starts on the local server: waits at the
+    /// boundary while an interactive call runs (the wait is booked against the
+    /// cap), then until a worker slot is free under the limit. The slot is
+    /// held while the guard lives. Returns the guard and how long it waited.
+    /// Off, it returns at once and holds nothing back.
+    pub async fn worker_round(self: &Arc<Self>) -> (WorkerRound, Duration) {
+        let began = Instant::now();
+        loop {
+            match self.with(|p, now| p.try_begin_worker(now)) {
+                Admit::Started => {
+                    let guard = WorkerRound {
+                        shared: self.clone(),
+                    };
+                    return (guard, began.elapsed());
+                }
+                verdict => {
+                    let slept = Instant::now();
+                    tokio::time::sleep(self.poll).await;
+                    if verdict == Admit::Held {
+                        let waited = slept.elapsed().as_millis() as u64;
+                        self.with(|p, now| p.record_held(now, waited));
+                    }
+                }
+            }
+        }
+    }
+
+    /// A worker slot at once, or `None` when the call would have to wait.
+    /// Never waits and books nothing; the caller that gets `None` takes
+    /// [`Self::worker_round`].
+    pub fn try_worker_round(self: &Arc<Self>) -> Option<WorkerRound> {
+        match self.with(|p, now| p.try_begin_worker(now)) {
+            Admit::Started => Some(WorkerRound {
+                shared: self.clone(),
+            }),
+            Admit::Held | Admit::Limited => None,
+        }
     }
 
     /// Called by a worker before it starts a round on the local server:

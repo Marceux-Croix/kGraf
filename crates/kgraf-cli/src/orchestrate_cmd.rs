@@ -138,10 +138,12 @@ pub struct OrchestrateArgs {
     /// `--plan-streaming` over the `plan_streaming` user setting (decision
     /// 0100): the first contract starts while the plan streams.
     pub plan_streaming: bool,
-    /// `--local-priority`: hold worker rounds on a shared local server while
-    /// the user's call runs. Off unless the flag is given.
-    pub local_priority: bool,
-    /// `--local-slots`: the local server's configured slot count.
+    /// Hold worker rounds on a shared local server while the user's call
+    /// runs. Resolved already (`--local-priority`, then the `local_priority`
+    /// user setting, then off): this command reads no run file.
+    pub local_priority: Option<bool>,
+    /// The local server's configured slot count (`--local-slots`, then the
+    /// `local_slots` user setting).
     pub local_slots: Option<u32>,
     /// `--change`, `--edit` and `--from-run` (decision 0100).
     pub edits: crate::edit_flags::EditFlags,
@@ -188,7 +190,7 @@ fn run_config(root: &Path, args: &OrchestrateArgs) -> RunConfig {
         concurrent_planner: args.concurrent_planner.then_some(true),
         cache_layout: args.cache_layout.then_some(true),
         plan_streaming: args.plan_streaming.then_some(true),
-        local_priority: args.local_priority.then_some(true),
+        local_priority: args.local_priority,
         local_slots: args.local_slots,
         prompt_cache_key_routes: Vec::new(),
         worktrees: args.worktrees,
@@ -302,7 +304,8 @@ fn notice_line(n: &Notice) -> String {
         }
         Notice::LocalServer(sentence)
         | Notice::VerifyVacuous(sentence)
-        | Notice::CapsIgnored(sentence) => format!("notice     {sentence}"),
+        | Notice::CapsIgnored(sentence)
+        | Notice::LocalPriorityOff(sentence) => format!("notice     {sentence}"),
         Notice::GraphEmpty { root, files_seen } => format!(
             "graph      empty after indexing {} ({files_seen} file(s) seen): no graph slices \
              for this run, likely no supported language in the tree",
@@ -312,6 +315,11 @@ fn notice_line(n: &Notice) -> String {
 }
 
 fn print_notice(n: Notice) {
+    // A setting the user turned on that cannot act is a warning, so it also
+    // reaches a run whose standard output is not read.
+    if let Notice::LocalPriorityOff(sentence) = &n {
+        eprintln!("warning: {sentence}");
+    }
     println!("{}", notice_line(&n));
 }
 
@@ -2006,7 +2014,7 @@ mod tests {
             concurrent_planner: false,
             cache_layout: false,
             plan_streaming: false,
-            local_priority: false,
+            local_priority: None,
             local_slots: None,
             edits: Default::default(),
         }
@@ -2369,5 +2377,20 @@ mod tests {
             }),
             format!("mcp        r:m: s: {report:?}")
         );
+    }
+
+    /// The resolved interactive-priority setting and slot count reach the
+    /// run's configuration, so a setting made in the app or `settings.toml`
+    /// takes effect for this command (it reads no run file).
+    #[test]
+    fn the_resolved_local_priority_and_slots_reach_the_run_config() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut args = corpus_args(dir.path().join("prices.json"), None);
+        let off = run_config(dir.path(), &args);
+        assert_eq!((off.local_priority, off.local_slots), (None, None));
+        args.local_priority = Some(true);
+        args.local_slots = Some(6);
+        let on = run_config(dir.path(), &args);
+        assert_eq!((on.local_priority, on.local_slots), (Some(true), Some(6)));
     }
 }

@@ -93,6 +93,8 @@ pub mod land_suggest;
 pub mod latency;
 pub mod line_route;
 pub mod local_priority;
+pub mod local_priority_provider;
+pub mod local_priority_ratio;
 mod message_tool;
 pub mod model_kinds;
 pub mod occupancy;
@@ -214,7 +216,7 @@ pub use orchestrator::sessions::{
     QuestionAnswerer, SessionNoticeSink,
 };
 pub use orchestrator::{
-    AttemptEnv, AttemptEnvs, AttemptProcesses, ChangeInput, CloseEnv, CompactError,
+    AttemptEnv, AttemptEnvs, AttemptProcesses, ChangeInput, ClaimNotice, CloseEnv, CompactError,
     DEFAULT_MAX_CONTRACTS_PER_PLAN, DEFAULT_MAX_SPLITS, DirWorkspaces, Orchestrator,
     OrchestratorConfig, OrchestratorError, OrchestratorHandle, OrderError, PrepareFailure,
     Received, Route, RunReport, Services, SessionError, StatusReport, SteerError,

@@ -73,11 +73,11 @@ pub struct PlanFlags {
     /// setting says. Benchmark drivers pass it.
     #[arg(long)]
     pub no_plan_streaming: bool,
-    /// While you type to the orchestrator, hold new worker rounds on a local
-    /// server shared with the planner, and with 5 or more configured slots
-    /// keep one slot free; both inside one cap of 20% of worker time. Needs
-    /// the server's slot count (`local_slots` in the run file); off by
-    /// default.
+    /// While the planner or the box is answering, hold new worker rounds on a
+    /// local server shared with the planner, and with 5 or more configured
+    /// slots keep one slot free while you type; both inside one cap of 20% of
+    /// worker time. Needs the server's slot count (`--local-slots`, or
+    /// `local_slots` in the run file); off by default.
     #[arg(long, conflicts_with = "no_local_priority")]
     pub local_priority: bool,
     /// Never hold a worker round for an interactive call. Benchmark drivers
