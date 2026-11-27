@@ -408,6 +408,10 @@ pub struct ShellApp {
     /// `None` until [`ShellApp::enable_compaction_measurement`]: a headless test
     /// creating a `ShellApp` must never start a background thread.
     compaction_measure: Option<crate::compaction_measure::Measurement>,
+    /// The lease measurements' background read (`crate::lease_stats`), polled by
+    /// the Runs tab of Settings. `None` until [`ShellApp::enable_lease_stats`],
+    /// for the same reason as `compaction_measure`.
+    pub(crate) lease_stats: Option<crate::lease_stats::LeaseStats>,
     /// The user's live permission control (decision 0094).
     pub(crate) permissions: Option<crate::permission_bar::PermissionUi>,
     /// The run limits the sliders set, shared with every project's run factory
@@ -482,6 +486,7 @@ impl ShellApp {
             update: parts.update,
             permissions: parts.permissions,
             compaction_measure: None,
+            lease_stats: None,
             run_limits: kgraf_host::limits::SharedLimits::new(parts_limits),
         }
     }
@@ -490,14 +495,19 @@ impl ShellApp {
     /// existed: from the next frame the sliders write to it.
     pub fn use_run_limits(&mut self, limits: kgraf_host::limits::SharedLimits) {
         limits.set(self.settings.run_limits());
+        limits.set_routes(self.settings.routes.clone());
         self.run_limits = limits;
     }
 
-    /// Pushes the run-limit sliders to the shared value when they changed.
+    /// Pushes the run-limit sliders and the Settings routes to the shared
+    /// value when they changed.
     pub(crate) fn sync_run_limits(&mut self) {
         let now = self.settings.run_limits();
         if self.run_limits.get() != now {
             self.run_limits.set(now);
+        }
+        if self.run_limits.routes() != self.settings.routes {
+            self.run_limits.set_routes(self.settings.routes.clone());
         }
     }
 
@@ -507,6 +517,12 @@ impl ShellApp {
     pub fn enable_compaction_measurement(&mut self) {
         self.compaction_measure
             .get_or_insert_with(crate::compaction_measure::Measurement::default);
+    }
+
+    /// Lets the Runs tab of Settings read the lease measurements (decision 0022).
+    pub fn enable_lease_stats(&mut self) {
+        self.lease_stats
+            .get_or_insert_with(crate::lease_stats::LeaseStats::default);
     }
 
     /// Applies a finished measurement to the slider: a slider the user has not
@@ -1444,8 +1460,18 @@ impl ShellApp {
             RepaintRequest::Now => ui.ctx().request_repaint(),
             RepaintRequest::After(d) => ui.ctx().request_repaint_after(d),
         }
-        // Save only once the pointer is released, so a slider drag writes one file.
-        if !ui.input(|i| i.pointer.any_down()) {
+        let pointer_down = ui.input(|i| i.pointer.any_down());
+        self.after_ui(pointer_down);
+    }
+
+    /// What follows a drawn frame: the gate writers, so a value the user just
+    /// set reaches the gates and the shared run limits in this frame, not on
+    /// the next logic wake (a quiet window may not get one for a while), and
+    /// the settings save. The save waits for the pointer to be released, so a
+    /// slider drag writes one file.
+    pub(crate) fn after_ui(&mut self, pointer_down: bool) {
+        self.sync_gates();
+        if !pointer_down {
             self.store.persist_if_changed(&self.settings);
         }
     }
@@ -1989,6 +2015,33 @@ mod tests {
         store.persist_if_changed(&s);
         assert_eq!(Settings::load(&path).expect("load"), s);
         assert!(store.last_error.is_none());
+    }
+
+    /// The end of a drawn frame pushes a slider value to the shared run limits
+    /// at once, with no logic wake between, and saves it only when the pointer
+    /// is up.
+    #[test]
+    fn a_frame_ends_by_pushing_the_slider_values_to_the_gates() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = headless_app(
+            dir.path(),
+            kgraf_capacity::Capacity {
+                max_agents: 4,
+                max_writers: 2,
+                exec_slots: 2,
+                bounds: Vec::new(),
+            },
+        );
+        let shared = kgraf_host::limits::SharedLimits::default();
+        app.use_run_limits(shared.clone());
+        app.settings.limits.rounds.set_by_user(61);
+        assert_eq!(
+            shared.get().rounds,
+            None,
+            "not pushed before the frame ends"
+        );
+        app.after_ui(true);
+        assert_eq!(shared.get().rounds, Some(61));
     }
 
     /// Moving a run-limit slider reaches the value every project's run factory

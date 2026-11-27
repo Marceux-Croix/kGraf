@@ -1484,6 +1484,9 @@ impl RunLoop {
                         // A subagent's brief carries no mailbox note, so
                         // nothing reads when its first request left.
                         Arc::new(OnceLock::new()),
+                        // A direct message watches a contract's worker, not its
+                        // subagents.
+                        None,
                     )
                     .await
                     .map(|(result, _peak)| result);

@@ -746,6 +746,13 @@ impl OpenProject {
         save_acked(&self.root, &self.acked)
     }
 
+    /// Brings back the failure card of `key` that [`Self::dismiss`] acknowledged
+    /// (the Undo of a dismissal). Returns why it was not kept, when the write failed.
+    pub fn undismiss(&mut self, key: &str) -> Result<(), String> {
+        self.acked.retain(|k| k != key);
+        save_acked(&self.root, &self.acked)
+    }
+
     /// The live signals.
     pub fn signals(&self) -> Signals {
         let failures = self.failures().len();
@@ -1399,6 +1406,19 @@ mod tests {
         p.dismiss("run:box-1").expect("dismiss");
         let again = OpenProject::new(dir.path().to_path_buf(), ProjectParts::default());
         assert_eq!(again.acked, ["run:box-1"]);
+    }
+
+    /// The Undo of a dismissal brings the card back, and keeps it back after a reload.
+    #[test]
+    fn undismissing_brings_the_card_back_and_the_file_agrees() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut p = OpenProject::new(dir.path().to_path_buf(), ProjectParts::default());
+        p.dismiss("run:box-1").expect("dismiss");
+        p.dismiss("run:box-2").expect("dismiss");
+        p.undismiss("run:box-1").expect("undo");
+        assert_eq!(p.acked, ["run:box-2"]);
+        let again = OpenProject::new(dir.path().to_path_buf(), ProjectParts::default());
+        assert_eq!(again.acked, ["run:box-2"]);
     }
 
     /// CMP-BDG-4: the tooltip names the projects and the kinds.

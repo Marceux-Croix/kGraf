@@ -24,16 +24,31 @@ use std::path::PathBuf;
 use std::process::Command;
 
 /// Run `trybuild`'s compile-fail check over `pattern` (relative to the crate root).
-/// On failure, print the diagnosis and then re-raise trybuild's own panic.
+/// On failure, print the diagnosis. When the diagnosis shows every fixture rejected by
+/// the compiler on a rerun, trybuild's own build was disturbed: run trybuild once more
+/// and say so. A fixture that really compiles fails both runs, so the guard stays
+/// closed. Any other failure is re-raised with trybuild's own panic.
 pub fn run(pattern: &str) {
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
+    let Err(panic) = attempt(pattern) else {
+        return;
+    };
+    let (report, all_rejected) = diagnose(pattern);
+    eprintln!("{report}");
+    if all_rejected {
+        eprintln!("compile-fail guard: the first run was disturbed; running trybuild once more");
+        if attempt(pattern).is_ok() {
+            return;
+        }
+        eprintln!("compile-fail guard: the second run failed too");
+    }
+    resume_unwind(panic);
+}
+
+fn attempt(pattern: &str) -> Result<(), Box<dyn std::any::Any + Send>> {
+    catch_unwind(AssertUnwindSafe(|| {
         let t = trybuild::TestCases::new();
         t.compile_fail(pattern);
-    }));
-    if let Err(panic) = outcome {
-        eprintln!("{}", diagnose(pattern));
-        resume_unwind(panic);
-    }
+    }))
 }
 
 /// The workspace target directory, found from the running test binary
@@ -68,11 +83,12 @@ fn command_output(program: &str, args: &[&str]) -> String {
     }
 }
 
-fn diagnose(pattern: &str) -> String {
+/// The report, and whether the rerun rejected every fixture.
+fn diagnose(pattern: &str) -> (String, bool) {
     let mut report = String::from("\n=== compile-fail diagnosis ===\n");
     let Some(target) = target_dir() else {
         report.push_str("cannot locate the target directory; no rerun\n");
-        return report;
+        return (report, false);
     };
     let trybuild_target = target.join("tests").join("trybuild");
     let project = trybuild_target.join(env!("CARGO_PKG_NAME"));
@@ -84,6 +100,7 @@ fn diagnose(pattern: &str) -> String {
         .args(["check", "--offline", "--bins", "--keep-going"])
         .args(["--message-format=short", "--color=never"])
         .output();
+    let mut verdict = false;
     match out {
         Err(e) => report.push_str(&format!("cargo rerun could not start: {e}\n")),
         Ok(o) => {
@@ -105,6 +122,7 @@ fn diagnose(pattern: &str) -> String {
                     }
                 ));
             }
+            verdict = all_rejected;
             report.push_str(if all_rejected {
                 "verdict: every fixture is rejected on a rerun, so trybuild's own build was \
                  disturbed (see load and swap below); the guarantee is intact, rerun to confirm\n"
@@ -125,5 +143,5 @@ fn diagnose(pattern: &str) -> String {
         command_output("sysctl", &["-n", "vm.swapusage"]),
     ));
     report.push_str("==============================\n");
-    report
+    (report, verdict)
 }

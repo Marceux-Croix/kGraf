@@ -605,6 +605,19 @@ impl Provider for ScriptFake {
             permits.acquire().await.expect("permits").forget();
         }
         let text = (self.reply)(&prompt);
+        // `HTTP_STATUS:<status>`: the server refused the request (for
+        // example 429): it never ran, so the row is closed as failed.
+        // `HTTP_STATUS:<status>:<retry-after ms>` names the wait the server asked for.
+        if let Some(rest) = text.strip_prefix("HTTP_STATUS:") {
+            let (status, wait) = rest.split_once(':').unwrap_or((rest, "1"));
+            token.fail()?;
+            return Err(ProviderError::Http {
+                adapter: "fake-plan",
+                status: status.parse().expect("status"),
+                body: "refused".to_owned(),
+                retry_after_ms: Some(wait.parse().expect("retry-after ms")),
+            });
+        }
         // `SERVER_PARSE_ERROR:<status>:<body>`: the server answered with the
         // status and could not parse the model's output. The row is left
         // unreconciled, as every real adapter leaves a 5xx.

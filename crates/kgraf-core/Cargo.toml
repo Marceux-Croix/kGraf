@@ -35,8 +35,8 @@ windows-sys = { version = "0.61.2", features = [
 
 [features]
 # Test helpers for other crates' tests: `flock::Forkers` (a fork-pressure helper for
-# lock-release tests, Unix only) and `session::check_session_records` (the record
-# check for session files).
+# lock-release tests, Unix only) and `session::check_session_records` (runs the
+# `SessionRecords` contract against an implementation).
 test-support = []
 
 [dev-dependencies]

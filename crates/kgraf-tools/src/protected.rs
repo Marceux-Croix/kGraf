@@ -136,6 +136,7 @@ use std::time::{Duration, SystemTime};
 
 use kgraf_sandbox::repo_lock::{self, RepoLockGuard};
 
+mod authority;
 mod objects;
 mod windows;
 pub use objects::Method as ObjectSnapshotMethod;
@@ -1291,9 +1292,19 @@ impl ProtectedWrites {
                 m.len()
             )),
             Ok(m) if !m.is_file() => Err(format!("`.kgraf/{name}` is not a regular file")),
-            Ok(_) => (self.settings_check)(name, &path),
+            Ok(_) => read_bounded(&path, SETTINGS_FILE_LIMIT)
+                .and_then(|after| {
+                    let before = st.settings.get(name).and_then(|b| b.as_deref());
+                    authority::refuse_new_authority(name, before, after.as_deref().unwrap_or(&[]))
+                })
+                .and_then(|()| (self.settings_check)(name, &path)),
             // A deleted settings file is a valid state: kGraf's defaults apply.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            // It may not carry a guarded key away with it, though: the
+            // defaults can be wider than the person's choice.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let before = st.settings.get(name).and_then(|b| b.as_deref());
+                authority::refuse_new_authority(name, before, b"{}")
+            }
             Err(e) => Err(format!("cannot read `.kgraf/{name}`: {e}")),
         };
         match check {
@@ -1814,5 +1825,7 @@ fn restore_file(path: &Path, saved: Option<&[u8]>) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
+mod authority_tests;
 #[cfg(test)]
 pub(crate) mod tests;

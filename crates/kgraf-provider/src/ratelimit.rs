@@ -378,7 +378,11 @@ impl RouteLimiter {
     /// inside [`tokio::task::spawn_blocking`], so a stalled lock holder
     /// never blocks a `tokio` worker thread synchronously and never costs a
     /// caller more than its own `budget` in total.
-    async fn check_once(&self, budget: Duration) -> CheckOutcome {
+    async fn check_once(
+        &self,
+        priority: crate::priority::Priority,
+        budget: Duration,
+    ) -> CheckOutcome {
         match &self.backend {
             Backend::Local { limiter, clock } => match limiter.check() {
                 Ok(()) => CheckOutcome::Admitted,
@@ -409,7 +413,14 @@ impl RouteLimiter {
                     ));
                 };
                 match store
-                    .check_bounded(&self.route, key, self.limit, SystemTime::now, budget)
+                    .check_bounded_as(
+                        priority,
+                        &self.route,
+                        key,
+                        self.limit,
+                        SystemTime::now,
+                        budget,
+                    )
                     .await
                 {
                     Ok(crate::crosslimit::Admission::Admitted) => CheckOutcome::Admitted,
@@ -431,6 +442,18 @@ impl RouteLimiter {
     /// Take a slot, waiting up to `max_wait_ms`. Refuses as soon as the projected
     /// wait exceeds it. Returns how long the call waited.
     pub async fn acquire(&self, adapter: &'static str) -> Result<Duration, ProviderError> {
+        self.acquire_as(crate::priority::current(), adapter).await
+    }
+
+    /// [`Self::acquire`] for a call of class `priority`: on a shared limiter
+    /// with the interactive reserve on, a worker call leaves the last request
+    /// of the burst unused and an interactive call may take it
+    /// ([`crate::priority`]).
+    pub async fn acquire_as(
+        &self,
+        priority: crate::priority::Priority,
+        adapter: &'static str,
+    ) -> Result<Duration, ProviderError> {
         let start = Instant::now();
         let max = Duration::from_millis(self.limit.max_wait_ms);
         let mut slept = false;
@@ -442,7 +465,7 @@ impl RouteLimiter {
             let remaining = max
                 .saturating_sub(start.elapsed())
                 .max(Duration::from_millis(1));
-            match self.check_once(remaining).await {
+            match self.check_once(priority, remaining).await {
                 CheckOutcome::Admitted => {
                     let waited = if slept {
                         start.elapsed()
@@ -1134,6 +1157,37 @@ mod tests {
             call(&p, &ledger).await,
             Err(ProviderError::RateLimited { .. })
         ));
+    }
+
+    /// With the reserve on, the worker class is refused one request short of
+    /// the burst and the interactive class, reached through the scope the
+    /// planner's calls run in, is admitted at once.
+    #[tokio::test]
+    async fn a_scoped_interactive_call_takes_the_request_workers_leave() {
+        use crate::priority::{Priority, within_priority};
+        let dir = tempfile::tempdir().expect("dir");
+        let store = Arc::new(
+            crate::crosslimit::SharedLimiterStore::open(&dir.path().join("shared.sqlite3"))
+                .expect("open")
+                .with_interactive_reserve(true),
+        );
+        let limiter =
+            RouteLimiter::new_shared("r", RateLimit::parse("6/6@50").expect("spec"), store)
+                .expect("lim");
+        limiter.bind_key("k");
+        for n in 0..5 {
+            limiter
+                .acquire("adapter")
+                .await
+                .unwrap_or_else(|e| panic!("worker {n}: {e}"));
+        }
+        assert!(matches!(
+            limiter.acquire("adapter").await,
+            Err(ProviderError::RateLimited { .. })
+        ));
+        within_priority(Priority::Interactive, limiter.acquire("adapter"))
+            .await
+            .expect("the reserve is the user's");
     }
 
     /// Two [`RouteLimiter`]s built from the same shared store and the same

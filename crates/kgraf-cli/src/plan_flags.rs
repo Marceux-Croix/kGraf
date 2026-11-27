@@ -63,6 +63,22 @@ pub struct PlanFlags {
     /// the user setting says. Benchmark drivers pass it.
     #[arg(long)]
     pub no_cache_layout: bool,
+    /// While you type to the orchestrator, hold new worker rounds on a local
+    /// server shared with the planner, and with 5 or more configured slots
+    /// keep one slot free; both inside one cap of 20% of worker time. Needs
+    /// the server's slot count (`local_slots` in the run file); off by
+    /// default.
+    #[arg(long, conflicts_with = "no_local_priority")]
+    pub local_priority: bool,
+    /// Never hold a worker round for an interactive call. Benchmark drivers
+    /// pass it.
+    #[arg(long)]
+    pub no_local_priority: bool,
+    /// The local server's parallel slots, as you set them on the server
+    /// (`OLLAMA_NUM_PARALLEL`, the llama.cpp slot count). kGraf cannot read
+    /// it. Unset is unknown, and local priority stays off and says so.
+    #[arg(long, value_name = "N")]
+    pub local_slots: Option<u32>,
 }
 
 fn parse_plan_mode(s: &str) -> Result<PlanMode, String> {
@@ -98,6 +114,11 @@ impl PlanFlags {
     /// user setting.
     pub fn cache_layout(&self) -> Option<bool> {
         pair(self.cache_layout, self.no_cache_layout)
+    }
+
+    /// The local-priority answer from its flag pair; `None` is off.
+    pub fn local_priority(&self) -> Option<bool> {
+        pair(self.local_priority, self.no_local_priority)
     }
 }
 
@@ -173,6 +194,29 @@ mod tests {
         let off = parse(&["--no-concurrent-planner"]).expect("off");
         assert_eq!(off.concurrent_planner(), Some(false));
         assert!(parse(&["--concurrent-planner", "--no-concurrent-planner"]).is_err());
+    }
+
+    /// The local-priority pair: unset (off) by default, each side read, both
+    /// refused; the slot count is its own number.
+    #[test]
+    fn the_local_priority_pair_parses() {
+        assert_eq!(parse(&[]).expect("none").local_priority(), None);
+        assert_eq!(parse(&[]).expect("none").local_slots, None);
+        assert_eq!(
+            parse(&["--local-priority"]).expect("on").local_priority(),
+            Some(true)
+        );
+        assert_eq!(
+            parse(&["--no-local-priority"])
+                .expect("off")
+                .local_priority(),
+            Some(false)
+        );
+        assert!(parse(&["--local-priority", "--no-local-priority"]).is_err());
+        assert_eq!(
+            parse(&["--local-slots", "4"]).expect("slots").local_slots,
+            Some(4)
+        );
     }
 
     /// The cache-layout pair: unset by default, each side read, both refused.

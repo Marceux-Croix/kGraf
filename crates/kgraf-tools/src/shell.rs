@@ -5396,6 +5396,44 @@ fn main() {
             assert!(!dependency_not_ready(&ok), "a success never asks");
         }
 
+        /// The match is checked against what the installed cargo writes, not
+        /// only against strings written from memory: a crate that names a
+        /// dependency an empty offline cargo home cannot supply.
+        #[test]
+        fn the_installed_cargo_s_offline_failure_counts_as_a_missing_dependency() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (krate, home) = (dir.path().join("c"), dir.path().join("home"));
+            std::fs::create_dir_all(krate.join("src")).expect("mkdir");
+            std::fs::create_dir_all(&home).expect("mkdir");
+            std::fs::write(
+                krate.join("Cargo.toml"),
+                "[package]\nname = \"c\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                 [dependencies]\nkgraf-no-such-crate-x = \"1\"\n",
+            )
+            .expect("manifest");
+            std::fs::write(krate.join("src/lib.rs"), "").expect("lib");
+            let run = std::process::Command::new("cargo")
+                .args(["build", "--offline", "--quiet"])
+                .current_dir(&krate)
+                .env("CARGO_HOME", &home)
+                .env("CARGO_TERM_COLOR", "never")
+                .env("LC_ALL", "C")
+                .output()
+                .expect("cargo runs");
+            assert!(!run.status.success());
+            let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
+            let output = render_output(
+                false,
+                run.status.code(),
+                run.stdout,
+                false,
+                run.stderr,
+                false,
+                8192,
+            );
+            assert!(dependency_not_ready(&output), "cargo wrote: {stderr:?}");
+        }
+
         /// A `--manifest-path` that passes the lexical rule but leaves the
         /// worktree through a symlink is refused on disk before the run.
         #[tokio::test]

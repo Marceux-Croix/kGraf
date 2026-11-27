@@ -5,25 +5,36 @@
 //! crate's own code (decision 0055: UI code lives in this tree).
 
 pub mod activity;
+pub mod activity_reader;
 pub mod adapter;
+pub mod agent_context;
 pub mod app;
 pub mod app_dirs;
 pub mod capacity_bg;
+pub mod chip_scroll;
 pub mod chrome;
 pub mod compaction_measure;
+pub mod compaction_sample_cache;
+pub mod composer_field;
 pub mod dependency_prompt;
 pub mod diag;
 pub mod edit_card;
 pub mod error;
+pub mod file_activity;
 pub mod icon;
 pub mod icons;
 pub mod interaction;
 pub mod land_card;
 pub mod layout;
+pub mod lease_stats;
+pub mod legend_marks;
+pub mod live_lines;
 pub mod metrics;
+pub mod node_trace;
 pub mod orchestrator_box;
 pub mod orchestrator_host;
 pub mod permission_bar;
+pub mod pill_cards;
 pub mod presume_bg;
 pub mod probe;
 pub mod projects;
@@ -33,10 +44,20 @@ pub mod run_watch;
 pub mod schedule_store;
 pub mod scheduler_bg;
 pub mod search;
+pub mod search_focus;
+pub mod search_suggest;
 pub mod session_feed;
 pub mod session_panel;
 pub mod settings;
+pub mod settings_leases;
+mod settings_routes;
 pub mod settings_rows;
+mod settings_rule_conflicts;
+mod settings_sandbox;
+pub mod snackbar;
+pub mod stage_chrome;
+pub mod stage_minimap;
+pub mod stage_scrubber;
 pub mod surface;
 pub mod text_surface;
 pub mod theme;
@@ -44,6 +65,8 @@ pub mod transcripts;
 pub mod tray;
 pub mod update_bg;
 pub mod update_check;
+pub mod vision_cues;
+pub mod worker_record;
 
 /// The PNG encoder `--screenshot` uses for window captures.
 #[path = "../../../packaging/png_encoder.rs"]
@@ -122,14 +145,14 @@ pub fn run(opts: LaunchOptions) -> Result<(), ShellError> {
 
 /// Builds one project's parts, as the window hosts it: the state directory
 /// migrated from the former name (0062), the approval desk and its router, the
-/// project's factory shared by its box and its scheduler, and, when a tray exists
-/// to show it, the scheduler loop (0052). A failed migration is the project's
+/// project's factory shared by its box and its scheduler, and the scheduler loop
+/// (0052). The loop always starts, with or without a tray: it also reads the
+/// durable history that feeds the failure cards of scheduled runs. A failed migration is the project's
 /// problem, shown on its row and stage, never a silent skip.
 pub fn open_project_parts(
     project: &Path,
     background_mode: bool,
     worktrees: kgraf_host::WorktreeRetention,
-    with_scheduler: bool,
     wake: kgraf_orchestrator::Wake,
     permissions: Option<permission_bar::PermissionUi>,
     run_limits: kgraf_host::limits::SharedLimits,
@@ -166,14 +189,12 @@ pub fn open_project_parts(
         Some(p) => factory.with_permissions(p),
         None => factory,
     });
-    let scheduler = with_scheduler.then(|| {
-        scheduler_bg::SchedulerHandle::spawn_with(
-            project.to_path_buf(),
-            background_mode,
-            factory.clone(),
-            Some(wake.clone()),
-        )
-    });
+    let scheduler = Some(scheduler_bg::SchedulerHandle::spawn_with(
+        project.to_path_buf(),
+        background_mode,
+        factory.clone(),
+        Some(wake.clone()),
+    ));
     ProjectParts {
         host: Some(orchestrator_host::HostParts {
             factory: factory.clone(),
@@ -343,10 +364,11 @@ pub fn run_with_host(
                 // Created here, inside the running event loop, as macOS requires.
                 Some(Tray::new(&icon::asset(TRAY_ICON_PX), cc.egui_ctx.clone())?)
             };
-            // A project's scheduler loop (0052) needs a tray: its status is only
-            // shown there (no second surface); without one it is not
-            // started. Its initial enabled state follows the settings'
-            // background-mode switch; `ShellApp` flips it live from there on.
+            // A project's scheduler loop (0052) starts with or without a tray:
+            // failed scheduled runs show as cards from its history read, and
+            // its status line shows on the tray when there is one. Its initial
+            // enabled state follows the settings' background-mode switch;
+            // `ShellApp` flips it live from there on.
             let wake_ctx = cc.egui_ctx.clone();
             let wake: kgraf_orchestrator::Wake = Arc::new(move || wake_ctx.request_repaint());
             // Decision 0067: one process-wide `MachineGate`, shared by
@@ -378,13 +400,13 @@ pub fn run_with_host(
                 settings.allow_prerelease_updates,
                 wake.clone(),
             ));
-            let with_scheduler = tray.is_some();
             // The saved projects, then `--project`, which is shown first (0066).
             // A host given by the caller serves the `--project` folder.
             // `restore` hands the opener canonical paths, so the match is on the
             // canonical `--project` too: `./repo` and `/abs/repo` are one folder.
             // One value for every project's factory; the sliders write it.
             let run_limits = kgraf_host::limits::SharedLimits::new(settings.run_limits());
+            run_limits.set_routes(settings.routes.clone());
             let mut given = host;
             let launch = project.as_deref().map(projects::canonical);
             let workspace = Workspace::restore(
@@ -403,7 +425,6 @@ pub fn run_with_host(
                         root,
                         settings.background_mode,
                         settings.worktree_retention(),
-                        with_scheduler,
                         wake.clone(),
                         Some(permissions.clone()),
                         run_limits.clone(),
@@ -420,7 +441,6 @@ pub fn run_with_host(
                     root,
                     background,
                     worktrees,
-                    with_scheduler,
                     opener_wake.clone(),
                     Some(opener_permissions.clone()),
                     opener_limits.clone(),
@@ -444,10 +464,76 @@ pub fn run_with_host(
             });
             app.use_run_limits(run_limits);
             app.enable_compaction_measurement();
+            app.enable_lease_stats();
             Ok(Box::new(app))
         }),
     )
     .map_err(|e| ShellError::Window(e.to_string()))
+}
+
+#[cfg(test)]
+mod scheduler_start_tests {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+    use kgraf_schedule::ScheduleDefinition;
+    use kgraf_schedule::node_store::{self, EventKind, NodeChoice, OwnedRunRecord};
+
+    /// A project whose history holds a failed scheduled run, opened as the
+    /// window opens it, shows that failure on the scheduler's board. The window
+    /// builds the same parts with or without a tray, so `--no-tray` shows the
+    /// failure card too.
+    #[test]
+    fn a_failed_scheduled_run_reaches_the_board_of_the_parts_the_window_opens() {
+        let dir = tempfile::tempdir().expect("dir");
+        let project = dir.path();
+        let state = project.join(kgraf_graph::snapshot::STATE_DIR);
+        std::fs::create_dir_all(&state).expect("state dir");
+        let graph = kgraf_graph::GraphStore::open(&state.join("graph.db"), project).expect("graph");
+        let due = Utc.with_ymd_and_hms(2026, 9, 27, 3, 0, 0).unwrap();
+        let def = ScheduleDefinition::recurring("nightly", "Nightly build", "0 0 3 * * *", "UTC")
+            .expect("valid");
+        node_store::add(&graph, &def, NodeChoice::FromInstruction, due).expect("add");
+        let row = |kind, run: Option<&str>, detail: &str| OwnedRunRecord {
+            schedule_id: "nightly".into(),
+            kind,
+            run_id: run.map(str::to_owned),
+            due_at: Some(due),
+            detail: detail.into(),
+            spend: None,
+            at: due,
+        };
+        let no_spend = |_: &str| None;
+        let report = schedule_store::HistoryRecorder::default().record_tick(
+            &graph,
+            vec![
+                row(EventKind::Started, Some("r1"), ""),
+                row(EventKind::Failed, Some("r1"), "no route"),
+            ],
+            None,
+            &no_spend,
+        );
+        assert!(report.errors.is_empty(), "{report:?}");
+        drop(graph);
+
+        let wake: kgraf_orchestrator::Wake = Arc::new(|| {});
+        let parts = open_project_parts(
+            project,
+            false,
+            kgraf_host::WorktreeRetention::default(),
+            wake,
+            None,
+            kgraf_host::limits::SharedLimits::new(settings::Settings::default().run_limits()),
+        );
+        let scheduler = parts.scheduler.as_ref().expect("a scheduler thread");
+        let board = scheduler.board();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while board.failed_runs().is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let failed = board.failed_runs();
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0].1.contains("no route"), "{failed:?}");
+    }
 }
 
 #[cfg(test)]

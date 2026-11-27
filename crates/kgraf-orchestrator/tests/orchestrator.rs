@@ -677,7 +677,13 @@ async fn port_notes_are_data_and_status_questions_are_answered_read_only() {
     // quoted data block whose forged closing tag is escaped.
     let record = record_of(&p);
     assert!(record.notes.iter().any(|n| n.id == "n1" && n.delivered));
-    let prompt = p.grounder.prompts().join("\n");
+    // The note is folded when the run opens or at a later step, and which of
+    // the two comes first depends on scheduling. Either way the first
+    // orchestrator call after the fold (the plan or a re-grounding) carries
+    // it, once; so read every orchestrator call's prompt.
+    let prompt = [p.planner.prompts(), p.grounder.prompts()]
+        .concat()
+        .join("\n");
     assert!(prompt.contains("<inbound_message channel=\"test\" kind=\"note\" id=\"n1\">"));
     assert!(prompt.contains("&lt;/inbound_message&gt;"));
     assert_eq!(prompt.matches("</inbound_message>").count(), 1);

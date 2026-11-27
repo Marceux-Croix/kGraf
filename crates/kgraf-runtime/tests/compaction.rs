@@ -449,6 +449,10 @@ async fn a_worker_that_cannot_hand_back_compacts_once_and_goes_on_from_the_verba
     assert!(result.calls.contains(&call));
     let row = env.ledger.call(&call).expect("read").expect("row");
     assert_eq!(row.trace.kind.as_deref(), Some(COMPACTION_CALL_KIND));
+    assert_eq!(
+        row.trace.intent.as_deref(),
+        Some("compact the conversation")
+    );
     assert_eq!(row.agent_id, "w1");
     assert_eq!(row.usage.uncached_input, 100, "settled with its usage");
 

@@ -5,7 +5,8 @@
 //! slot, so it survives a reload that renumbers every slot: the user's expansions, and
 //! the last automatic cut, which the next cut starts from (hysteresis, see
 //! [`crate::fold::auto_expand_from`]). They live as long as the project view, as the
-//! camera does; nothing in the view state is written to disk, so neither is this.
+//! camera does, and they are saved with the project's view state across restarts
+//! ([`crate::fold_store`], written by the project view; the last automatic cut is not).
 //!
 //! A refresh with nothing new (the same hierarchy generation and the same user choices)
 //! does nothing: a change batch that only moves or restyles code costs no refold.
@@ -16,6 +17,7 @@ use crate::fold::{self, Badge, Carrier, Fold, Toggle, VISIBLE_BUDGET};
 use crate::galaxy::Galaxy;
 use crate::project::ProjectModel;
 use crate::view::Click;
+use crate::work_layout;
 
 /// The fold of one project view.
 #[derive(Debug, Clone)]
@@ -28,6 +30,11 @@ pub struct Chunks {
     last_cut: HashSet<String>,
     /// What the last refresh was computed from: hierarchy generation, overrides version.
     applied: Option<(u64, u64)>,
+    /// Counts the refreshes that changed the fold, so a cache of what is derived from
+    /// it (the rerouted edges) knows when to rebuild.
+    epoch: u64,
+    /// A user choice was made since the last [`Self::take_unsaved`].
+    unsaved: bool,
     fold: Fold,
 }
 
@@ -45,12 +52,52 @@ impl Chunks {
             overrides_version: 0,
             last_cut: HashSet::new(),
             applied: None,
+            epoch: 0,
+            unsaved: false,
             fold: Fold::default(),
         }
     }
 
     pub fn budget(&self) -> usize {
         self.budget
+    }
+
+    /// Changes whenever [`Self::refresh`] recomputes the fold.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// The user's choices by fold key (`true` expanded), for the project's saved view
+    /// state ([`crate::fold_store`]).
+    pub fn overrides(&self) -> &HashMap<String, bool> {
+        &self.overrides
+    }
+
+    /// Takes the choices a previous run saved. They apply at the next refresh. Not
+    /// counted as unsaved: they came from the store.
+    pub fn restore(&mut self, choices: HashMap<String, bool>) {
+        self.overrides = choices;
+        self.overrides_version += 1;
+        self.applied = None;
+    }
+
+    /// Whether the user chose since the last call, and clears the flag: the caller saves
+    /// the choices when this is true.
+    pub fn take_unsaved(&mut self) -> bool {
+        std::mem::take(&mut self.unsaved)
+    }
+
+    /// Saves the user's choices to the project's view state when they changed since
+    /// the last save. Returns whether it wrote.
+    pub fn save_if_changed(
+        &mut self,
+        root: &std::path::Path,
+    ) -> Result<bool, crate::fold_store::FoldStoreError> {
+        if self.take_unsaved() {
+            crate::fold_store::save(root, &self.overrides)?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// The fold as last applied.
@@ -104,8 +151,24 @@ impl Chunks {
             .filter_map(|(k, v)| model.slot_of_fold_key(k).map(|s| (s, *v)))
             .collect();
         self.fold = fold::resolve(h, alive, &auto, &overrides);
+        // Children of expanded work nodes leave their anchors for a ring around the
+        // parent; children of folded ones go back. Moved before the fold applies, so a
+        // node that appears grows from its carrier to its ring place, and a node that
+        // hides folds into its carrier from where it was.
+        let items = model.work_items();
+        let at = work_layout::place(&items, |s| self.fold.is_expanded(s));
+        let mut moves: Vec<(u32, [f32; 3])> = at
+            .into_iter()
+            .filter(|&(s, p)| scene.is_alive(s) && scene.nodes()[s as usize].position != p)
+            .collect();
+        moves.sort_unstable_by_key(|m| m.0);
+        for (slot, p) in moves {
+            // A node already leaving the scene has no place to move to.
+            let _ = galaxy.move_node(slot, p);
+        }
         galaxy.set_fold(&self.fold, h, animate);
         self.applied = Some(now);
+        self.epoch += 1;
     }
 
     /// Expands or folds one node by the user's hand, then refreshes.
@@ -117,6 +180,7 @@ impl Chunks {
         if let Some(key) = model.fold_key(slot) {
             self.overrides.insert(key, open);
             self.overrides_version += 1;
+            self.unsaved = true;
             self.refresh(model, galaxy, true);
         }
     }

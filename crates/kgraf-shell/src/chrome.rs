@@ -394,18 +394,27 @@ pub fn mini_entry(ui: &mut Ui, p: &Palette, icon: char, text: &str, current: boo
 }
 
 /// The count badge on the bell (`--indicator`, COL-2).
-pub fn badge(painter: &egui::Painter, anchor: Pos2, count: usize, p: &Palette) {
+pub fn badge(
+    painter: &egui::Painter,
+    anchor: Pos2,
+    count: usize,
+    p: &Palette,
+    vision: kgraf_core::palette::Vision,
+) {
     let text = if count > 99 {
         "99+".to_owned()
     } else {
         count.to_string()
     };
-    let galley = painter.layout_no_wrap(text, theme::regular(12.0), Color32::WHITE);
+    // The fill is the mode's progress color (standard: `--indicator`); the number is the
+    // other cue, so the badge never rests on color alone.
+    let (fill, ink) = crate::vision_cues::badge_colors(vision, &p.semantic);
+    let galley = painter.layout_no_wrap(text, theme::regular(12.0), ink);
     let w = (galley.size().x + 10.0).max(20.0);
     let rect = Rect::from_min_size(anchor, vec2(w, 20.0));
     painter.rect_filled(rect.expand(2.0), 12.0, p.base);
-    painter.rect_filled(rect, 10.0, theme::INDICATOR);
-    painter.galley(rect.center() - galley.size() * 0.5, galley, Color32::WHITE);
+    painter.rect_filled(rect, 10.0, fill);
+    painter.galley(rect.center() - galley.size() * 0.5, galley, ink);
 }
 
 #[cfg(test)]

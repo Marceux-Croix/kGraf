@@ -38,6 +38,8 @@ use std::time::Duration;
 use kgraf_runtime::WorkerEvent;
 use kgraf_session::transcript::TranscriptEntry;
 
+use crate::worker_record::WorkerRecord;
+
 /// How often the transcript files are checked.
 pub const POLL: Duration = Duration::from_millis(1_000);
 /// Most transcript text held for the text surface and search.
@@ -250,12 +252,25 @@ fn event_turn(event: WorkerEvent, turns: &mut Vec<Turn>) {
 /// Group one transcript's lines into turns, appending to `turns`. `first_line` is
 /// the 1-based number of the first line, for the unreadable-line report.
 pub fn turns(text: &str, first_line: usize, turns: &mut Vec<Turn>) {
+    turns_with_record(text, first_line, turns, &mut WorkerRecord::default());
+}
+
+/// [`turns`], and every event also folded into `record`.
+pub fn turns_with_record(
+    text: &str,
+    first_line: usize,
+    turns: &mut Vec<Turn>,
+    record: &mut WorkerRecord,
+) {
     for (i, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
         match serde_json::from_str::<TranscriptEntry<WorkerEvent>>(line) {
-            Ok(entry) => event_turn(entry.event, turns),
+            Ok(entry) => {
+                record.observe(&entry.event);
+                event_turn(entry.event, turns)
+            }
             Err(e) => turns.push(Turn::Unreadable {
                 line: first_line + i,
                 reason: format!("line {} is not a transcript event: {e}", first_line + i),
@@ -271,6 +286,8 @@ pub struct Transcript {
     pub worker: String,
     pub path: PathBuf,
     pub turns: Vec<Turn>,
+    /// Requests, tool calls and files, counted as the transcript was read.
+    pub record: WorkerRecord,
     /// Modification time, ms since the epoch (the turns' stand-in time).
     pub modified_ms: Option<i64>,
     /// Bytes read so far.
@@ -289,6 +306,7 @@ impl Transcript {
             worker: worker.into(),
             path,
             turns: Vec::new(),
+            record: WorkerRecord::default(),
             modified_ms: None,
             read: 0,
             lines: 0,
@@ -384,6 +402,7 @@ fn refresh(t: &mut Transcript, stamp: FileStamp) -> std::io::Result<u64> {
         t.lines = 0;
         t.partial.clear();
         t.turns.clear();
+        t.record = WorkerRecord::default();
     }
     let mut f = std::fs::File::open(&t.path)?;
     f.seek(SeekFrom::Start(t.read))?;
@@ -399,7 +418,7 @@ fn refresh(t: &mut Transcript, stamp: FileStamp) -> std::io::Result<u64> {
             let complete = String::from_utf8_lossy(&bytes);
             let first = t.lines + 1;
             t.lines += complete.lines().count();
-            turns(&complete, first, &mut t.turns);
+            turns_with_record(&complete, first, &mut t.turns, &mut t.record);
         }
         None => t.partial = bytes,
     }
@@ -679,6 +698,55 @@ mod tests {
         );
         assert!(matches!(&out[3], Turn::Unreadable { line: 5, .. }));
         assert_eq!(out[4], Turn::Assistant("done".into()));
+    }
+
+    /// Reading a transcript builds its record: one round per usage event, the
+    /// tool calls after it, the files they name, the results and the slices.
+    #[test]
+    fn reading_a_transcript_builds_the_record() {
+        let usage = |call: &str| {
+            serde_json::json!({"type": "usage", "call": call, "usage": {
+                "uncached_input": 1, "cache_read": 0, "cache_write": 0,
+                "text_output": 1, "reasoning_output": 0}})
+        };
+        let text = [
+            line(
+                0,
+                serde_json::json!({"type": "context", "prefix_digest": "d",
+                "slices": ["n1", "n2"]}),
+            ),
+            line(1, usage("c1")),
+            line(2, serde_json::json!({"type": "stop", "reason": "tool_use"})),
+            line(
+                3,
+                serde_json::json!({"type": "tool_call_started", "call_id": "t1",
+                "tool": "read_file", "input": {"path": "./src/a.rs"}}),
+            ),
+            line(
+                4,
+                serde_json::json!({"type": "tool_call_finished", "call_id": "t1",
+                "output": "ok", "is_error": false}),
+            ),
+            line(5, usage("c2")),
+            line(
+                6,
+                serde_json::json!({"type": "tool_call_started", "call_id": "t2",
+                "tool": "shell", "input": {"command": "ls"}}),
+            ),
+        ]
+        .concat();
+        let mut out = Vec::new();
+        let mut record = WorkerRecord::default();
+        turns_with_record(&text, 1, &mut out, &mut record);
+        assert_eq!(record.rounds.len(), 2);
+        assert_eq!(record.rounds[0].call, "c1");
+        assert_eq!(
+            record.rounds[0].tools[0].touched,
+            vec![("src/a.rs".to_owned(), crate::worker_record::Access::Read)]
+        );
+        assert!(record.rounds[1].tools[0].touched.is_empty());
+        assert_eq!(record.results, 1);
+        assert_eq!(record.slices, Some((2, 0)));
     }
 
     /// The exact order: deltas split

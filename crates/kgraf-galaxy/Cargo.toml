@@ -18,6 +18,8 @@ kgraf-graph.workspace = true
 # shell (decision 0068). Also the benchmark's `legacy::env_var` (decision 0062).
 kgraf-core.workspace = true
 thiserror.workspace = true
+# The project's saved view state (`fold_store`).
+serde_json.workspace = true
 # Same majors as kgraf-shell (eframe 0.36 pins wgpu 30); a mismatch would put two
 # wgpu versions in the binary and the renderer could not share the shell's device.
 wgpu = "30.0.1"

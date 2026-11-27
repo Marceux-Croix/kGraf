@@ -339,6 +339,11 @@ pub fn default_store_path() -> Option<PathBuf> {
 pub struct SharedLimiterStore {
     path: PathBuf,
     route_conns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Connection>>>>,
+    /// What this handle writes to a route's row when its configuration is the
+    /// newest: worker-class checks leave the interactive reserve
+    /// ([`crate::priority`]) unused. Off unless asked for. The row's own value
+    /// is what a check reads, so it binds every process on the key.
+    interactive_reserve: bool,
 }
 
 /// [`retry_until_deadline`]'s failure: contention that ran out the clock, or
@@ -438,10 +443,25 @@ impl SharedLimiterStore {
                  tat_micros INTEGER NOT NULL, \
                  rpm INTEGER NOT NULL, \
                  burst INTEGER NOT NULL, \
-                 limit_set_at_micros INTEGER NOT NULL\
+                 limit_set_at_micros INTEGER NOT NULL, \
+                 reserve INTEGER NOT NULL DEFAULT 0\
              );",
         )
         .map_err(wrap_open)?;
+        // A store created before the interactive reserve has no `reserve`
+        // column: added, every existing row reading as off.
+        let has_reserve = conn
+            .prepare("SELECT 1 FROM pragma_table_info('gcra') WHERE name = 'reserve'")
+            .and_then(|mut s| s.exists([]))
+            .map_err(wrap_open)?;
+        if !has_reserve {
+            retry_until_deadline(&conn, deadline, || add_reserve_column(&conn)).map_err(
+                |failure| match failure {
+                    BusyOrOther::Busy => open_timeout(),
+                    BusyOrOther::Other(source) => wrap_open(source),
+                },
+            )?;
+        }
         // Belt: a fast, syscall-only check. Suspenders: a real write, since a
         // filesystem can report itself writable and still refuse a lock (a
         // read-only bind mount some drivers still open `O_RDWR` against).
@@ -462,7 +482,20 @@ impl SharedLimiterStore {
         Ok(Self {
             path: path.to_path_buf(),
             route_conns: Mutex::new(HashMap::new()),
+            interactive_reserve: false,
         })
+    }
+
+    /// Hold one request of every route with a burst of five or more back from
+    /// worker-class checks ([`crate::priority`]). The setting is written to
+    /// the shared row when this handle registers a route's limit as the newest
+    /// configuration (as `rpm` and `burst` are), and every check reads it from
+    /// the row, so it binds each process on the key, whatever its own handle
+    /// says.
+    #[must_use]
+    pub fn with_interactive_reserve(mut self, on: bool) -> Self {
+        self.interactive_reserve = on;
+        self
     }
 
     /// This route's persistent connection, opening one on first use. The
@@ -559,14 +592,15 @@ impl SharedLimiterStore {
             match existing {
                 None => {
                     conn.execute(
-                        "INSERT INTO gcra (key, tat_micros, rpm, burst, limit_set_at_micros) \
-                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        "INSERT INTO gcra (key, tat_micros, rpm, burst, limit_set_at_micros, \
+                         reserve) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                         params![
                             row_key,
                             opened_at_us,
                             limit.requests_per_minute,
                             limit.burst,
-                            opened_at_us
+                            opened_at_us,
+                            self.interactive_reserve
                         ],
                     )?;
                     Ok(limit)
@@ -583,13 +617,14 @@ impl SharedLimiterStore {
                 // This registration is newer: it wins, and is written back.
                 Some(_) => {
                     conn.execute(
-                        "UPDATE gcra SET rpm = ?2, burst = ?3, limit_set_at_micros = ?4 \
-                         WHERE key = ?1",
+                        "UPDATE gcra SET rpm = ?2, burst = ?3, limit_set_at_micros = ?4, \
+                         reserve = ?5 WHERE key = ?1",
                         params![
                             row_key,
                             limit.requests_per_minute,
                             limit.burst,
-                            opened_at_us
+                            opened_at_us,
+                            self.interactive_reserve
                         ],
                     )?;
                     Ok(limit)
@@ -623,7 +658,16 @@ impl SharedLimiterStore {
         let remaining = deadline
             .saturating_duration_since(Instant::now())
             .max(Duration::from_millis(1));
-        Self::run_check(&conn, &self.path, route, key, limit, &|| now, remaining)
+        Self::run_check(
+            &conn,
+            &self.path,
+            route,
+            key,
+            limit,
+            &|| now,
+            remaining,
+            None,
+        )
     }
 
     /// [`Self::check`] with the wall clock read after the write lock is held, as
@@ -654,6 +698,7 @@ impl SharedLimiterStore {
             limit,
             &SystemTime::now,
             remaining,
+            None,
         )
     }
 
@@ -671,6 +716,7 @@ impl SharedLimiterStore {
     ///
     /// `clock` is read only after the write lock is held (see
     /// [`Self::run_check`]), never before waiting for it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn check_bounded(
         &self,
         route: &str,
@@ -679,6 +725,30 @@ impl SharedLimiterStore {
         clock: impl Fn() -> SystemTime + Send + 'static,
         budget: Duration,
     ) -> Result<Admission, CrossLimitError> {
+        self.check_bounded_as(
+            crate::priority::Priority::Interactive,
+            route,
+            key,
+            limit,
+            clock,
+            budget,
+        )
+        .await
+    }
+
+    /// [`Self::check_bounded`] for a caller of class `priority`: a worker
+    /// leaves the interactive reserve unused (when the store keeps one and the
+    /// route's burst allows it), an interactive call may take it.
+    pub(crate) async fn check_bounded_as(
+        &self,
+        priority: crate::priority::Priority,
+        route: &str,
+        key: &str,
+        limit: crate::RateLimit,
+        clock: impl Fn() -> SystemTime + Send + 'static,
+        budget: Duration,
+    ) -> Result<Admission, CrossLimitError> {
+        let reserve_on = self.interactive_reserve;
         let conn_arc = self.connection_for(route)?;
         let wait_start = Instant::now();
         let guard = tokio::time::timeout(budget, conn_arc.lock_owned())
@@ -703,6 +773,8 @@ impl SharedLimiterStore {
                 limit,
                 &clock,
                 remaining,
+                // The burst in force is read from the row inside the check.
+                Some((priority, reserve_on)),
             )
         })
         .await
@@ -719,6 +791,7 @@ impl SharedLimiterStore {
     /// lock (`busy_timeout`); acquiring `conn` itself is the caller's job
     /// (see the module doc's
     /// "Bounded waiting" section).
+    #[allow(clippy::too_many_arguments)] // one transaction body; a parameter struct would only rename them
     fn run_check(
         conn: &Connection,
         path: &Path,
@@ -727,6 +800,7 @@ impl SharedLimiterStore {
         limit: crate::RateLimit,
         clock: &dyn Fn() -> SystemTime,
         budget: Duration,
+        class: Option<(crate::priority::Priority, bool)>,
     ) -> Result<Admission, CrossLimitError> {
         let row_key = format!("{route}:{key}");
         let wrap = |source| CrossLimitError::Sqlite {
@@ -771,11 +845,11 @@ impl SharedLimiterStore {
         };
 
         let outcome = (|| -> rusqlite::Result<Admission> {
-            let stored: Option<(i64, u32, u32)> = conn
+            let stored: Option<(i64, u32, u32, bool)> = conn
                 .query_row(
-                    "SELECT tat_micros, rpm, burst FROM gcra WHERE key = ?1",
+                    "SELECT tat_micros, rpm, burst, reserve FROM gcra WHERE key = ?1",
                     params![row_key],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
 
@@ -786,7 +860,7 @@ impl SharedLimiterStore {
             // (this call's own configured value) is used only to seed a key
             // nothing has ever registered.
             let effective = match stored {
-                Some((_, rpm, burst)) => crate::RateLimit {
+                Some((_, rpm, burst, _)) => crate::RateLimit {
                     requests_per_minute: rpm,
                     burst,
                     max_wait_ms: limit.max_wait_ms,
@@ -810,7 +884,15 @@ impl SharedLimiterStore {
                 raw_tat
             };
 
-            let allow_at = tat - tau_us;
+            // Requests held back for the user's calls: only where the burst in
+            // force leaves room (`priority::reserved_for`).
+            // The row says whether the reserve is on; this handle's setting
+            // only seeds a key nothing has registered.
+            let held_back = class.map_or(0, |(priority, seed)| {
+                let on = stored.map_or(seed, |(.., reserve)| reserve);
+                crate::priority::reserved_for(priority, effective.burst, on)
+            });
+            let allow_at = tat - tau_us + period_us * i64::from(held_back);
             if now_us < allow_at {
                 Ok(Admission::Wait(Duration::from_micros(
                     (allow_at - now_us) as u64,
@@ -823,14 +905,15 @@ impl SharedLimiterStore {
                     // later explicit `register_limit` can tell whether it is
                     // newer.
                     conn.execute(
-                        "INSERT INTO gcra (key, tat_micros, rpm, burst, limit_set_at_micros) \
-                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        "INSERT INTO gcra (key, tat_micros, rpm, burst, limit_set_at_micros, \
+                         reserve) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                         params![
                             row_key,
                             new_tat,
                             effective.requests_per_minute,
                             effective.burst,
-                            now_us
+                            now_us,
+                            class.is_some_and(|(_, seed)| seed)
                         ],
                     )?;
                 } else {
@@ -896,6 +979,20 @@ fn finish_transaction<T>(
             let _ = conn.execute_batch("ROLLBACK");
             Err(wrap(source))
         }
+    }
+}
+
+/// Add the `reserve` column to a store made before it. Two processes can open
+/// such a store at once and both find the column missing; the second `ALTER`
+/// then reports a duplicate column, which means the column is there.
+fn add_reserve_column(conn: &Connection) -> rusqlite::Result<()> {
+    match conn.execute_batch("ALTER TABLE gcra ADD COLUMN reserve INTEGER NOT NULL DEFAULT 0") {
+        Err(rusqlite::Error::SqliteFailure(_, Some(msg)))
+            if msg.contains("duplicate column name") =>
+        {
+            Ok(())
+        }
+        other => other,
     }
 }
 
@@ -1274,5 +1371,153 @@ mod tests {
             }
         }
         assert_eq!(admitted, 5);
+    }
+    // --- Interactive reserve (priority classes) ---
+
+    async fn take(
+        store: &SharedLimiterStore,
+        priority: crate::priority::Priority,
+        spec: &str,
+    ) -> Admission {
+        store
+            .check_bounded_as(
+                priority,
+                "route",
+                "key",
+                limit(spec),
+                SystemTime::now,
+                BUDGET,
+            )
+            .await
+            .expect("check")
+    }
+
+    /// Workers stop one request short of the burst; the user's call takes the
+    /// request they left, and waits no longer than one request interval.
+    /// Two handles on one file stand in for two processes: only the first
+    /// asked for the reserve, and the second, which did not, is held to it
+    /// all the same, because the reserve is read from the shared row.
+    #[tokio::test]
+    async fn workers_leave_the_last_request_of_the_burst_to_an_interactive_call() {
+        use crate::priority::Priority::{Interactive, Worker};
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("shared.sqlite3");
+        let asks = SharedLimiterStore::open(&path)
+            .expect("open")
+            .with_interactive_reserve(true);
+        let plain = SharedLimiterStore::open(&path).expect("open");
+        // 6 per minute, burst 6: one request every 10 s. Registered by the
+        // handle that asks for the reserve.
+        let spec = "6/6";
+        asks.register_limit("route", "key", limit(spec), SystemTime::now())
+            .expect("register");
+        for n in 0..5 {
+            assert_eq!(
+                take(&plain, Worker, spec).await,
+                Admission::Admitted,
+                "worker {n}"
+            );
+        }
+        // The handle that never asked for it is refused the reserve too.
+        match take(&plain, Worker, spec).await {
+            Admission::Wait(w) => assert!(w <= Duration::from_secs(10), "{w:?}"),
+            Admission::Admitted => panic!("a sixth worker call took the reserve"),
+        }
+        match take(&asks, Worker, spec).await {
+            Admission::Wait(_) => {}
+            Admission::Admitted => panic!("the asking handle's worker took the reserve"),
+        }
+        assert_eq!(take(&plain, Interactive, spec).await, Admission::Admitted);
+        // The reserve was one request: the next interactive call waits one
+        // request interval, no more.
+        match take(&asks, Interactive, spec).await {
+            Admission::Wait(w) => assert!(w <= Duration::from_secs(10), "{w:?}"),
+            Admission::Admitted => panic!("the burst allowed seven requests"),
+        }
+    }
+
+    /// A store written before the reserve existed has no `reserve` column:
+    /// opening it adds the column, every row reads as off, and the rows keep
+    /// their limits.
+    #[tokio::test]
+    async fn a_store_from_before_the_reserve_is_migrated_and_reads_as_off() {
+        use crate::priority::Priority::Worker;
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("shared.sqlite3");
+        {
+            let conn = Connection::open(&path).expect("open");
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL; \
+                 CREATE TABLE gcra (key TEXT PRIMARY KEY, tat_micros INTEGER NOT NULL, \
+                 rpm INTEGER NOT NULL, burst INTEGER NOT NULL, \
+                 limit_set_at_micros INTEGER NOT NULL); \
+                 INSERT INTO gcra VALUES ('route:key', 0, 6, 6, 1);",
+            )
+            .expect("old schema");
+        }
+        let store = SharedLimiterStore::open(&path)
+            .expect("migrates")
+            .with_interactive_reserve(true);
+        for n in 0..6 {
+            assert_eq!(
+                take(&store, Worker, "6/6").await,
+                Admission::Admitted,
+                "the old row has the reserve off: worker {n}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn with_the_reserve_off_workers_take_the_whole_burst() {
+        use crate::priority::Priority::Worker;
+        let dir = tempfile::tempdir().expect("dir");
+        let store = SharedLimiterStore::open(&dir.path().join("shared.sqlite3")).expect("open");
+        for n in 0..6 {
+            assert_eq!(
+                take(&store, Worker, "6/6").await,
+                Admission::Admitted,
+                "worker {n}"
+            );
+        }
+    }
+
+    /// A route whose burst is under five has no request to spare.
+    #[tokio::test]
+    async fn a_route_with_a_burst_under_five_keeps_no_reserve() {
+        use crate::priority::Priority::Worker;
+        let dir = tempfile::tempdir().expect("dir");
+        let store = SharedLimiterStore::open(&dir.path().join("shared.sqlite3"))
+            .expect("open")
+            .with_interactive_reserve(true);
+        for n in 0..4 {
+            assert_eq!(
+                take(&store, Worker, "6/4").await,
+                Admission::Admitted,
+                "worker {n}"
+            );
+        }
+    }
+
+    /// The class a task runs in reaches the limiter without an argument.
+    #[tokio::test]
+    async fn the_priority_scope_sets_the_class_of_the_calls_inside_it() {
+        use crate::priority::{Priority, current, within_priority};
+        assert_eq!(current(), Priority::Worker);
+        let inside = within_priority(Priority::Interactive, async { current() }).await;
+        assert_eq!(inside, Priority::Interactive);
+        assert_eq!(current(), Priority::Worker);
+    }
+
+    #[test]
+    fn a_second_opener_that_races_the_reserve_migration_still_opens() {
+        let conn = Connection::open_in_memory().expect("open");
+        conn.execute_batch(
+            "CREATE TABLE gcra (key TEXT PRIMARY KEY, tat_micros INTEGER NOT NULL, \
+             rpm INTEGER NOT NULL, burst INTEGER NOT NULL, limit_set_at_micros INTEGER NOT NULL);",
+        )
+        .expect("old table");
+        add_reserve_column(&conn).expect("first opener adds the column");
+        // The second opener read the table before the first added it.
+        add_reserve_column(&conn).expect("second opener finds it there");
     }
 }

@@ -135,6 +135,11 @@ pub struct OrchestrateArgs {
     pub concurrent_planner: bool,
     /// `--cache-layout` over the `cache_layout` user setting (decision 0100).
     pub cache_layout: bool,
+    /// `--local-priority`: hold worker rounds on a shared local server while
+    /// the user's call runs. Off unless the flag is given.
+    pub local_priority: bool,
+    /// `--local-slots`: the local server's configured slot count.
+    pub local_slots: Option<u32>,
     /// `--change`, `--edit` and `--from-run` (decision 0100).
     pub edits: crate::edit_flags::EditFlags,
 }
@@ -179,6 +184,8 @@ fn run_config(root: &Path, args: &OrchestrateArgs) -> RunConfig {
         zero_test_plans: args.zero_test_plans.then_some(true),
         concurrent_planner: args.concurrent_planner.then_some(true),
         cache_layout: args.cache_layout.then_some(true),
+        local_priority: args.local_priority.then_some(true),
+        local_slots: args.local_slots,
         prompt_cache_key_routes: Vec::new(),
         worktrees: args.worktrees,
         check_timeout: args.check_timeout,
@@ -289,7 +296,9 @@ fn notice_line(n: &Notice) -> String {
         Notice::ChecksNetworkOpen(sentence) | Notice::ShellNetworkOpen(sentence) => {
             format!("sandbox    {sentence}")
         }
-        Notice::LocalServer(sentence) => format!("notice     {sentence}"),
+        Notice::LocalServer(sentence)
+        | Notice::VerifyVacuous(sentence)
+        | Notice::CapsIgnored(sentence) => format!("notice     {sentence}"),
         Notice::GraphEmpty { root, files_seen } => format!(
             "graph      empty after indexing {} ({files_seen} file(s) seen): no graph slices \
              for this run, likely no supported language in the tree",
@@ -1992,6 +2001,8 @@ mod tests {
             zero_test_plans: false,
             concurrent_planner: false,
             cache_layout: false,
+            local_priority: false,
+            local_slots: None,
             edits: Default::default(),
         }
     }
@@ -2289,6 +2300,19 @@ mod tests {
             "gates      cargo test --workspace; python3 -m pytest"
         );
         assert!(notice_line(&Notice::GateCommands(Vec::new())).contains("no quality gate"));
+    }
+
+    /// The vacuous-verify and ignored-cap notices print as `notice` lines.
+    #[test]
+    fn the_config_notices_print_as_notice_lines() {
+        assert_eq!(
+            notice_line(&Notice::VerifyVacuous("it verifies nothing".into())),
+            "notice     it verifies nothing"
+        );
+        assert_eq!(
+            notice_line(&Notice::CapsIgnored("cap_run is ignored".into())),
+            "notice     cap_run is ignored"
+        );
     }
 
     /// The rule-conflict warning prints as one `notice` line with the fixed

@@ -262,6 +262,17 @@ pub struct RunConfig {
     /// setting, then off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_layout: Option<bool>,
+    /// Interactive priority on a shared local server (decision 0100, section
+    /// 3; `--local-priority` / `--no-local-priority`): while a user's call
+    /// runs, new worker rounds on the local server wait, and with 5 or more
+    /// slots one slot stays free for it. Unset is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_priority: Option<bool>,
+    /// The local server's parallel slots (`OLLAMA_NUM_PARALLEL` or the
+    /// llama.cpp slot count), as the user configured the server. Unset is
+    /// unknown, and interactive priority stays off and says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_slots: Option<u32>,
     /// Chat Completions routes (catalog ids) declared to take a
     /// `prompt_cache_key` field: the cache layout's key is sent to them and
     /// to no other Chat route. Each must be a route of this file, and on a
@@ -481,6 +492,8 @@ impl RunConfig {
             zero_test_plans: None,
             concurrent_planner: None,
             cache_layout: None,
+            local_priority: None,
+            local_slots: None,
             prompt_cache_key_routes: Vec::new(),
         }
     }
@@ -491,9 +504,9 @@ impl RunConfig {
     ///
     /// An old file that still sets `cap_run`, `cap_task` or `cap_hour` loads
     /// without error (decision 0080: kGraf does not limit spend, so those
-    /// fields are deprecated, not removed from the format) and prints one
-    /// notice on stderr, per file loaded, naming which were set and that they
-    /// no longer apply.
+    /// fields are deprecated, not removed from the format). The values stay on
+    /// the config; each run says they are ignored as a start notice
+    /// ([`crate::Notice::CapsIgnored`]).
     pub fn load(root: impl Into<PathBuf>, path: &Path) -> Result<Self> {
         Self::load_with(root, path, &crate::limits::UserLimits::default())
     }
@@ -556,7 +569,6 @@ impl RunConfig {
         {
             config.prices = dir.join(&config.prices);
         }
-        config.notice_deprecated_caps(path);
         config
             .check_prompt_cache_key_routes()
             .map_err(|e| Error::Invalid(format!("{}: {e}", path.display())))?;
@@ -593,7 +605,7 @@ impl RunConfig {
 
     /// Set each limit that the run file `text` leaves out to the user's
     /// setting, when there is one.
-    fn apply_user_limits(&mut self, user: &crate::limits::UserLimits, text: &str) {
+    pub(crate) fn apply_user_limits(&mut self, user: &crate::limits::UserLimits, text: &str) {
         let file: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
         let unset = |key: &str| file.get(key).is_none();
         if unset("steps")
@@ -684,29 +696,6 @@ impl RunConfig {
         }
     }
 
-    /// The stderr notice `RunConfig::load` prints once per loaded file that
-    /// still sets a cap. Never an error: decision 0080 removed enforcement,
-    /// not the fields, so an old file must still load.
-    fn notice_deprecated_caps(&self, path: &Path) {
-        let set: Vec<&str> = [
-            ("cap_run", self.cap_run.is_some()),
-            ("cap_task", self.cap_task.is_some()),
-            ("cap_hour", self.cap_hour.is_some()),
-        ]
-        .into_iter()
-        .filter_map(|(name, is_set)| is_set.then_some(name))
-        .collect();
-        if !set.is_empty() {
-            eprintln!(
-                "note: {} sets {} ({}), but kGraf does not limit spend (decision 0080); \
-                 ignored, not applied",
-                path.display(),
-                if set.len() == 1 { "a cap" } else { "caps" },
-                set.join(", ")
-            );
-        }
-    }
-
     /// Whole-process readiness: can this configuration run anything at all? Routes
     /// present and well formed, rate limits well formed and on used routes, the
     /// context window and compaction point valid, the concurrency limits nonzero,
@@ -785,6 +774,15 @@ impl RunConfig {
                 "--max-checkpoints must be at least 1: 1 keeps the fixed round limit".into(),
             ));
         }
+        // The local-route priority is built but no run reads it yet, so asking
+        // for it must refuse rather than run without it.
+        if self.local_priority == Some(true) {
+            return Err(Error::Invalid(
+                "--local-priority (or `local_priority` in run.json) is not wired into runs yet; \
+                 turn it off"
+                    .into(),
+            ));
+        }
         // An empty command runs as a no-op shell and passes, so an empty
         // acceptance or gate command would accept everything.
         if self.verify.trim().is_empty() {
@@ -822,6 +820,30 @@ impl RunConfig {
             ));
         }
         Ok(())
+    }
+
+    /// The interactive-priority setting this file gives a run (decision 0100,
+    /// section 3). Off unless `local_priority` is true. A shared local server
+    /// is one the planner's route and a worker route both name, on a route
+    /// that needs no credential; `local_slots` is what the user configured on
+    /// the server, and unset means unknown.
+    pub fn local_priority_config(&self) -> kgraf_orchestrator::local_priority::PriorityConfig {
+        let shared_local_route = (|| {
+            let first = self.routes.first()?;
+            let planner = RouteSpec::parse(self.planner.as_deref().unwrap_or(first)).ok()?;
+            let local = kgraf_fleet::entry(&planner.route).ok()?;
+            let shared = self
+                .routes
+                .iter()
+                .any(|r| split_route(r).is_ok_and(|(route, _)| route == planner.route));
+            Some(!local.requires_credential && shared)
+        })()
+        .unwrap_or(false);
+        kgraf_orchestrator::local_priority::PriorityConfig {
+            enabled: self.local_priority.unwrap_or(false),
+            slots: self.local_slots,
+            shared_local_route,
+        }
     }
 
     /// The planner route, and every route the run uses (the planner's included).
@@ -1570,6 +1592,47 @@ mod tests {
         ));
         check_model_routes(&[spec("typed-decision=systemone:jev-latest")], Some(&none))
             .expect("a local route needs no key");
+    }
+
+    /// Interactive priority is off unless the file turns it on, and it takes
+    /// the planner's route as a shared local server only when a worker uses
+    /// that same local route.
+    #[test]
+    fn asking_for_local_priority_refuses_until_runs_read_it() {
+        let mut c = RunConfig::new("/p", vec!["ollama:llama3".into()], "p.json");
+        c.local_priority = Some(true);
+        let err = c.check_bounds().expect_err("refused");
+        assert!(err.to_string().contains("not wired into runs yet"), "{err}");
+    }
+
+    #[test]
+    fn local_priority_is_off_by_default_and_reads_the_shared_local_route() {
+        let mut c = RunConfig::new("/p", vec!["ollama:llama3".into()], "p.json");
+        let off = c.local_priority_config();
+        assert!(!off.enabled, "off by default");
+        assert_eq!(off.slots, None, "the slot count is unknown until set");
+        assert!(off.shared_local_route, "planner and worker share ollama");
+        c.local_priority = Some(true);
+        c.local_slots = Some(4);
+        let on = c.local_priority_config();
+        assert_eq!((on.enabled, on.slots), (true, Some(4)));
+        // A hosted planner shares no local server.
+        c.planner = Some("kimi:k".into());
+        assert!(!c.local_priority_config().shared_local_route);
+        // The planner is local but no worker runs on its route.
+        c.planner = Some("ollama:llama3".into());
+        c.routes = vec!["kimi:k".into()];
+        assert!(!c.local_priority_config().shared_local_route);
+        // The run file's keys parse; an absent key is unset.
+        let parsed: RunConfig = serde_json::from_str(
+            r#"{"routes": ["ollama:m"], "prices": "p.json",
+                "local_priority": true, "local_slots": 6}"#,
+        )
+        .expect("parse");
+        assert_eq!(
+            (parsed.local_priority, parsed.local_slots),
+            (Some(true), Some(6))
+        );
     }
 
     /// Decision 0100's two settings: the run file's `plan` and `early_start`

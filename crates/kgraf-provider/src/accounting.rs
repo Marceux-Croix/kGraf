@@ -381,6 +381,13 @@ pub struct CallTrace {
     /// "what did this worker see" exact without duplicating the prefix bytes
     /// once per call.
     pub given_prefix_hash: Option<String>,
+    /// Why the call was made, in a few words, stated by the code that issues
+    /// it (a worker round, a compaction, a planner step). A label for reading
+    /// a node's call trace without opening a payload. Written at `begin` and
+    /// not part of the row's content digest (like `route`), so a row from
+    /// before the column existed, or a call with no stated purpose, reads
+    /// `None` and still verifies.
+    pub intent: Option<String>,
 }
 
 /// One piece of MCP traffic to record (decision 0051), as the MCP client saw it.
@@ -2385,6 +2392,24 @@ impl Ledger {
         })
     }
 
+    /// Every call attributed to a task of `run`: the run's own calls (task
+    /// `run`) and its workers' (`run/...`). Oldest first. Reads the `task_id`
+    /// index by range, so a large ledger is not scanned for one run.
+    pub fn calls_in_run(&self, run: &str) -> Result<Vec<CallRecord>, LedgerError> {
+        // `0` is the character after `/`, so the range is every `run/...`.
+        let low = format!("{run}/");
+        let high = format!("{run}0");
+        self.read(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {CALL_COLUMNS} FROM calls
+                 WHERE task_id = ?1 OR (task_id >= ?2 AND task_id < ?3)
+                 ORDER BY rowid"
+            ))?;
+            let rows = stmt.query_map(params![run, low, high], record_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
     /// Calls whose spend is unaccounted for.
     ///
     /// Surfaced rather than dropped, per the accounting rule and decision 0006's requirement
@@ -3141,9 +3166,9 @@ fn apply_begin(
                            uncached_input, cache_read, cache_write, text_output,
                            reasoning_output, raw_usage, raw_hash, request_id, started_ms,
                            finished_ms, parent_call, call_kind, call_role, ttft_ms,
-                           tool_rounds, given_slice_ids, given_prefix_hash, redacted)
+                           tool_rounds, given_slice_ids, given_prefix_hash, redacted, intent)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'in_flight', 0, 0, 0, 0, 0, NULL, NULL, NULL, ?7,
-                 NULL, ?8, ?9, ?10, NULL, '[]', ?11, ?12, 0)",
+                 NULL, ?8, ?9, ?10, NULL, '[]', ?11, ?12, 0, ?13)",
     )?
     .execute(params![
         id.as_str(),
@@ -3158,6 +3183,7 @@ fn apply_begin(
         trace.role,
         slice_ids,
         trace.given_prefix_hash,
+        trace.intent,
     ])?;
     // Computed from the values just written, in hand, rather than a `SELECT`
     // re-reading what this same statement just inserted (the reuse rule).
@@ -3942,7 +3968,7 @@ const CALL_COLUMNS: &str = "id, adapter, protocol, model, agent_id, task_id, set
      raw_usage, request_id, started_ms, finished_ms,
      parent_call, call_kind, call_role, ttft_ms, tool_rounds,
      given_slice_ids, given_prefix_hash, redacted, route, unsplit_reasoning_chars,
-     queued_ms, http_status, retry_after_ms";
+     queued_ms, http_status, retry_after_ms, intent";
 
 fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CallRecord> {
     let protocol: String = row.get(2)?;
@@ -3984,6 +4010,7 @@ fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CallRecord> {
             tool_rounds: serde_json::from_str(&tool_rounds).unwrap_or_default(),
             given_slice_ids: serde_json::from_str(&slice_ids).unwrap_or_default(),
             given_prefix_hash: row.get(22)?,
+            intent: row.get(29)?,
         },
         redacted: row.get::<_, i64>(23)? != 0,
         route: row.get(24)?,
@@ -4255,6 +4282,9 @@ const MIGRATION_COLUMNS: &[(&str, &str)] = &[
     ("queued_ms", "INTEGER"),
     ("http_status", "INTEGER"),
     ("retry_after_ms", "INTEGER"),
+    // Why the call was made (`CallTrace::intent`). Written at `begin`, not part
+    // of `content_digest`; NULL on rows from before the column existed.
+    ("intent", "TEXT"),
 ];
 
 /// The hash chain, append-only. One row per mutating event: `begin`, `settle`,

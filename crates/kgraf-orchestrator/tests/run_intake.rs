@@ -671,14 +671,27 @@ fn first_process(
 /// it no longer writes (its loop is stopped for good, or idle and dropped).
 /// The next process resumes in the copy, as one would on the same disk.
 fn snapshot(from: &std::path::Path, to: &std::path::Path) {
+    // The first process still runs while this copies, as a kill would find it:
+    // a file it removes between the listing and the copy (a journal, a temp
+    // file) was gone at the kill, so it is left out, not an error.
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     std::fs::create_dir_all(to).expect("mkdir");
     for entry in std::fs::read_dir(from).expect("read dir") {
-        let entry = entry.expect("entry");
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) if gone(&e) => continue,
+            Err(e) => panic!("entry: {e}"),
+        };
         let target = to.join(entry.file_name());
-        if entry.file_type().expect("type").is_dir() {
-            snapshot(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).expect("copy");
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => snapshot(&entry.path(), &target),
+            Ok(_) => match std::fs::copy(entry.path(), &target) {
+                Ok(_) => {}
+                Err(e) if gone(&e) => {}
+                Err(e) => panic!("copy {}: {e}", entry.path().display()),
+            },
+            Err(e) if gone(&e) => {}
+            Err(e) => panic!("type: {e}"),
         }
     }
 }

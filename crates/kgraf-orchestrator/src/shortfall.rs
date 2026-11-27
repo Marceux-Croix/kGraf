@@ -103,6 +103,10 @@ pub enum ShortfallKind {
     Permission,
     /// The brief is missing something, or is wrong.
     Instructions,
+    /// The user's direct message to this node is a bigger change than its
+    /// contract holds (decision 0100, section 7a). The worker is not stopped:
+    /// it keeps working inside its scope while the plan is reconciled.
+    DirectChange,
 }
 
 impl ShortfallKind {
@@ -110,6 +114,7 @@ impl ShortfallKind {
         match self {
             Self::Permission => "permission",
             Self::Instructions => "instructions",
+            Self::DirectChange => "direct_change",
         }
     }
 }
@@ -1380,6 +1385,8 @@ pub struct ShortfallTool {
     line: ContractLine,
     refusals: Arc<RefusalDirectory>,
     skills: Option<Arc<SkillDirectory>>,
+    /// Whether the schema offers kind `direct_change` (live changes only).
+    direct_change: bool,
 }
 
 impl ShortfallTool {
@@ -1391,7 +1398,15 @@ impl ShortfallTool {
             line,
             refusals,
             skills: None,
+            direct_change: false,
         }
+    }
+
+    /// Offer kind `direct_change`: a run with live changes on. Off, the
+    /// schema is the two-kind schema it always was.
+    pub fn with_direct_change(mut self, on: bool) -> Self {
+        self.direct_change = on;
+        self
     }
 
     /// Look up the reporting worker's active skills in `skills`, so a
@@ -1577,6 +1592,11 @@ impl Tool for ShortfallTool {
     }
 
     fn definition(&self) -> ToolDefinition {
+        let kinds = if self.direct_change {
+            serde_json::json!(["permission", "instructions", "direct_change"])
+        } else {
+            serde_json::json!(["permission", "instructions"])
+        };
         ToolDefinition {
             name: SHORTFALL_TOOL.into(),
             description: "Report that you cannot do your instruction as given. \
@@ -1594,7 +1614,7 @@ impl Tool for ShortfallTool {
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "kind": {"type": "string", "enum": ["permission", "instructions"]},
+                    "kind": {"type": "string", "enum": kinds},
                     "scope": {"type": "string", "enum": ["command", "file", "tool"], "description": "For kind permission: what was refused. Default command."},
                     "need": {"type": "string", "description": "For kind permission: exactly one program, repository path or tool that was refused. For kind instructions: what the instruction lacks."},
                     "why": {"type": "string", "description": "Why the instruction cannot be done without it."}
@@ -1626,6 +1646,12 @@ impl Tool for ShortfallTool {
                 reason: "need and why must both say something".into(),
             });
         }
+        if input.kind == ShortfallKind::DirectChange && !self.direct_change {
+            return Err(ToolError::InvalidInput {
+                tool: SHORTFALL_TOOL.into(),
+                reason: "kind must be permission or instructions".into(),
+            });
+        }
         let Some(handle) = self.line.get() else {
             return Ok(ToolOutput::error(
                 "no orchestrator is attached to this worker; the report was not sent. Stop, \
@@ -1647,7 +1673,7 @@ impl Tool for ShortfallTool {
                 );
                 (Some(grounding), skill)
             }
-            ShortfallKind::Instructions => (None, None),
+            ShortfallKind::Instructions | ShortfallKind::DirectChange => (None, None),
         };
         let control = ContractControl::Shortfall {
             worker: ctx.worker.clone(),
@@ -3093,6 +3119,32 @@ mod tests {
             .definition()
             .input_schema;
         assert_eq!(schema["additionalProperties"], false);
+    }
+
+    /// Without live changes the tool definition is the two-kind definition it
+    /// always was, byte for byte; with them, `direct_change` is offered.
+    #[test]
+    fn the_tool_schema_offers_direct_change_only_with_live_changes() {
+        let off = ShortfallTool::new(ContractLine::new(), RefusalDirectory::new()).definition();
+        let golden = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["permission", "instructions"]},
+                "scope": {"type": "string", "enum": ["command", "file", "tool"], "description": "For kind permission: what was refused. Default command."},
+                "need": {"type": "string", "description": "For kind permission: exactly one program, repository path or tool that was refused. For kind instructions: what the instruction lacks."},
+                "why": {"type": "string", "description": "Why the instruction cannot be done without it."}
+            },
+            "required": ["kind", "need", "why"],
+            "additionalProperties": false
+        });
+        assert_eq!(off.input_schema.to_string(), golden.to_string());
+        let on = ShortfallTool::new(ContractLine::new(), RefusalDirectory::new())
+            .with_direct_change(true)
+            .definition();
+        assert_eq!(
+            on.input_schema["properties"]["kind"]["enum"],
+            serde_json::json!(["permission", "instructions", "direct_change"])
+        );
     }
 
     #[test]

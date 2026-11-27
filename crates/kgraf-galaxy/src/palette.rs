@@ -104,6 +104,8 @@ pub struct Palette {
     pub fold_mark: Color32,
     /// The ring around the selected node and around matches (STG-DRAW-4).
     pub selection_ring: Color32,
+    /// The plan card's progress fill (STG-DRAW-5): the semantic progress color.
+    pub progress: Color32,
 }
 
 impl Palette {
@@ -140,6 +142,7 @@ impl Palette {
             danger: c32(sem.danger),
             fold_mark: white(FOLD_MARK_WHITE),
             selection_ring: c32(sem.selection),
+            progress: c32(sem.progress),
         }
     }
 }
@@ -245,5 +248,31 @@ mod tests {
             Color32::from_white_alpha(140),
             "white at 55%"
         );
+    }
+
+    /// Under every vision mode the stage palette takes each meaning's color from that mode's
+    /// stage table, and the three card-state borders and the progress fill stay four
+    /// different colors.
+    #[test]
+    fn every_vision_mode_reaches_the_stage_palette() {
+        for vision in Vision::ALL {
+            let sem = Semantic::for_surface(Surface::Stage, vision);
+            let p = Palette::from_semantic(&sem, &STAGE);
+            assert_eq!(p.progress, c32(sem.progress), "{vision:?}");
+            assert_eq!(p.state_danger, unit(sem.danger), "{vision:?}");
+            assert_eq!(p.state_needs_input, unit(sem.needs_input), "{vision:?}");
+            assert_eq!(p.selection, unit(sem.selection), "{vision:?}");
+            let four = [
+                unit(sem.progress),
+                p.state_danger,
+                p.state_needs_input,
+                p.state_neutral,
+            ];
+            for (i, a) in four.iter().enumerate() {
+                for b in &four[i + 1..] {
+                    assert_ne!(a, b, "{vision:?}");
+                }
+            }
+        }
     }
 }

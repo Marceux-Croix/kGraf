@@ -194,8 +194,7 @@ fn open_with(
                 }
                 let ctx = ui.ctx().clone();
                 a.settings_dialog(&ctx, &Palette::dark());
-                a.sync_gates();
-                a.store.persist_if_changed(&a.settings);
+                a.after_ui(false);
             },
             a,
         );
@@ -741,4 +740,44 @@ fn settings_pictures() {
         let name = format!("settings-{}.png", tab.label().to_lowercase());
         std::fs::write(out.join(name), png).expect("write");
     }
+}
+
+// ------------------------------------------------------------- providers
+
+/// A route added in Settings > Providers reaches the shared value each
+/// project's run factory opens a host from, is kept for the next launch
+/// without any key, and removing it takes it back out of both.
+#[test]
+fn a_route_added_in_settings_reaches_the_run_factories_and_the_file() {
+    let mut f = open(SettingsTab::Providers, None);
+    assert!(f.shared.routes().is_empty());
+    f.type_into(0, "ollam");
+    f.press("ollama");
+    assert_eq!(f.app().chrome.settings_tab, Some(SettingsTab::Providers));
+    f.type_into(1, "llama3");
+    f.press("Add route");
+    let expected = vec![kgraf_host::user_routes::UserRoute::new(
+        "ollama",
+        "llama3",
+        "generative",
+    )];
+    assert_eq!(f.shared.routes(), expected, "the factories read this value");
+    assert_eq!(f.saved().routes, expected);
+    assert!(f.saved_text().contains("[[routes]]"), "{}", f.saved_text());
+    assert!(!f.saved_text().to_lowercase().contains("api_key"));
+    f.h.get_by_label("ollama:llama3");
+
+    f.press("Remove");
+    assert!(f.shared.routes().is_empty());
+    assert!(f.saved().routes.is_empty());
+}
+
+/// A refused route says why under the form, and nothing reaches runs.
+#[test]
+fn a_refused_route_shows_its_reason_and_reaches_no_run() {
+    let mut f = open(SettingsTab::Providers, None);
+    f.press("Add route");
+    f.h.get_by_label_contains("the model is empty");
+    assert!(f.shared.routes().is_empty());
+    assert!(f.app().settings.routes.is_empty());
 }

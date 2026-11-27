@@ -223,6 +223,31 @@ fn hardlink_to_an_outside_file_is_refused() {
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "original");
 }
 
+/// The file of persisted allow rules sits in the state directory, beside the
+/// worktrees. A command in a worktree must not change it by any route that
+/// would let a worker approve its own later calls: write, truncate, delete,
+/// move away, move a forged file over it, or a hard link to it that is then
+/// written through.
+#[test]
+fn a_command_cannot_change_the_file_of_allow_rules_beside_the_worktrees() {
+    let e = env();
+    let store = e.ws.root().parent().unwrap().join("allow-rules.json");
+    let original = r#"{"version":1,"rules":[]}"#;
+    std::fs::write(&store, original).unwrap();
+    let s = q(&store);
+    assert_eperm(&e.ws, &format!("echo forged >> {s}"));
+    assert_eperm(&e.ws, &format!(": > {s}"));
+    assert_eperm(&e.ws, &format!("rm -f {s}"));
+    assert_eperm(&e.ws, &format!("mv {s} {s}.moved"));
+    assert_eperm(
+        &e.ws,
+        &format!("echo forged > forged.json && mv forged.json {s}"),
+    );
+    assert_eperm(&e.ws, &format!("ln {s} hard"));
+    assert!(!e.ws.root().join("hard").exists());
+    assert_eq!(std::fs::read_to_string(&store).unwrap(), original);
+}
+
 #[test]
 fn child_processes_inherit_the_confinement() {
     let e = env();

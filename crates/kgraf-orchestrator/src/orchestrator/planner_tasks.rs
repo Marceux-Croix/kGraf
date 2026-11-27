@@ -200,10 +200,28 @@ pub(super) struct PlannerTasks {
     pub(super) reground_prior: BTreeMap<String, RegroundPrior>,
     /// Tasks that died without an answer, by key: the second death answers
     /// with a failure instead of asking again.
-    deaths: BTreeMap<Slot, u32>,
+    deaths: Deaths,
     /// The notes each re-grounding in flight carries, by contract: not
     /// counted as waiting meanwhile, so they are not sent twice.
     pub(super) carried_notes: BTreeMap<String, Vec<String>>,
+}
+
+/// How many times in a row each slot's task died without an answer.
+#[derive(Default)]
+struct Deaths(BTreeMap<Slot, u32>);
+
+impl Deaths {
+    /// Count a death; the count is the run of deaths so far.
+    fn died(&mut self, slot: &Slot) -> u32 {
+        let d = self.0.entry(slot.clone()).or_insert(0);
+        *d += 1;
+        *d
+    }
+
+    /// An answer came: the run of deaths ends, and a later death is a first.
+    fn answered(&mut self, slot: &Slot) {
+        self.0.remove(slot);
+    }
 }
 
 /// An answer taken in and not yet used: its stamp's generation, and the
@@ -244,9 +262,15 @@ impl PlannerTasks {
         }
     }
 
-    /// Abort every task: the loop is gone and takes no answer in.
+    /// Abort every task but a stub land: the loop is gone and takes no answer
+    /// in. A stub land's blocking merge runs on after an abort and can commit,
+    /// so it is left to finish and append its answer row; the resume folds that
+    /// row and records the commit.
     pub(super) fn abort_all(&self) {
-        for f in self.in_flight.values() {
+        for ((kind, _), f) in &self.in_flight {
+            if *kind == TaskKind::StubLand {
+                continue;
+            }
             f.cancel.cancel();
             f.task.abort();
         }
@@ -297,6 +321,19 @@ impl RunLoop {
                 .contract(&key.subject)
                 .is_some_and(|c| c.status == ContractStatus::Planned),
         }
+    }
+
+    /// Whether an answer for `key` can no longer be used: its generation is
+    /// not the plan's, or its contract is terminal. A book not yet built
+    /// (a resume's first folds) is not taken as terminal.
+    fn answer_stale(&self, key: &TaskKey) -> bool {
+        if key.generation != self.plan_generation() {
+            return true;
+        }
+        if key.kind != TaskKind::Reground && self.contracts.is_none() {
+            return false;
+        }
+        !self.key_current(key)
     }
 
     /// The answer already taken in for `key` (`Done`), or `Waiting` while
@@ -438,6 +475,11 @@ impl RunLoop {
         } else {
             None
         };
+        if done.answer.is_some() {
+            // An answer ends the run of deaths: a later one gets its second
+            // chance again.
+            self.planner.deaths.answered(&slot);
+        }
         let calls = done.answer.as_ref().map(Answer::calls).unwrap_or_default();
         match &done.answer {
             Some(Answer::Handshake(parties)) => {
@@ -586,11 +628,7 @@ impl RunLoop {
         for r in entry.reservations {
             self.settle_call(r, None)?;
         }
-        let deaths = {
-            let d = self.planner.deaths.entry(slot.clone()).or_insert(0);
-            *d += 1;
-            *d
-        };
+        let deaths = self.planner.deaths.died(&slot);
         let detail = format!(
             "the {} call for `{subject}` ended without an answer{}; the call may have billed \
              (`kgraf unreconciled` lists it)",
@@ -702,7 +740,33 @@ impl RunLoop {
             return Ok(true);
         };
         let slot = parsed.key.slot();
-        if self.planner.in_flight.contains_key(&slot) || self.planner.ready.contains_key(&slot) {
+        // The live task's own row: unresolved until the task reports. An
+        // in-flight task of another generation is a newer call; this row is
+        // an older one.
+        if self
+            .planner
+            .in_flight
+            .get(&slot)
+            .is_some_and(|f| f.generation == parsed.key.generation)
+        {
+            return Ok(false);
+        }
+        if self.answer_stale(&parsed.key) {
+            // Nothing will ask for it: its plan moved on, or its contract is
+            // done. Its calls are charged once, and the row is resolved so
+            // the watermark passes it.
+            self.charge_unseeded(&parsed.answer.calls())?;
+            if self
+                .planner
+                .ready
+                .get(&slot)
+                .is_some_and(|r| r.row == Some(row.id))
+            {
+                self.planner.ready.remove(&slot);
+            }
+            return Ok(true);
+        }
+        if self.planner.ready.contains_key(&slot) || self.planner.in_flight.contains_key(&slot) {
             return Ok(false);
         }
         self.charge_unseeded(&parsed.answer.calls())?;
@@ -888,5 +952,60 @@ async fn run_task(t: TaskRun) {
         Reply::Inline(tx) => {
             let _ = tx.send(done);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flight(done: Arc<std::sync::atomic::AtomicBool>) -> InFlight {
+        InFlight {
+            generation: 0,
+            cancel: kgraf_tools::CancellationToken::new(),
+            cut_at: Arc::new(Mutex::new(None)),
+            reservations: Vec::new(),
+            task: tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+            }),
+            reported: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_the_loop_lets_a_stub_land_finish_and_aborts_the_rest() {
+        let land = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let other = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut t = PlannerTasks::default();
+        t.in_flight
+            .insert((TaskKind::StubLand, "a".to_owned()), flight(land.clone()));
+        t.in_flight
+            .insert((TaskKind::Reground, "b".to_owned()), flight(other.clone()));
+        t.abort_all();
+        for (_, f) in std::mem::take(&mut t.in_flight) {
+            let _ = f.task.await;
+        }
+        assert!(
+            land.load(std::sync::atomic::Ordering::SeqCst),
+            "the stub land ran to its end"
+        );
+        assert!(
+            !other.load(std::sync::atomic::Ordering::SeqCst),
+            "the re-grounding was aborted"
+        );
+    }
+
+    #[test]
+    fn a_death_after_an_answer_is_a_first_death() {
+        let mut d = Deaths::default();
+        let slot: Slot = (TaskKind::Reground, "b".to_owned());
+        let other: Slot = (TaskKind::Reground, "c".to_owned());
+        assert_eq!(d.died(&slot), 1);
+        assert_eq!(d.died(&other), 1);
+        d.answered(&slot);
+        assert_eq!(d.died(&slot), 1, "the answer gave the slot its chance back");
+        assert_eq!(d.died(&slot), 2, "two deaths in a row still fail it");
+        assert_eq!(d.died(&other), 2, "another slot's run is its own");
     }
 }

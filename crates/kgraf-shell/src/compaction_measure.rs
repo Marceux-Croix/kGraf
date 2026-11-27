@@ -25,11 +25,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use kgraf_orchestrator::{TraceEvent, TraceLog};
 
+use crate::compaction_sample_cache::SampleCache;
 use crate::settings::{
     COMPACTION_MAX_PERCENT, COMPACTION_MIN_PERCENT, CompactionPoint, Recommendation,
 };
@@ -163,6 +165,12 @@ fn trace_paths(root: &Path) -> Vec<PathBuf> {
 /// The recommendation from every stored run of these projects. A trace that cannot
 /// be read is logged and left out; the others still count.
 pub fn measure_projects(roots: &[PathBuf]) -> Recommendation {
+    measure_projects_cached(roots, &mut SampleCache::default())
+}
+
+/// [`measure_projects`], parsing only the traces that changed since `cache` read
+/// them.
+pub fn measure_projects_cached(roots: &[PathBuf], cache: &mut SampleCache) -> Recommendation {
     let rt = match tokio::runtime::Builder::new_current_thread().build() {
         Ok(rt) => rt,
         Err(e) => {
@@ -170,18 +178,23 @@ pub fn measure_projects(roots: &[PathBuf]) -> Recommendation {
             return Recommendation::default();
         }
     };
+    let paths: Vec<PathBuf> = roots.iter().flat_map(|r| trace_paths(r)).collect();
+    cache.retain_paths(&paths.iter().cloned().collect());
     let mut samples = Vec::new();
-    for path in roots.iter().flat_map(|r| trace_paths(r)) {
-        let events = rt.block_on(async {
-            TraceLog::open(&path)
-                .await
-                .map_err(|e| e.to_string())?
-                .load()
-                .await
-                .map_err(|e| e.to_string())
+    for path in &paths {
+        let read = cache.samples_for(path, || {
+            rt.block_on(async {
+                let events = TraceLog::open(path)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .load()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(samples_from_trace(&events))
+            })
         });
-        match events {
-            Ok(events) => samples.extend(samples_from_trace(&events)),
+        match read {
+            Ok(found) => samples.extend_from_slice(found),
             Err(e) => log::warn!("run trace {} not read: {e}", path.display()),
         }
     }
@@ -194,6 +207,8 @@ pub fn measure_projects(roots: &[PathBuf]) -> Recommendation {
 pub struct Measurement {
     started: Option<Instant>,
     running: Option<JoinHandle<Recommendation>>,
+    /// Shared with each read thread; only one thread runs at a time.
+    cache: Arc<Mutex<SampleCache>>,
 }
 
 impl Measurement {
@@ -215,11 +230,14 @@ impl Measurement {
             .is_none_or(|t| now.duration_since(t) >= MEASURE_INTERVAL);
         if self.running.is_none() && due {
             let roots = roots();
+            let cache = Arc::clone(&self.cache);
             self.started = Some(now);
             match std::thread::Builder::new()
                 .name("compaction-measure".into())
-                .spawn(move || measure_projects(&roots))
-            {
+                .spawn(move || {
+                    let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
+                    measure_projects_cached(&roots, &mut cache)
+                }) {
                 Ok(handle) => self.running = Some(handle),
                 Err(e) => log::warn!("cannot start the compaction measurement: {e}"),
             }

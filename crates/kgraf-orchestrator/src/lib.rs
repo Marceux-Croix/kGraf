@@ -78,6 +78,7 @@ mod coordination;
 pub mod delta;
 pub mod demand;
 mod derive_interface;
+pub mod direct_change;
 mod envelope;
 mod gates;
 mod guards;
@@ -86,10 +87,13 @@ mod intake;
 mod interactive;
 mod interface_plan;
 pub mod interface_review;
+mod interface_test;
 pub mod land_flow;
 pub mod land_record;
 pub mod land_suggest;
 pub mod latency;
+pub mod line_route;
+pub mod local_priority;
 mod message_tool;
 pub mod model_kinds;
 pub mod occupancy;
@@ -119,8 +123,10 @@ mod run_state;
 pub mod scheduler_loop;
 mod script_tests;
 mod session_tools;
+mod shell_paths;
 mod shortfall;
 mod sizing;
+mod spawn_failure;
 mod speculation;
 mod starter;
 mod store;
@@ -195,6 +201,7 @@ pub use interface_review::{
     ConsumerRoute, Finding, InterfaceReviewer, ReviewContext, ReviewOutcome, ReviewRecord,
     RoutedInterfaceReviewer,
 };
+pub use interface_test::InterfaceTest;
 pub use model_kinds::ModelKindCalls;
 pub use orchestrator::sessions::{
     AnswerOutput, AnswerRequest, ConnectionRequest, ConnectionVerdict, JudgeOutput, JudgeRequest,

@@ -549,3 +549,31 @@ fn the_stage_background_comes_from_the_palette() {
     let img = render(&mut g, &device, &queue);
     assert_eq!(corner(&img), [255, 0, 0]);
 }
+
+/// Reduced motion (MOT-2): a selection's camera flight and a new node's
+/// appearance finish in one update, where the same actions with motion on need many.
+#[test]
+fn reduced_motion_makes_flights_and_appearances_take_zero_time() {
+    let (device, _queue, _) = gpu();
+    let steps_to_rest = |reduced: bool| {
+        let mut g = Galaxy::new(&device, scene(), RenderBudget::Gpu);
+        g.set_reduced_motion(reduced);
+        g.select(Some(2));
+        g.insert_node(
+            node([5.0, 5.0, 0.0], [1.0, 1.0, 1.0], 4.0),
+            kgraf_galaxy::Population::Code,
+        )
+        .expect("insert");
+        let mut steps = 0;
+        while g.update(1.0 / 60.0) {
+            steps += 1;
+            assert!(steps < 2_000, "never settled");
+        }
+        steps
+    };
+    assert!(steps_to_rest(false) > 10, "motion on takes many frames");
+    assert!(
+        steps_to_rest(true) <= 1,
+        "reduced motion settles in one update"
+    );
+}

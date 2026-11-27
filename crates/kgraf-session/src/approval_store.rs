@@ -681,6 +681,19 @@ fn check_store_file_permissions(path: &Path, meta: &std::fs::Metadata) -> Result
             ),
         });
     }
+    // Every write here renames a fresh file over the path, so a store this
+    // code wrote has one name. A second name is a way to write the rules from
+    // somewhere the path check does not look (a worker's own worktree).
+    if meta.nlink() != 1 {
+        return Err(SessionError::ApprovalStore {
+            path: path.to_path_buf(),
+            reason: format!(
+                "the store file has {} hard links; refusing to trust rules that can be written \
+                 through another name",
+                meta.nlink()
+            ),
+        });
+    }
     let owner = meta.uid();
     // SAFETY: `getuid` takes no arguments and cannot fail.
     let current = unsafe { libc::getuid() };
@@ -696,7 +709,51 @@ fn check_store_file_permissions(path: &Path, meta: &std::fs::Metadata) -> Result
     Ok(())
 }
 
-#[cfg(not(unix))]
+/// The hard-link count of the file at `path`, read from an open handle
+/// (`GetFileInformationByHandle`, field `nNumberOfLinks`).
+#[cfg(windows)]
+fn windows_link_count(path: &Path) -> std::io::Result<u32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let file = std::fs::File::open(path)?;
+    // SAFETY: `BY_HANDLE_FILE_INFORMATION` is plain data; all-zero is valid.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is open and owned by `file` for the call, and
+    // `info` is a valid writable out parameter.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(info.nNumberOfLinks)
+}
+
+/// Refuse a store file with a second name, as on Unix: every write here
+/// renames a fresh file over the path, so a second name is a way to write
+/// the rules from somewhere the path check does not look.
+#[cfg(windows)]
+fn check_store_file_permissions(
+    path: &Path,
+    _meta: &std::fs::Metadata,
+) -> Result<(), SessionError> {
+    let links = windows_link_count(path).map_err(|e| SessionError::ApprovalStore {
+        path: path.to_path_buf(),
+        reason: format!("cannot read the link count of the store file: {e}"),
+    })?;
+    if links != 1 {
+        return Err(SessionError::ApprovalStore {
+            path: path.to_path_buf(),
+            reason: format!(
+                "the store file has {links} hard links; refusing to trust rules that can be \
+                 written through another name"
+            ),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn check_store_file_permissions(
     _path: &Path,
     _meta: &std::fs::Metadata,
@@ -1572,6 +1629,34 @@ mod tests {
             // protection, not a guarantee.
             let _ = result;
         }
+    }
+
+    /// The attack: a worker makes a hard link to the store inside its own
+    /// worktree, where it can write, and writes rules through the link. The
+    /// store has no way to see the writer, so it refuses a file with a second
+    /// name: its own writes rename a fresh file over the path, so a store it
+    /// wrote never has one.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_store_file_with_a_second_hard_link_is_refused() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("a.json");
+        let (mut store, _) = PersistedAllowStore::open(&path, &outside_workspace()).expect("open");
+        store
+            .allow_exact("p", "shell", r#"["git","status"]"#, "n")
+            .expect("rule");
+        PersistedAllowStore::open(&path, &outside_workspace()).expect("one name opens");
+        let link = dir.path().join("worktree-link.json");
+        std::fs::hard_link(&path, &link).expect("link");
+        let err = PersistedAllowStore::open(&path, &outside_workspace())
+            .expect_err("a hard-linked store must be refused");
+        assert!(err.to_string().contains("hard link"), "{err}");
+        // A write through the link is what the refusal is about.
+        std::fs::write(&link, "{\"version\":1,\"rules\":[]}").expect("write through link");
+        assert!(PersistedAllowStore::open(&path, &outside_workspace()).is_err());
+        // Removing the extra name makes the store usable again.
+        std::fs::remove_file(&link).expect("unlink");
+        PersistedAllowStore::open(&path, &outside_workspace()).expect("one name opens again");
     }
 
     #[test]

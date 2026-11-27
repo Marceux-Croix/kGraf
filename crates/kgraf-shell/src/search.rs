@@ -33,7 +33,7 @@
 //! name, path) stands in, because the graph store has no FTS table. Names split on
 //! camelCase and `_`, as upstream's tokenizer does. Conversation turns rank by
 //! recency when they carry a time. Focus (preferring the neighborhood being looked
-//! at) is not built.
+//! at) re-orders the hits afterward in [`crate::search_focus`].
 //!
 //! The index is plain vectors rebuilt when the model or the runs change; a query is
 //! a linear scan. Measured in `tests` below and in the report: well under a frame
@@ -462,6 +462,14 @@ fn briefs_of(runs: &[StoredRun]) -> Vec<BriefDoc> {
 }
 
 impl Index {
+    /// The lowercase name of every code node, by slot, for ranking hits by name match.
+    pub fn code_names(&self) -> HashMap<u32, &str> {
+        self.code
+            .iter()
+            .map(|e| (e.slot, e.name.as_str()))
+            .collect()
+    }
+
     /// Index the model's code, agents and work nodes, the runs' contract briefs
     /// (open and closed), and the given transcripts.
     pub fn build(model: &ProjectModel, runs: &[StoredRun], convs: Arc<Vec<ConvSource>>) -> Self {

@@ -980,6 +980,14 @@ impl ProjectModel {
             .map(|c| c.qualified_name.as_str())
     }
 
+    /// The file path and kind of the code node at `slot`.
+    pub fn code_path_at(&self, slot: u32) -> Option<(&str, NodeKind)> {
+        self.code
+            .get(slot as usize)
+            .and_then(|c| c.as_ref())
+            .map(|c| (c.path.as_str(), c.kind))
+    }
+
     /// The live activity rows: who holds or touched what.
     pub fn activity(&self) -> &[Activity] {
         &self.activity

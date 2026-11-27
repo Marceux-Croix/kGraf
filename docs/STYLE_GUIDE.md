@@ -309,7 +309,7 @@ The stage palette is fixed in every theme. Its values are the `STAGE` literals i
 | INT-2 | Hover and pressed states change the fill. They add no borders or shadows. |
 | INT-3 | Escape works in steps. Each press closes the top layer: menu, tooltip, selection, filter, then search. |
 | INT-4 | Single-key shortcuts MUST NOT fire while the user types in a field or holds Ctrl, Cmd or Alt. |
-| INT-5 | The single-key shortcuts are `/` for search, `m` for the minimap, and `+` `-` `0` for zoom and fit. No playback keys. |
+| INT-5 | The single-key shortcuts are `/` for search, `m` for the minimap, `+` `-` `0` for zoom and fit, and `f` to fold or unfold the selected node. No playback keys. |
 | INT-7 | The minimum target is 24 x 24 px. Buttons, chips and icon buttons are 32 px high or more. A thin target that spans its row, such as the scrubber, MAY be shorter. |
 | INT-8 | An action with significant consequences has a two-step confirm in place (CMP-CARD-3). A completed action has Undo. Do not use a modal dialog to confirm. |
 | TXT-1 | Write short, direct sentences in sentence case. No exclamation marks. |

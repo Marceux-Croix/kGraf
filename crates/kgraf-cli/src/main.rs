@@ -20,6 +20,7 @@ mod plan_cmd;
 mod plan_flags;
 mod sandbox_cmd;
 mod schedule_cmd;
+mod trust_guard;
 mod worker_cmd;
 
 use anyhow::{Context, Result, bail};
@@ -1292,6 +1293,7 @@ fn run_cli() -> Result<()> {
         Command::Ledger { action } => ledger_command(&root, action),
         Command::Providers { verified_only } => providers(verified_only),
         Command::Allow { tool, note, revoke } => {
+            trust_guard::refuse_in_sandbox("`kgraf allow`")?;
             let state = state_dir(&root)?;
             let project = kgraf_core::plain_path::canonicalize(&root)
                 .with_context(|| format!("cannot resolve {}", root.display()))?
@@ -1394,6 +1396,23 @@ fn run_cli() -> Result<()> {
             plan_entry,
             edits,
         } => {
+            // Flags that grant authority or approve on the user's behalf.
+            let grants = [
+                (permission_mode.is_some(), "--permission-mode"),
+                (!allow.is_empty(), "--allow"),
+                (!allow_path.is_empty(), "--allow-path"),
+                (container_sandbox, "--container-sandbox"),
+                (permissions_file.is_some(), "--permissions-file"),
+                (approve.is_some(), "--approve"),
+                (!accept_commands.is_empty(), "--accept-command"),
+                (approve_plan, "--approve-plan"),
+                (fetch_deps, "--fetch-deps"),
+                (retry_gate.is_some(), "--retry-gate"),
+                (waive_gate.is_some(), "--waive-gate"),
+            ];
+            if let Some((_, flag)) = grants.iter().find(|(set, _)| *set) {
+                trust_guard::refuse_in_sandbox(&format!("`kgraf orchestrate {flag}`"))?;
+            }
             let limits = resolve_limits(
                 kgraf_host::limits::UserLimits {
                     rounds: steps,
@@ -1480,6 +1499,8 @@ fn run_cli() -> Result<()> {
                     zero_test_plans: limits.zero_test_plans.0,
                     concurrent_planner: limits.concurrent_planner.0,
                     cache_layout: limits.cache_layout.0,
+                    local_priority: plan_entry.local_priority() == Some(true),
+                    local_slots: plan_entry.local_slots,
                     edits,
                 },
             )
@@ -1693,21 +1714,30 @@ fn run_cli() -> Result<()> {
         Command::SandboxNamedObjectProbe { launch } => sandbox_cmd::named_object_probe(launch),
         Command::Deps { action } => match action {
             DepsAction::Status => deps_cmd::status(&root),
-            DepsAction::Allow { package_manager } => deps_cmd::set(
-                &root,
-                deps_cmd::Consent::Allowed,
-                deps_cmd::parse_ecosystem(package_manager.as_deref())?,
-            ),
-            DepsAction::Refuse { package_manager } => deps_cmd::set(
-                &root,
-                deps_cmd::Consent::Refused,
-                deps_cmd::parse_ecosystem(package_manager.as_deref())?,
-            ),
-            DepsAction::Reset { package_manager } => deps_cmd::set(
-                &root,
-                deps_cmd::Consent::Unset,
-                deps_cmd::parse_ecosystem(package_manager.as_deref())?,
-            ),
+            DepsAction::Allow { package_manager } => {
+                trust_guard::refuse_in_sandbox("`kgraf deps allow`")?;
+                deps_cmd::set(
+                    &root,
+                    deps_cmd::Consent::Allowed,
+                    deps_cmd::parse_ecosystem(package_manager.as_deref())?,
+                )
+            }
+            DepsAction::Refuse { package_manager } => {
+                trust_guard::refuse_in_sandbox("`kgraf deps refuse`")?;
+                deps_cmd::set(
+                    &root,
+                    deps_cmd::Consent::Refused,
+                    deps_cmd::parse_ecosystem(package_manager.as_deref())?,
+                )
+            }
+            DepsAction::Reset { package_manager } => {
+                trust_guard::refuse_in_sandbox("`kgraf deps reset`")?;
+                deps_cmd::set(
+                    &root,
+                    deps_cmd::Consent::Unset,
+                    deps_cmd::parse_ecosystem(package_manager.as_deref())?,
+                )
+            }
             DepsAction::Fetch => deps_cmd::fetch(&root),
             DepsAction::Install { package_manager } => deps_cmd::install(
                 &root,

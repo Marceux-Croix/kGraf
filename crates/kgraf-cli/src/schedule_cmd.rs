@@ -717,6 +717,8 @@ fn run_now_with(
             zero_test_plans: false,
             concurrent_planner: false,
             cache_layout: false,
+            local_priority: false,
+            local_slots: None,
             edits: Default::default(),
         },
     );

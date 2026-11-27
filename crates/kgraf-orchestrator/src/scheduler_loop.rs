@@ -9,8 +9,8 @@
 //! `orchestrator.rs` so that file's own scope (one run's lifecycle) does not grow a
 //! second, unrelated responsibility (many schedules' lifecycles); kept in this crate,
 //! not `kgraf-schedule`, because it needs `ScheduledRuns::take_finished`, which
-//! only exists here (see `starter.rs`'s own doc for why that crate does not depend on
-//! this one).
+//! only exists here (the module doc of `kgraf_schedule::runner` says why that crate does
+//! not depend on this one).
 //!
 //! ## Steady state versus wake
 //!

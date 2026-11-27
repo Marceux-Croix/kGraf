@@ -22,6 +22,7 @@ use egui::{Color32, FontId, Rect};
 
 use crate::badges;
 use crate::budget::RenderBudget;
+use crate::call_trace::NodeTrace;
 use crate::chunks::Chunks;
 use crate::feed::{Feed, FeedEvent, FeedOptions};
 use crate::labels::{self, Label};
@@ -124,6 +125,9 @@ pub fn warning_look(kind: WarningKind, p: &Palette) -> (Option<Color32>, Color32
 /// sets its own ([`ProjectView::set_overlay_top`]) below its selection title.
 pub const OVERLAY_TOP: f32 = 8.0;
 
+/// What the rerouted edges were computed from: graph generation, fold epoch, selection.
+type RerouteKey = (u64, u64, Option<u32>);
+
 pub struct ProjectView {
     root: PathBuf,
     budget: RenderBudget,
@@ -131,6 +135,10 @@ pub struct ProjectView {
     state: State,
     /// The last feed or apply failure, shown until the next successful event.
     error: Option<String>,
+    /// Why the saved folds were not used, kept for the life of the view: a feed event
+    /// clears `error`, and this one stays true until the user's next choice replaces
+    /// the file.
+    fold_state_error: Option<String>,
     timings: ProjectTimings,
     /// The plan overlay as last given; reapplied after a reload replaces the model.
     plan: Vec<PlanNode>,
@@ -141,13 +149,24 @@ pub struct ProjectView {
     /// its current action and pending approvals. Set by the shell from the
     /// transcripts and the box.
     agent_notes: HashMap<String, String>,
+    /// Per work node, keyed by plan key, the calls the ledger holds for it. Shown
+    /// as a summary on the node's label and in full on its card (the selection
+    /// text). Set by the shell from the ledger.
+    work_traces: HashMap<String, NodeTrace>,
+    /// What each agent's context holds and what each file saw this run. Set by
+    /// the shell from the ledger and the transcripts.
+    activity: crate::activity_overlay::ActivityOverlay,
     /// Code slots, largest first, and the generation they were sorted at.
     code_by_size: (u64, Vec<u32>),
     /// The fold: the automatic cut and the user's expansions, kept across reloads.
     chunks: Chunks,
+    /// The last pill click, until the shell takes it.
+    card_request: Option<crate::card_request::CardRequest>,
     /// The fold handles and pills drawn last frame, in the order given to the view as
     /// hot zones: a click in zone `i` does `marks[i].action`.
     marks: Vec<badges::Mark>,
+    /// Edges rerouted between folded parents, with what they were computed from.
+    reroutes: (Option<RerouteKey>, Vec<crate::reroute::Reroute>),
     /// Every color the galaxy draws ([`Self::set_palette`]).
     palette: Palette,
     /// Whether the stage HUD (the status line and the scene counts) is drawn.
@@ -180,19 +199,32 @@ impl ProjectView {
     ) -> std::io::Result<Self> {
         let wake_ctx = ctx.clone();
         let feed = Feed::spawn(root.clone(), options, move || wake_ctx.request_repaint())?;
+        // The folds the user chose in earlier runs. Unreadable state is said on the view
+        // (fail loud) and the view starts from the automatic cut.
+        let mut chunks = Chunks::default();
+        let mut error = None;
+        match crate::fold_store::load(&root) {
+            Ok(choices) => chunks.restore(choices),
+            Err(e) => error = Some(format!("saved folds ignored: {e}")),
+        }
         Ok(Self {
             root,
             budget,
             feed,
             state: State::Opening,
             error: None,
+            fold_state_error: error,
             timings: ProjectTimings::default(),
             plan: Vec::new(),
             generation: 0,
             agent_notes: HashMap::new(),
+            work_traces: HashMap::new(),
+            activity: Default::default(),
             code_by_size: (u64::MAX, Vec::new()),
-            chunks: Chunks::default(),
+            chunks,
+            card_request: None,
             marks: Vec::new(),
+            reroutes: (None, Vec::new()),
             palette: Palette::default(),
             hud: true,
             overlay_top: OVERLAY_TOP,
@@ -232,6 +264,17 @@ impl ProjectView {
         if let State::Live(live) = &mut self.state {
             live.view.set_hud(on);
         }
+    }
+
+    /// The edges drawn between folded parents as last computed (empty before the first
+    /// frame, and when nothing is folded).
+    pub fn reroutes(&self) -> &[crate::reroute::Reroute] {
+        &self.reroutes.1
+    }
+
+    /// The cards the last clicked pill stands for, once. The shell opens them.
+    pub fn take_card_request(&mut self) -> Option<crate::card_request::CardRequest> {
+        self.card_request.take()
     }
 
     /// The fold state.
@@ -279,6 +322,14 @@ impl ProjectView {
             && let Some(text) = model.describe(sel.selected())
         {
             line.push_str(&format!("\n{text}"));
+            if let Some(trace) =
+                crate::call_trace::trace_for(&self.work_traces, model, sel.selected())
+            {
+                line.push_str(&format!("\n{}", trace.card_text()));
+            }
+            if let Some(card) = self.activity.card_for(model, sel.selected()) {
+                line.push_str(&format!("\n{card}"));
+            }
         }
         Some(line)
     }
@@ -310,6 +361,16 @@ impl ProjectView {
     /// Sets what each agent's label adds (its action, pending approvals).
     pub fn set_agent_notes(&mut self, notes: HashMap<String, String>) {
         self.agent_notes = notes;
+    }
+
+    /// Sets the calls made for each work node, by plan key. Replaces the last set.
+    pub fn set_work_traces(&mut self, traces: HashMap<String, NodeTrace>) {
+        self.work_traces = traces;
+    }
+
+    /// Sets the context breakdowns and file activity. Replaces the last set.
+    pub fn set_activity(&mut self, activity: crate::activity_overlay::ActivityOverlay) {
+        self.activity = activity;
     }
 
     /// The labels for this frame: work nodes and agents first, then the largest
@@ -356,9 +417,13 @@ impl ProjectView {
         let mut out = Vec::with_capacity(over.len() + code.len());
         for slot in over {
             if let Some(n) = model.plan_at(slot) {
+                let text = crate::call_trace::labeled(
+                    &n.label,
+                    crate::call_trace::trace_for(&self.work_traces, model, slot),
+                );
                 out.push(Label {
                     slot,
-                    text: n.label.clone(),
+                    text,
                     color: self.palette.text,
                     overlay: true,
                     group: false,
@@ -398,9 +463,13 @@ impl ProjectView {
                 continue;
             };
             let name = qual.rsplit("::").next().unwrap_or(qual);
+            let text = match self.activity.file_summary(model, slot) {
+                Some(s) => format!("{name} | {s}"),
+                None => name.to_owned(),
+            };
             out.push(Label {
                 slot,
-                text: name.to_owned(),
+                text,
                 color: self.palette.text,
                 overlay: false,
                 group: false,
@@ -490,7 +559,7 @@ impl ProjectView {
     }
 
     pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.error.as_deref().or(self.fold_state_error.as_deref())
     }
 
     pub fn timings(&self) -> ProjectTimings {
@@ -612,7 +681,12 @@ impl ProjectView {
                                 badges::MarkAction::Toggle(t) => {
                                     self.chunks.toggle(model, view.galaxy_mut(), t);
                                 }
-                                badges::MarkAction::Select(s) => view.galaxy_mut().select(Some(s)),
+                                badges::MarkAction::Pill(s) => {
+                                    view.galaxy_mut().select(Some(s));
+                                    let carried = self.chunks.badges(model, view.galaxy());
+                                    self.card_request =
+                                        crate::card_request::card_request(model, &carried, s);
+                                }
                             }
                             true
                         }
@@ -622,6 +696,20 @@ impl ProjectView {
                         // The fold animates from the next frame on.
                         ui.ctx().request_repaint();
                     }
+                }
+                // The fold key acts on the selected node (INT-4: not while typing).
+                if crate::fold_key::pressed(ui.ctx()) {
+                    let Live { model, view } = live.as_mut();
+                    let selected = view.galaxy().selection().map(|s| s.selected());
+                    if let Some(t) = crate::fold_key::toggle_for(self.chunks.fold(), selected) {
+                        self.chunks.toggle(model, view.galaxy_mut(), t);
+                        ui.ctx().request_repaint();
+                    }
+                }
+                match self.chunks.save_if_changed(&self.root) {
+                    Ok(true) => self.fold_state_error = None,
+                    Ok(false) => {}
+                    Err(e) => self.error = Some(format!("folds not saved: {e}")),
                 }
                 let labels = self.labels();
                 let line = self.status_line().unwrap_or_default();
@@ -633,6 +721,25 @@ impl ProjectView {
                 if let Some(r) = view.last_rect() {
                     labels::draw(ui, r, view.galaxy(), &labels, palette.text_halo);
                     let galaxy = view.galaxy();
+                    crate::work_marks::draw(ui, r, galaxy, model, &palette);
+                    // Recomputed only when the graph, the fold or the selection (which
+                    // draws a folded node) changed: O(edges).
+                    let key = (
+                        self.generation,
+                        self.chunks.epoch(),
+                        galaxy.selection().map(|s| s.selected()),
+                    );
+                    if self.reroutes.0 != Some(key) {
+                        self.reroutes = (
+                            Some(key),
+                            crate::reroute::between_carriers(
+                                galaxy.scene(),
+                                self.chunks.fold(),
+                                |s| galaxy.is_drawn(s),
+                            ),
+                        );
+                    }
+                    crate::reroute::draw(ui, r, galaxy, &self.reroutes.1, &palette);
                     badges::draw_selection(ui, r, galaxy, &palette);
                     badges::draw_actors(ui, r, galaxy, &actor_marks(model), &palette);
                     let mut marks = badges::draw_fold_marks(
@@ -690,7 +797,7 @@ impl ProjectView {
                 }
             }
         }
-        if let Some(err) = &self.error {
+        if let Some(err) = self.error.as_ref().or(self.fold_state_error.as_ref()) {
             // Fail loud: the panel says what went wrong.
             ui.painter().text(
                 rect.center_bottom() + egui::vec2(0.0, -28.0),

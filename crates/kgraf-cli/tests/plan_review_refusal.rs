@@ -53,6 +53,9 @@ fn orchestrate_at(
     let out_path = scratch.join(format!("{run}.stdout"));
     let err_path = scratch.join(format!("{run}.stderr"));
     let mut child = Command::new(env!("CARGO_BIN_EXE_kgraf"))
+        // These runs pass grant flags; a kGraf worker running this suite must not
+        // see them refused as if the test were the worker.
+        .env_remove(kgraf_sandbox::SANDBOXED_CHILD_ENV)
         .env("KGRAF_DIAG_DISABLE", "1")
         .env("HOME", scratch)
         .env("XDG_CONFIG_HOME", scratch)

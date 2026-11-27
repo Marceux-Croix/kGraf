@@ -199,6 +199,9 @@ impl GalaxyView {
         let width = ((rect.width() * ppp).round() as u32).max(1);
         let height = ((rect.height() * ppp).round() as u32).max(1);
         let h = height as f32;
+        // STG-CAM-1: zoom runs from 0.6 x the fit scale to a camera scale of 5
+        // points per world unit; a resize moves the near end, so apply it each frame.
+        self.galaxy.apply_zoom_range(rect.height());
 
         let shift = ui.input(|i| i.modifiers.shift);
         let delta = resp.drag_delta() * ppp;

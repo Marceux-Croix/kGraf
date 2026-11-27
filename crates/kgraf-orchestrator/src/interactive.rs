@@ -430,6 +430,14 @@ impl InteractiveRun {
         self.review.answer_plan(answer)
     }
 
+    /// Close the session (decision 0100, section 4): a run that stayed open
+    /// after it completed ends, and its final bookkeeping runs; a run still
+    /// working is stopped.
+    pub fn close(&self) {
+        let handle = self.handle.clone();
+        self.runtime.spawn(async move { handle.close().await });
+    }
+
     /// Stop the run: its workers are cancelled and its record stays resumable.
     pub fn stop(&self) {
         let handle = self.handle.clone();

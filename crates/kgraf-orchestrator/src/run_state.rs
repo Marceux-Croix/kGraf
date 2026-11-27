@@ -304,6 +304,14 @@ pub struct OpenContract {
     /// and which widens what the verifier runs on every attempt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contract_checks: Vec<String>,
+    /// The tests of the behavior interfaces this contract produces, with
+    /// contract checks on. Set before each dispatch from the checked
+    /// interfaces (`contract_hooks`): the host writes the files into the
+    /// worktree, rewrites them from here at verification so the attempt cannot
+    /// edit or delete them, accepts them as in scope, and runs each command as
+    /// part of the gate.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interface_tests: Vec<crate::interface_test::InterfaceTest>,
     /// A small request's one contract (decision 0100, section 6): the
     /// zero-test rule applies to it. A record from before the field tells
     /// one apart by its acceptance text
@@ -433,6 +441,7 @@ impl OpenContract {
             shortfall_hold: None,
             pending_permission: None,
             contract_checks: Vec::new(),
+            interface_tests: Vec::new(),
             small: false,
         }
     }

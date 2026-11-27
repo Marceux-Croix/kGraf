@@ -47,6 +47,7 @@ use crate::checks::{
     check_mechanical, compare_handshake_ordered, ordered_pairs,
 };
 use crate::consumer_tests::{self, ConsumerTestKey, ConsumerTestOutcome};
+use crate::interface_test::InterfaceTest;
 use crate::plan::PlanError;
 use crate::reports::{ReportKind, WorkerReport};
 use crate::run_state::{ContractStatus, OpenContract, WriteTarget};
@@ -317,6 +318,31 @@ impl Desk {
             test_timeout_s: self.runner.timeout().as_secs(),
             compile_timeout_s: self.runner.compile_timeout().as_secs(),
         }
+    }
+
+    /// The files and names of the interfaces `contract` is party to: what a
+    /// direct message to its node may not change without the plan (decision
+    /// 0100, section 7a, rule 3).
+    pub(super) fn interface_facts(&self, contract: &str) -> (Vec<String>, Vec<String>) {
+        let mut paths = Vec::new();
+        let mut names = Vec::new();
+        for ic in self
+            .book
+            .interfaces_of(contract)
+            .iter()
+            .filter_map(|id| self.book.get(id))
+        {
+            names.push(ic.id.clone());
+            paths.extend(
+                ic.stub
+                    .iter()
+                    .chain(&ic.reference)
+                    .chain(&ic.consumer)
+                    .chain(&ic.tests)
+                    .map(|f| f.path.clone()),
+            );
+        }
+        (paths, names)
     }
 
     /// Whether any registered interface names `contract` as a party.
@@ -865,7 +891,51 @@ impl RunLoop {
                 return Ok(false);
             }
         }
+        self.attach_interface_tests(&contract.contract)?;
         Ok(true)
+    }
+
+    /// Record, on `contract`, the tests of the checked behavior interfaces it
+    /// produces, so its worktree gets them and its gate runs them
+    /// (`OpenContract::interface_tests`). Recomputed at every dispatch from the
+    /// book, so a revised interface replaces the test of the version before it.
+    /// Nothing is recorded for an interface whose checks were skipped or have
+    /// not passed, for a compile-only one (it has no test), or for a party that
+    /// does not produce it: a consumer's tree holds only the stub, which the
+    /// test fails against by design.
+    fn attach_interface_tests(&mut self, contract: &str) -> Result<(), OrchestratorError> {
+        let Some(desk) = self.contracts.as_ref() else {
+            return Ok(());
+        };
+        let mut tests: Vec<InterfaceTest> = Vec::new();
+        for id in desk.book.interfaces_of(contract) {
+            let Some(ic) = desk.book.get(&id) else {
+                continue;
+            };
+            let live = matches!(desk.book.state(&id), Some(InterfaceState::Active))
+                && desk.book.checked(&id)
+                && desk.book.checks_skipped(&id).is_none();
+            if !live || ic.is_compile_only() || ic.tests.is_empty() || ic.test.is_empty() {
+                continue;
+            }
+            if consumer_tests::producer_of(ic, &self.party_writes(ic)).as_deref() != Some(contract)
+            {
+                continue;
+            }
+            tests.push(InterfaceTest {
+                interface: ic.label(),
+                files: ic.tests.clone(),
+                command: ic.test.clone(),
+            });
+        }
+        let Some(c) = self.record.contract_mut(contract) else {
+            return Ok(());
+        };
+        if c.interface_tests != tests {
+            c.interface_tests = tests;
+            self.save()?;
+        }
+        Ok(())
     }
 
     /// Interfaces whose stub the contract book records as landed.
@@ -960,9 +1030,11 @@ impl RunLoop {
     }
 
     /// A stub land's answer, taken in as it arrives (planner calls as tasks):
-    /// a landed commit is recorded at once, whatever the run does next, so a
-    /// stop or a kill never leaves a commit on the branch the record does not
-    /// name. A failed land waits for the party's gate, which holds its
+    /// a landed commit is recorded at once, whatever the run does next. A stop
+    /// waits for the land, and a dropped loop lets it finish and append its
+    /// answer row; a hard kill mid-land can leave a commit the record does not
+    /// name until the resume, which finds the stub already on the branch and
+    /// records it without landing again. A failed land waits for the party's gate, which holds its
     /// parties. `label` is the land's key subject (`interface@vN`).
     pub(super) async fn take_stub_land(
         &mut self,
@@ -1278,9 +1350,10 @@ impl RunLoop {
         &mut self,
         no_replan: &str,
     ) -> Result<bool, OrchestratorError> {
-        if self.record.source_plan.is_some() {
-            return Ok(false);
-        }
+        // An approved plan is not planned again, but its interfaces are the
+        // run's own (`approved_plan_interfaces`): a check that fails is
+        // dropped like a planned run's, so the user's approved contracts run
+        // instead of the run ending held on a check the plan never asked for.
         let Some(desk) = self.contracts.as_ref() else {
             return Ok(false);
         };
@@ -2139,6 +2212,13 @@ impl RunLoop {
             };
             let label = ic.label();
             let producer = ic.stub.iter().any(|f| writes.contains(&f.path.as_str()));
+            // The producer's worktree holds the test only when it was recorded
+            // on its contract (`attach_interface_tests`).
+            let produces_test = producer
+                && self
+                    .record
+                    .contract(contract)
+                    .is_some_and(|c| c.interface_tests.iter().any(|t| t.interface == label));
             if ic.is_compile_only() {
                 // Repository files, not the planner's: named, not quoted, so
                 // a brief does not carry whole files for a compile check.
@@ -2178,9 +2258,9 @@ impl RunLoop {
                 "\n\nInterface contract `{label}` binds this contract with {}. You are its {}. \
                  Its surface is in the <interface_symbols> block below. Its test was checked \
                  before you started (it fails against a stub and passes against a reference); \
-                 the contract test is informational until it is committed, so write your own \
-                 tests as your brief asks. If the contract itself is wrong, call `{}` with \
-                 interface `{}`, and cite a recorded artifact where one settles it.\n{}",
+                 {} Write your own tests as your brief asks. If the contract itself is wrong, \
+                 call `{}` with interface `{}`, and cite a recorded artifact where one settles \
+                 it.\n{}",
                 ic.parties
                     .iter()
                     .filter(|p| p.as_str() != contract)
@@ -2188,6 +2268,22 @@ impl RunLoop {
                     .collect::<Vec<_>>()
                     .join(", "),
                 if producer { "producer" } else { "consumer" },
+                if produces_test {
+                    format!(
+                        "The test is in your worktree ({}); kGraf restores it from the \
+                         contract when your attempt is checked. Your delivery must pass it: \
+                         the gate runs `{}` and fails the attempt if it fails.",
+                        ic.tests
+                            .iter()
+                            .map(|f| f.path.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        ic.test.join(" ")
+                    )
+                } else {
+                    "The contract test is informational for you: the producer's gate runs it."
+                        .to_owned()
+                },
                 crate::challenge_tool::CHALLENGE_TOOL,
                 ic.id,
                 UntrustedText::new(ic.symbols.join("\n"))

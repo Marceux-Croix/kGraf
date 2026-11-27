@@ -23,7 +23,7 @@
 use kgraf_core::{Money, ParallelismLimits};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering as AtomicOrdering};
 
 /// The starting user-facing cap: inside the three-to-five band 0017 names, a
 /// starting point to tune with measurement, not a researched number.
@@ -102,11 +102,37 @@ pub enum AdmissionError {
     AlreadyReleased,
 }
 
-/// Proof a work item was admitted. Not `Clone`: it is returned to the gate once.
+/// The work-item and live-agent counts of one [`AdmissionGate`], shared with
+/// every [`Admitted`] it hands out so a dropped admission can give its slots
+/// back without the gate (which sits behind a mutex the dropper may not hold).
+#[derive(Debug, Default)]
+struct LocalCounts {
+    items: AtomicUsize,
+    agents: AtomicUsize,
+}
+
+impl LocalCounts {
+    /// Lower a count, never below zero: an over-release is a caller defect
+    /// and must not wrap to a huge value that refuses every later admission.
+    fn sub(counter: &AtomicUsize, n: usize) {
+        let _ = counter.try_update(AtomicOrdering::SeqCst, AtomicOrdering::SeqCst, |c| {
+            Some(c.saturating_sub(n))
+        });
+    }
+}
+
+/// Proof a work item was admitted. Not `Clone`: it is returned to the gate once
+/// ([`AdmissionGate::release`]). Dropping it without that gives the slots back
+/// anyway and says so loudly: a drop without a release is a defect in the
+/// dropper, but a leaked slot would refuse admissions until restart.
 #[must_use = "an admission holds capacity until it is released"]
 #[derive(Debug)]
 pub struct Admitted {
     agents: usize,
+    /// The gate's counts this admission raised.
+    counts: Arc<LocalCounts>,
+    /// The shared gate `machine_taken` was reserved on (`None`: no shared gate).
+    machine: Option<Arc<MachineGate>>,
     /// Agent slots also reserved against a shared [`MachineGate`] (0, when
     /// this gate has none): released alongside the local count so the two
     /// never drift apart.
@@ -120,6 +146,37 @@ pub struct Admitted {
 impl Admitted {
     pub fn agents(&self) -> usize {
         self.agents
+    }
+
+    /// Give back everything still held, locally and on the shared gate, and
+    /// disarm. Returns whether anything was held. Idempotent.
+    fn give_back(&mut self) -> bool {
+        let held = self.item || self.agents > 0 || self.machine_taken > 0;
+        if self.item {
+            LocalCounts::sub(&self.counts.items, 1);
+            self.item = false;
+        }
+        LocalCounts::sub(&self.counts.agents, self.agents);
+        self.agents = 0;
+        if self.machine_taken > 0
+            && let Some(machine) = &self.machine
+        {
+            machine.release_agents(self.machine_taken);
+        }
+        self.machine_taken = 0;
+        held
+    }
+}
+
+impl Drop for Admitted {
+    fn drop(&mut self) {
+        let (agents, item) = (self.agents, self.item);
+        if self.give_back() {
+            eprintln!(
+                "kgraf: an admission was dropped without release ({agents} agents, work item: {item}); \
+                 its slots were given back"
+            );
+        }
     }
 }
 
@@ -283,8 +340,21 @@ impl MachineGate {
         }
     }
 
+    /// Give back `n` reserved slots, never below zero: an unchecked
+    /// subtraction past zero wraps and then refuses every admission.
     fn release_agents(&self, n: u32) {
-        self.agents_live.fetch_sub(n, AtomicOrdering::SeqCst);
+        let result =
+            self.agents_live
+                .try_update(AtomicOrdering::SeqCst, AtomicOrdering::SeqCst, |c| {
+                    Some(c.saturating_sub(n))
+                });
+        if let Ok(before) = result
+            && before < n
+        {
+            eprintln!(
+                "kgraf: {n} agent slots were released on the machine gate but only {before} were held"
+            );
+        }
     }
 
     /// Take one execution slot, waiting if none is free. The caller's own
@@ -327,8 +397,7 @@ impl kgraf_tools::ExecGate for MachineGate {
 #[derive(Debug)]
 pub struct AdmissionGate {
     limits: Limits,
-    items: usize,
-    agents: usize,
+    counts: Arc<LocalCounts>,
     refused_items: u64,
     refused_agents: u64,
     /// Shared with every other project's `AdmissionGate` in this process
@@ -355,8 +424,7 @@ impl AdmissionGate {
     pub fn new(limits: Limits) -> Self {
         Self {
             limits,
-            items: 0,
-            agents: 0,
+            counts: Arc::new(LocalCounts::default()),
             refused_items: 0,
             refused_agents: 0,
             machine: None,
@@ -370,8 +438,7 @@ impl AdmissionGate {
     pub fn new_with_machine(limits: Limits, machine: Arc<MachineGate>) -> Self {
         Self {
             limits,
-            items: 0,
-            agents: 0,
+            counts: Arc::new(LocalCounts::default()),
             refused_items: 0,
             refused_agents: 0,
             machine: Some(machine),
@@ -395,31 +462,34 @@ impl AdmissionGate {
                 });
             }
         }
-        if self.items >= self.limits.max_work_items {
+        let (items, live) = self.in_flight();
+        if items >= self.limits.max_work_items {
             self.refused_items += 1;
             if let Some(machine) = &self.machine {
                 machine.release_agents(u32::try_from(agents).unwrap_or(u32::MAX));
             }
             return Err(Refusal::WorkItemCap {
-                in_flight: self.items,
+                in_flight: items,
                 cap: self.limits.max_work_items,
             });
         }
-        if self.agents + agents > self.limits.max_live_agents {
+        if live + agents > self.limits.max_live_agents {
             self.refused_agents += 1;
             if let Some(machine) = &self.machine {
                 machine.release_agents(u32::try_from(agents).unwrap_or(u32::MAX));
             }
             return Err(Refusal::LiveAgentCeiling {
-                live: self.agents,
+                live,
                 requested: agents,
                 ceiling: self.limits.max_live_agents,
             });
         }
-        self.items += 1;
-        self.agents += agents;
+        self.counts.items.fetch_add(1, AtomicOrdering::SeqCst);
+        self.counts.agents.fetch_add(agents, AtomicOrdering::SeqCst);
         Ok(Admitted {
             agents,
+            counts: self.counts.clone(),
+            machine: self.machine.clone(),
             machine_taken: if self.machine.is_some() {
                 u32::try_from(agents).unwrap_or(u32::MAX)
             } else {
@@ -446,36 +516,32 @@ impl AdmissionGate {
                 ceiling: machine.limits().max_agents as usize,
             });
         }
-        if self.agents + agents > self.limits.max_live_agents {
+        let live = self.in_flight().1;
+        if live + agents > self.limits.max_live_agents {
             self.refused_agents += 1;
             if let Some(machine) = &self.machine {
                 machine.release_agents(n);
             }
             return Err(Refusal::LiveAgentCeiling {
-                live: self.agents,
+                live,
                 requested: agents,
                 ceiling: self.limits.max_live_agents,
             });
         }
-        self.agents += agents;
+        self.counts.agents.fetch_add(agents, AtomicOrdering::SeqCst);
         Ok(Admitted {
             agents,
+            counts: self.counts.clone(),
+            machine: self.machine.clone(),
             machine_taken: if self.machine.is_some() { n } else { 0 },
             item: false,
         })
     }
 
     /// Give an admission back.
-    pub fn release(&mut self, admitted: Admitted) {
-        if admitted.item {
-            self.items = self.items.saturating_sub(1);
-        }
-        self.agents = self.agents.saturating_sub(admitted.agents);
-        if admitted.machine_taken > 0
-            && let Some(machine) = &self.machine
-        {
-            machine.release_agents(admitted.machine_taken);
-        }
+    pub fn release(&mut self, mut admitted: Admitted) {
+        // Disarms the admission: its drop then finds nothing held and is silent.
+        admitted.give_back();
     }
 
     /// Release one agent's slot from a multi-agent admission, without
@@ -501,10 +567,10 @@ impl AdmissionGate {
             return Err(AdmissionError::AlreadyReleased);
         }
         admitted.agents -= 1;
-        self.agents = self.agents.saturating_sub(1);
+        LocalCounts::sub(&admitted.counts.agents, 1);
         if admitted.machine_taken > 0 {
             admitted.machine_taken -= 1;
-            if let Some(machine) = &self.machine {
+            if let Some(machine) = &admitted.machine {
                 machine.release_agents(1);
             }
         }
@@ -512,7 +578,10 @@ impl AdmissionGate {
     }
 
     pub fn in_flight(&self) -> (usize, usize) {
-        (self.items, self.agents)
+        (
+            self.counts.items.load(AtomicOrdering::SeqCst),
+            self.counts.agents.load(AtomicOrdering::SeqCst),
+        )
     }
 
     /// Refusals so far: (work-item cap, live-agent ceiling).
@@ -1260,5 +1329,80 @@ mod tests {
             .await
             .expect("did not time out")
             .expect("no panic");
+    }
+
+    /// A dropped admission gives its work item, its agents and its machine
+    /// slots back. Before, the counts lived in the gate and the drop leaked
+    /// them until restart.
+    #[test]
+    fn a_dropped_admission_gives_its_slots_back() {
+        let machine = MachineGate::new(machine_limits(3));
+        let mut gate =
+            AdmissionGate::new_with_machine(Limits::new(1, 3).expect("limits"), machine.clone());
+        let held = gate.try_admit(3).expect("three agents, one item");
+        assert_eq!(gate.in_flight(), (1, 3));
+        assert_eq!(machine.agents_live(), 3);
+        assert!(gate.try_admit(1).is_err(), "the gate is full");
+        drop(held);
+        assert_eq!(gate.in_flight(), (0, 0), "the local counts came back");
+        assert_eq!(machine.agents_live(), 0, "the machine slots came back");
+        let again = gate.try_admit(3).expect("a drop leaves the gate usable");
+        gate.release(again);
+    }
+
+    /// A drop after `release_one` gives back only what is still held, and an
+    /// agent-only admission leaves the work item count alone.
+    #[test]
+    fn a_dropped_partial_or_agent_only_admission_gives_back_its_own_share() {
+        let machine = MachineGate::new(machine_limits(4));
+        let mut gate =
+            AdmissionGate::new_with_machine(Limits::new(2, 4).expect("limits"), machine.clone());
+        let item = gate.try_admit(1).expect("item");
+        let mut two = gate.try_admit(2).expect("item with two agents");
+        gate.release_one(&mut two).expect("one of two");
+        let reader = gate.try_admit_agents(1).expect("reader");
+        assert_eq!(gate.in_flight(), (2, 3));
+        drop(reader);
+        assert_eq!(gate.in_flight(), (2, 2), "the items stay held");
+        drop(two);
+        assert_eq!(gate.in_flight(), (1, 1));
+        assert_eq!(machine.agents_live(), 1);
+        gate.release(item);
+        assert_eq!(gate.in_flight(), (0, 0));
+        assert_eq!(machine.agents_live(), 0);
+    }
+
+    /// A release is final: the drop that follows it gives nothing back a
+    /// second time (it would take another admission's slots).
+    #[test]
+    fn a_released_admission_does_not_release_again_on_drop() {
+        let machine = MachineGate::new(machine_limits(4));
+        let mut gate =
+            AdmissionGate::new_with_machine(Limits::new(4, 4).expect("limits"), machine.clone());
+        let first = gate.try_admit(1).expect("first");
+        let other = gate.try_admit(1).expect("other");
+        gate.release(first);
+        assert_eq!(gate.in_flight(), (1, 1), "the other admission still counts");
+        assert_eq!(machine.agents_live(), 1);
+        gate.release(other);
+        assert_eq!(machine.agents_live(), 0);
+    }
+
+    /// Releasing more than was taken on the machine gate stops at zero. The
+    /// unchecked subtraction wrapped to a huge count that refused every later
+    /// admission.
+    #[test]
+    fn an_over_release_does_not_wrap_the_machine_count() {
+        let machine = MachineGate::new(machine_limits(3));
+        let mut gate =
+            AdmissionGate::new_with_machine(Limits::new(4, 4).expect("limits"), machine.clone());
+        let one = gate.try_admit(1).expect("one");
+        machine.release_agents(5);
+        assert_eq!(machine.agents_live(), 0, "stopped at zero");
+        gate.release(one);
+        assert_eq!(machine.agents_live(), 0, "a late release stays at zero");
+        let next = gate.try_admit(3).expect("the gate still admits");
+        gate.release(next);
+        assert_eq!(machine.agents_live(), 0);
     }
 }

@@ -79,7 +79,7 @@ impl ChangeInput {
                     None => Err(OrchestratorError::NothingChanged),
                 }
             }
-            ChangeSource::Change | ChangeSource::PlanReview => {
+            ChangeSource::Change | ChangeSource::PlanReview | ChangeSource::Direct => {
                 if self.text.trim().is_empty() {
                     return Err(OrchestratorError::NothingChanged);
                 }
@@ -90,7 +90,10 @@ impl ChangeInput {
 }
 
 /// How a change card ended.
-enum CardAnswer {
+pub(super) enum CardAnswer {
+    /// The card is on the desk and nobody has answered; the loop goes on and
+    /// asks again at its next step.
+    Waiting,
     /// Apply: the user said yes, or the mode stopped asking meanwhile.
     Yes,
     No,
@@ -301,6 +304,20 @@ impl RunLoop {
                 break;
             }
             self.advance_change(i).await?;
+            // With live changes a change that still waits (its delta retry,
+            // its card, the workers it cuts) holds the ones after it: they
+            // are planned and applied in the order the user typed them, and
+            // one change at a time owns the card and the parked contracts.
+            if self.config.live_changes
+                && self.record.changes.get(i).is_some_and(|c| {
+                    matches!(
+                        c.state,
+                        ChangeState::Received | ChangeState::Planning | ChangeState::Answered
+                    )
+                })
+            {
+                break;
+            }
         }
         Ok(())
     }
@@ -342,7 +359,7 @@ impl RunLoop {
         .await
     }
 
-    fn change_state(&mut self, i: usize, state: ChangeState) {
+    pub(super) fn change_state(&mut self, i: usize, state: ChangeState) {
         if let Some(c) = self.record.changes.get_mut(i) {
             c.state = state;
         }
@@ -378,21 +395,28 @@ impl RunLoop {
             };
             match change.state {
                 ChangeState::Received | ChangeState::Planning => {
+                    if self.config.live_changes
+                        && (self.delta_retry_waits(change.number) || self.session_closed())
+                    {
+                        return Ok(());
+                    }
                     if !self.ask_delta(i).await? {
                         return Ok(());
                     }
                 }
                 ChangeState::Answered => {
                     self.apply_answer(i).await?;
-                    if self.stopping
-                        && self
-                            .record
-                            .changes
-                            .get(i)
-                            .is_some_and(|c| c.state == ChangeState::Answered)
+                    if self
+                        .record
+                        .changes
+                        .get(i)
+                        .is_some_and(|c| c.state == ChangeState::Answered)
                     {
-                        // Stopped while its card waited: the answer stays
-                        // saved and a resume asks again.
+                        // Still answered, not applied: the run was stopped
+                        // while its card waited (the answer stays saved and a
+                        // resume asks again), or, with live changes, its card
+                        // waits or the workers it cuts are still ending. The
+                        // loop goes on and asks again at its next step.
                         return Ok(());
                     }
                 }
@@ -406,6 +430,13 @@ impl RunLoop {
                 }
             }
         }
+    }
+
+    /// The user closed the session: no further planner call is made for a
+    /// change, which stays as it is and is asked again by a resume. Read from
+    /// the token, which `close` cancels before the loop sees the command.
+    fn session_closed(&self) -> bool {
+        self.live.close_requested || self.intake.close_token().is_cancelled()
     }
 
     /// Make the delta call for change `i` and save its answer. `Ok(false)`:
@@ -455,12 +486,22 @@ impl RunLoop {
         };
         let reservation = self.reserve_call(&basis, estimate_tokens(&request.prompt.text()) + 600);
         let stop = self.stop_token.clone();
+        // A closed session lets the call go; the run's workers are not cut.
+        let close = self.config.live_changes.then(|| self.intake.close_token());
         let asked_at = self.now();
         let asked = std::time::Instant::now();
         self.publish_planning(Some("change"));
-        let out =
-            super::planner_tasks::cut_by_stop(&stop, self.s.decomposer.replan_delta(&request))
-                .await;
+        let call = self.interactive_delta_call(&request);
+        let out = match &close {
+            Some(close) => super::planner_tasks::cut_by_stop(
+                &stop,
+                super::planner_tasks::cut_by_stop(close, call),
+            )
+            .await
+            .flatten(),
+            None => super::planner_tasks::cut_by_stop(&stop, call).await,
+        };
+        let closed = close.as_ref().is_some_and(|c| c.is_cancelled()) && !stop.is_cancelled();
         self.publish_planning(None);
         self.planner_budget
             .record(u64::try_from(self.now() - asked_at).unwrap_or(0));
@@ -469,15 +510,21 @@ impl RunLoop {
             self.trace_planning_cut("replan_delta", asked).await;
             // The answer never reached the record: a resume asks again. The
             // cut call is counted with this change all the same.
-            self.stopping = true;
+            if !closed {
+                self.stopping = true;
+            }
             self.settle_call(reservation, None)?;
             self.count_stray_calls(i, asked_at);
             self.save()?;
-            self.notices.insert(
+            self.notices.insert(if closed {
+                "the session was closed during a change's planner call; the call may have billed \
+                 and is listed by `kgraf unreconciled`, and a resume asks again"
+                    .to_owned()
+            } else {
                 "the run was stopped during a change's planner call; the call may have billed \
                  and is listed by `kgraf unreconciled`, and a resume asks again"
-                    .to_owned(),
-            );
+                    .to_owned()
+            });
             return Ok(false);
         };
         match out {
@@ -508,7 +555,29 @@ impl RunLoop {
                 let reason = kgraf_secrets::scrub_persist_owned(format!(
                     "the change's planner call failed: {e}"
                 ));
-                self.refuse_change(i, reason).await?;
+                // A rate limit gets one further attempt, at a later step: the
+                // loop does not sleep on it.
+                if self.retry_limited_delta(change.number, &e) {
+                    if let Some(c) = self.record.changes.get_mut(i) {
+                        c.state = ChangeState::Received;
+                    }
+                    self.save()?;
+                    self.note_change(
+                        i,
+                        "retry",
+                        "the planner call was rate limited; it is asked once more shortly"
+                            .to_owned(),
+                    )
+                    .await?;
+                // A rate limit that outlasted the one further attempt is not a
+                // refusal of the change: it is kept, pending.
+                } else if self.config.live_changes
+                    && super::live_changes::rate_limit_wait(&e).is_some()
+                {
+                    self.pend_change(i, reason).await?;
+                } else {
+                    self.refuse_change(i, reason).await?;
+                }
                 Ok(false)
             }
         }
@@ -519,6 +588,8 @@ impl RunLoop {
             "change {} was not applied: {reason}",
             self.record.changes.get(i).map_or(0, |c| c.number)
         ));
+        let number = self.record.changes.get(i).map_or(0, |c| c.number);
+        self.drop_change_card(number);
         self.change_state(
             i,
             ChangeState::Refused {
@@ -588,6 +659,12 @@ impl RunLoop {
                 return self.save();
             }
         };
+        // A live change whose card waits, or whose cut workers are still
+        // ending, is not prepared again at every loop step: that is done once
+        // the wait is over.
+        if self.config.live_changes && self.live_change_waits(&change) {
+            return Ok(());
+        }
         let (adds, changes, removes) = match answer {
             DeltaAnswer::NoChange { answer } => {
                 let applied = AppliedOps {
@@ -701,8 +778,21 @@ impl RunLoop {
                 return self.reask_or_refuse(i, refusal.to_string(), false).await;
             }
         }
-        let users_yes = change.source.is_users_yes();
-        if delta::needs_yes(mode, prepared.class, users_yes) {
+        // A reconciliation the loop started from a worker's own work is not
+        // the user's words: it gets the card the mode asks for.
+        let users_yes =
+            change.source.is_users_yes() && !crate::direct_change::is_reconciliation(&change.text);
+        // Every contract the change touches waits for it, from now until it
+        // has ended: a queued one is not dispatched on its old text.
+        if self.config.live_changes {
+            self.live.parked = Some((
+                change.number,
+                prepared.touched_ids().into_iter().collect::<BTreeSet<_>>(),
+            ));
+        }
+        if delta::needs_yes(mode, prepared.class, users_yes)
+            && !self.live.approved.contains(&change.number)
+        {
             if let Some(c) = self.record.changes.get_mut(i) {
                 c.class = Some(prepared.class);
             }
@@ -719,8 +809,15 @@ impl RunLoop {
                     )
                     .await;
             }
-            match self.ask_for_change(&change, &prepared, users_yes).await? {
+            let answered = if self.config.live_changes {
+                self.poll_change_card(&change, &prepared, users_yes).await?
+            } else {
+                self.ask_for_change(&change, &prepared, users_yes).await?
+            };
+            match answered {
                 CardAnswer::Yes => {}
+                // The card waits; the loop goes on and asks again.
+                CardAnswer::Waiting => return Ok(()),
                 CardAnswer::No => {
                     return self
                         .refuse_change(i, "you answered no to the change".to_owned())
@@ -738,6 +835,12 @@ impl RunLoop {
                         .await;
                 }
             }
+        }
+        // A running worker the change closes is cut now and the contract
+        // closes when the worker has finished: the delta applies at a later
+        // step (`live_changes.rs`).
+        if self.config.live_changes && self.cut_closed_contracts(&prepared, change.number).await? {
+            return Ok(());
         }
         // Whole or nothing: applied to a copy, which replaces the record in
         // one save.
@@ -989,6 +1092,12 @@ impl RunLoop {
         )
         .into_owned();
         let now = self.now();
+        // A change typed with `/now` interrupts the running worker.
+        let mode = if self.live.now_changes.contains(&number) {
+            InjectMode::Interrupt
+        } else {
+            InjectMode::AtBoundary
+        };
         let store = sessions::sessions_of(&self.s);
         for worker in &c.workers {
             let row = delta::redirect_row_id(number, worker.as_str());
@@ -1002,7 +1111,7 @@ impl RunLoop {
                 session: worker.clone(),
                 source: InboxSource::User,
                 kind: InboxKind::Redirect,
-                mode: InjectMode::AtBoundary,
+                mode,
                 text: text.clone(),
                 received_ms: now,
                 not_before_ms: now,
@@ -1013,6 +1122,10 @@ impl RunLoop {
                     "the change's redirect to {worker} could not be recorded, so its next \
                      round does not see it: {e}"
                 ));
+            } else if self.config.live_changes {
+                // A worker that runs now takes it at its next boundary (or at
+                // once); one that does not, at its resume.
+                self.inject_now_or_later(worker, &item);
             }
         }
         self.note_change(
@@ -1315,7 +1428,7 @@ impl RunLoop {
         };
         let kind = match change.source {
             ChangeSource::Edit | ChangeSource::Copy => crate::latency::LatencyKind::EditApplied,
-            ChangeSource::Change | ChangeSource::PlanReview => {
+            ChangeSource::Change | ChangeSource::PlanReview | ChangeSource::Direct => {
                 crate::latency::LatencyKind::DeltaApplied
             }
         };

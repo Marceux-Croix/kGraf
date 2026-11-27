@@ -112,6 +112,22 @@ impl RunLoop {
                 "contract `{contract_id}` is not open"
             )));
         };
+        // The user's direct message is more than this contract holds: the
+        // worker is not stopped, and the plan is reconciled in the background
+        // (decision 0100, section 7a). Outside the shortfall bound: it is no
+        // claim that the brief cannot be done.
+        if kind == ShortfallKind::DirectChange {
+            if !self.config.live_changes {
+                return Ok(ContractReply::ShortfallInvalid(
+                    "kind direct_change is not available in this run; use permission or \
+                     instructions"
+                        .to_owned(),
+                ));
+            }
+            return self
+                .on_direct_shortfall(&worker, &contract_id, &need, &why)
+                .await;
+        }
         // One report per attempt: the attempt is stopping.
         if contract.shortfall_workers.contains(&worker)
             || contract.shortfall_stuck.contains(&worker)
@@ -245,6 +261,8 @@ impl RunLoop {
                 };
                 (stored(&subject), why)
             }
+            // Answered above, before the one-report bound.
+            (ShortfallKind::DirectChange, _) => (asked.clone(), why.clone()),
         };
         let decision = decide_in_plan(
             kind,

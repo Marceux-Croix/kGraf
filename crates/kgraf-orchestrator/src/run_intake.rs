@@ -66,6 +66,14 @@ impl IntakeKind {
 
 /// The target of a row that addresses the whole run.
 pub const RUN_TARGET: &str = "run";
+/// The target of a change row typed with `/now`: its redirects interrupt.
+pub const RUN_NOW_TARGET: &str = "run:now";
+/// Ends the target of a node message typed with `/now`: `<contract>!now`.
+pub const NODE_NOW_SUFFIX: &str = "!now";
+/// The acknowledgment of a change the live loop will plan and apply.
+pub const CHANGE_NOTED: &str = "noted as a change to the plan";
+/// The acknowledgment of a message for one work node.
+pub const NODE_NOTED: &str = "sent to the work node";
 
 /// The acknowledgment of a note the live loop will fold (unchanged from the
 /// reply the loop itself gave before intake existed).
@@ -85,6 +93,8 @@ pub struct LoopSnapshot {
     pub run: Option<RunId>,
     /// A loop is running this run now.
     pub live: bool,
+    /// The loop takes live changes: it stays attached after the run completes.
+    pub live_changes: bool,
     /// The run's status at the last publish.
     pub status: Option<StatusReport>,
     /// Questions waiting for the user at the last publish.
@@ -102,7 +112,8 @@ pub(crate) fn ack_text(snapshot: &LoopSnapshot, loop_gone: bool) -> &'static str
         .status
         .as_ref()
         .is_some_and(|s| s.status == RunStatus::Completed);
-    if completed {
+    // A loop that stays attached after the run completed takes the line in.
+    if completed && !(snapshot.live && snapshot.live_changes) {
         NOTED_COMPLETED
     } else if loop_gone || !snapshot.live {
         NOTED_NOT_RUNNING
@@ -169,6 +180,9 @@ pub(crate) struct Intake {
     /// When the run's stop was asked for, for the stop latency of a call it
     /// cut.
     stop_at: Mutex<Option<std::time::Instant>>,
+    /// Cancelled when the session is closed: ends a planner call a change is
+    /// waiting on, without stopping the run's workers.
+    close: kgraf_tools::CancellationToken,
 }
 
 impl std::fmt::Debug for Intake {
@@ -192,7 +206,18 @@ impl Intake {
             snapshot: watch::Sender::new(LoopSnapshot::default()),
             acks: Mutex::new(Vec::new()),
             stop_at: Mutex::new(None),
+            close: kgraf_tools::CancellationToken::new(),
         })
+    }
+
+    /// The session is closing: a planner call a change waits on is let go.
+    pub(crate) fn note_close(&self) {
+        self.close.cancel();
+    }
+
+    /// Cancelled once the session is closed.
+    pub(crate) fn close_token(&self) -> kgraf_tools::CancellationToken {
+        self.close.clone()
     }
 
     fn sink(&self) -> Result<&Sink, String> {
@@ -289,5 +314,40 @@ impl Intake {
             .lock()
             .map(|mut a| std::mem::take(&mut *a))
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn completed(live: bool, live_changes: bool) -> LoopSnapshot {
+        LoopSnapshot {
+            live,
+            live_changes,
+            status: Some(StatusReport {
+                run: "r".into(),
+                status: RunStatus::Completed,
+                verified: 0,
+                open: 0,
+                in_flight: Vec::new(),
+                held: Vec::new(),
+                spent: kgraf_core::Money::default(),
+                waiting: String::new(),
+                text: String::new(),
+                occupancy: Vec::new(),
+            }),
+            ..LoopSnapshot::default()
+        }
+    }
+
+    /// Live changes off: a completed run's acknowledgment is the one it always
+    /// was, whether or not the loop is still alive. Only an attached loop
+    /// (live changes on) takes the line in.
+    #[test]
+    fn a_completed_run_acks_as_before_unless_the_loop_stays_attached() {
+        assert_eq!(ack_text(&completed(true, false), false), NOTED_COMPLETED);
+        assert_eq!(ack_text(&completed(false, false), false), NOTED_COMPLETED);
+        assert_eq!(ack_text(&completed(true, true), false), NOTED);
     }
 }

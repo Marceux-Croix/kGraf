@@ -441,7 +441,7 @@ fn read(
             let page = EventTail::newest_of_page(s, ROWS, &SHOWN)?;
             // The filtered read never returns a row with an op this build does
             // not know, so those rows are read separately, once each, and kept.
-            faults.extend(EventTail::unknown_ops_since(s, scanned)?);
+            add_new_faults(faults, EventTail::unknown_ops_since(s, scanned)?);
             let mut seen: std::collections::HashSet<i64> = faults.iter().map(|f| f.seq).collect();
             // Payload faults come with the shown rows; a row seen again on a later
             // poll is not listed twice.
@@ -465,6 +465,13 @@ fn read(
         *store = None;
     }
     result
+}
+
+/// Keep each faulty row once. The scan has no upper bound, so a row written
+/// between the watermark read and the scan is found again by the next poll.
+fn add_new_faults(faults: &mut Vec<ChangeFault>, found: Vec<ChangeFault>) {
+    let mut seen: std::collections::HashSet<i64> = faults.iter().map(|f| f.seq).collect();
+    faults.extend(found.into_iter().filter(|f| seen.insert(f.seq)));
 }
 
 /// The card's line for a change-log row that could not be read whole.
@@ -635,6 +642,22 @@ mod tests {
             .expect("rows");
         assert!(key > first_key);
         assert_eq!(unreadable(&rows).len(), 3, "{rows:?}");
+    }
+
+    /// A row the scan finds on two polls is listed once.
+    #[test]
+    fn a_fault_found_twice_is_kept_once() {
+        let fault = |seq| ChangeFault {
+            seq,
+            ts: 1,
+            table: "t".into(),
+            reason: "r".into(),
+            kept: false,
+        };
+        let mut faults = vec![fault(3)];
+        add_new_faults(&mut faults, vec![fault(3), fault(4), fault(4)]);
+        let seqs: Vec<i64> = faults.iter().map(|f| f.seq).collect();
+        assert_eq!(seqs, vec![3, 4]);
     }
 
     /// A real mirror write reaches the card through the watch's own read as one

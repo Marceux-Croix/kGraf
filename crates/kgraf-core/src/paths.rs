@@ -225,6 +225,36 @@ fn is_kgraf_state_name(f: &str) -> bool {
 /// (`.tool-versions`, `.python-version`, `.nvmrc`). A project manifest
 /// (`package.json`, `pom.xml`, `go.mod`, `go.work`, `pyproject.toml`, a
 /// `.csproj`) is ordinary work and is not one.
+/// Whether `path` (relative to the repository root) is under `.github/workflows`:
+/// a CI workflow, which the forge runs with the repository's secrets on its own
+/// trigger, outside every sandbox kGraf sets up. Names fold as the volume
+/// resolves them (case, Unicode, an NTFS stream suffix, trailing dots and
+/// spaces), and `GITHUB~N` and `WORKFL~N` are the NTFS short names.
+pub fn is_ci_workflow_path(path: &Path) -> bool {
+    let mut names = path.components().filter_map(|c| match c {
+        Component::Normal(n) => Some(
+            fold_name(&n.to_string_lossy())
+                .split(':')
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches(['.', ' '])
+                .to_owned(),
+        ),
+        _ => None,
+    });
+    let short = |f: &str, stem: &str| {
+        f.strip_prefix(stem)
+            .and_then(|r| r.strip_prefix('~'))
+            .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+    };
+    names
+        .next()
+        .is_some_and(|f| f == ".github" || short(&f, "github"))
+        && names
+            .next()
+            .is_some_and(|f| f == "workflows" || short(&f, "workfl"))
+}
+
 pub fn is_build_config_path(path: &Path) -> bool {
     let names: Vec<String> = path
         .components()

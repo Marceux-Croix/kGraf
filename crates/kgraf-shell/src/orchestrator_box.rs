@@ -47,6 +47,14 @@ pub enum BoxCommand {
     },
     /// `/land [into <branch>]`.
     Land(Option<String>),
+    /// `/note`, `/now` or `/to <contract>` with its text, routed by rule
+    /// while a run is open (decision 0100, section 4).
+    Routed(String),
+    /// `/close` ends the session of a run that stays open; `/new` also
+    /// points at starting the next one.
+    Close {
+        new: bool,
+    },
     Unknown(String),
 }
 
@@ -64,7 +72,10 @@ pub const HELP: &str = "Type a note for the running run. /run <instruction> star
 /compact compacts the orchestrator; /compact selected or /compact <worker> targets a \
 worker. /edit opens the run's instruction to edit it as one change (/edit --new: a new run \
 copied from it). /land lands the run onto your branch as one merge commit (/land into <branch> \
-picks the branch). //text sends /text as a note.";
+picks the branch). While a run is open with live changes on: a line is a change to the plan, a \
+question goes to the answer route, /note <text> is information, /now <text> reaches a running \
+worker at once, /to <contract> <text> talks to one work node, and /close ends the session \
+(/new then /run starts the next). //text sends /text as a note.";
 
 /// Parse one line of input.
 pub fn parse(input: &str) -> BoxCommand {
@@ -100,6 +111,9 @@ pub fn parse(input: &str) -> BoxCommand {
         ("compact", [worker]) => BoxCommand::Compact(CompactTarget::Worker((*worker).to_owned())),
         ("edit", args) => crate::edit_card::parse(line, args),
         ("land", args) => land_card::parse(line, args),
+        ("note" | "now" | "to", [_, ..]) => BoxCommand::Routed(line.to_owned()),
+        ("close", []) => BoxCommand::Close { new: false },
+        ("new", []) => BoxCommand::Close { new: true },
         _ => BoxCommand::Unknown(line.to_owned()),
     }
 }
@@ -192,6 +206,23 @@ pub trait BoxBackend {
     /// entry. Refused by default when no project is open to route against.
     fn route_question(&mut self, _text: &str) -> Result<(), String> {
         Err("no project is open to route this question against".to_owned())
+    }
+
+    /// Whether lines typed while a run is open are routed (changes, questions,
+    /// direct messages) rather than all sent as notes (decision 0100,
+    /// section 4). Off by default.
+    fn live_changes(&self) -> bool {
+        false
+    }
+
+    /// The contracts and files of the open plan, for the line router.
+    fn routing_facts(&self) -> (Vec<String>, Vec<String>) {
+        (Vec::new(), Vec::new())
+    }
+
+    /// End the session of a run that stays open after it completes.
+    fn close(&mut self) -> Result<(), String> {
+        Err("this window does not keep a finished run open".to_owned())
     }
 
     /// Offers waiting on the user: "this looks like
@@ -351,6 +382,8 @@ pub struct BoxModel {
     /// graph record resolved once the new project's name is known). `decline_question_offer` never
     /// sets this: it dispatches in this project instead (step 4).
     pending_new_project: Option<(String, Option<String>)>,
+    /// What the last answered approval said, for the window's snackbar (CMP-CARD-7).
+    resolution: Option<String>,
     /// An offer card's chosen answer (`true` accept, `false` decline), waiting
     /// on its own CMP-CARD-3 confirm step. Kept apart from `confirming`
     /// (approval cards): offer ids and ask ids are assigned by unrelated
@@ -364,6 +397,9 @@ pub struct BoxModel {
     pub edit: crate::edit_card::EditCard,
     /// `/land`, the land suggestion and the untested-land warning.
     pub land: land_card::LandCard,
+    /// Routing of lines typed while a run is open, and the one confirm card
+    /// (decision 0100, section 4).
+    pub live: crate::live_lines::LiveLines,
 }
 
 impl BoxModel {
@@ -455,7 +491,11 @@ impl BoxModel {
             BoxCommand::Note(text) => match state {
                 BackendState::Running { .. } => {
                     let composed = self.compose_with_attachments(&text);
-                    self.send(backend, InboundKind::Note, &composed)
+                    if backend.live_changes() {
+                        crate::live_lines::submit(self, backend, &composed)
+                    } else {
+                        self.send(backend, InboundKind::Note, &composed)
+                    }
                 }
                 // A plain line still never blindly starts a paid run as its own
                 // instruction; with no run in this window it is routed
@@ -483,6 +523,23 @@ impl BoxModel {
                     "not sent: the run is still starting; send it again once it runs".to_owned(),
                 )),
             },
+            // With live changes off these are not commands, exactly as before.
+            BoxCommand::Routed(line) if !backend.live_changes() => self.push(Line::Error(
+                format!("`{line}` is not a command, and was not sent. /help lists them."),
+            )),
+            BoxCommand::Close { new } if !backend.live_changes() => {
+                let line = if new { "/new" } else { "/close" };
+                self.push(Line::Error(format!(
+                    "`{line}` is not a command, and was not sent. /help lists them."
+                )))
+            }
+            BoxCommand::Routed(line) => match state {
+                BackendState::Running { .. } => {
+                    crate::live_lines::submit_command(self, backend, &line)
+                }
+                _ => self.push(Line::Error("not sent: no run is open".to_owned())),
+            },
+            BoxCommand::Close { new } => crate::live_lines::close(self, backend, new),
             BoxCommand::Run(instruction) => match state {
                 BackendState::Idle {
                     can_start: true, ..
@@ -538,6 +595,16 @@ impl BoxModel {
         }
     }
 
+    /// Send one routed line (`live_lines.rs`).
+    pub(crate) fn send_line(
+        &mut self,
+        backend: &mut dyn BoxBackend,
+        kind: InboundKind,
+        text: &str,
+    ) {
+        self.send(backend, kind, text);
+    }
+
     fn send(&mut self, backend: &mut dyn BoxBackend, kind: InboundKind, text: &str) {
         match backend.send(kind, text) {
             Ok(id) => self.awaiting.push(id),
@@ -551,6 +618,10 @@ impl BoxModel {
     /// id if it has one), opens a new project through the same "Add project"
     /// path, seeded with the question, and records the resolution on the
     /// origin project's graph once the new project's name is known.
+    pub fn take_resolution(&mut self) -> Option<String> {
+        self.resolution.take()
+    }
+
     pub fn take_new_project_request(&mut self) -> Option<(String, Option<String>)> {
         self.pending_new_project.take()
     }
@@ -588,10 +659,13 @@ impl BoxModel {
             AskAnswer::Deny { .. } => "denied",
         };
         match backend.answer(ask.id, answer) {
-            Ok(()) => self.push(Line::Notice(format!(
-                "{} for {} ({}): {what}",
-                ask.tool, ask.worker, ask.question
-            ))),
+            Ok(()) => {
+                self.resolution = Some(format!("{}: {what}", ask.tool));
+                self.push(Line::Notice(format!(
+                    "{} for {} ({}): {what}",
+                    ask.tool, ask.worker, ask.question
+                )))
+            }
             Err(e) => self.push(Line::Error(format!("the answer was not taken: {e}"))),
         }
     }
@@ -702,8 +776,13 @@ fn state_label(state: &BackendState) -> String {
 pub struct BoxOptions {
     /// The token-attribution line under the composer.
     pub attribution: String,
-    /// The pending ask to flash (the bell's jump), if any.
-    pub flash_ask: Option<u64>,
+    /// The pending asks to flash (the bell's jump, or a pill that stands for several
+    /// cards), in the order the caller lists them. The first one drawn here is scrolled
+    /// into view.
+    pub flash_ask: Vec<u64>,
+    /// A failure card above the approvals is flashed too. The scroll then goes to
+    /// that card, which comes first, and the approval cards only flash.
+    pub failure_flashed: bool,
     /// Give the composer keyboard focus this frame.
     pub focus_input: bool,
 }
@@ -716,6 +795,23 @@ pub fn show(
     selected_worker: Option<&str>,
 ) {
     show_styled(ui, model, backend, selected_worker, &BoxOptions::default());
+}
+
+/// Whether the ask card `id` is one of the cards to flash.
+fn is_flashed(opts: &BoxOptions, id: u64) -> bool {
+    opts.flash_ask.contains(&id)
+}
+
+/// The ask card to scroll to: the first of the flashed asks that is drawn as a single
+/// card, in the caller's order, unless a failure card above already takes the scroll.
+fn scroll_target(opts: &BoxOptions, singles: &[PendingAsk]) -> Option<u64> {
+    if opts.failure_flashed {
+        return None;
+    }
+    opts.flash_ask
+        .iter()
+        .copied()
+        .find(|id| singles.iter().any(|a| a.id == *id))
 }
 
 /// A pinned card: a pending action card (CMP-CARD-1), for one pending approval. Answered in
@@ -1050,12 +1146,13 @@ pub fn show_styled(
     for group in &grouped {
         crate::permission_bar::draw_group(ui, &mut model.perm, backend, group, &p, &mut said);
     }
+    let scroll_id = scroll_target(opts, &singles);
     for pair in singles.chunks(2) {
         ui.columns(2, |cols| {
             for (col, ask) in cols.iter_mut().zip(pair) {
-                let rect =
-                    approval_card(col, model, backend, ask, opts.flash_ask == Some(ask.id), &p);
-                if opts.flash_ask == Some(ask.id) {
+                let flash = is_flashed(opts, ask.id);
+                let rect = approval_card(col, model, backend, ask, flash, &p);
+                if scroll_id == Some(ask.id) {
                     col.scroll_to_rect(rect, Some(egui::Align::Center));
                 }
             }
@@ -1095,6 +1192,8 @@ pub fn show_styled(
         });
         ui.add_space(8.0);
     }
+    // The one confirm card of a line the routing rules read two ways.
+    crate::live_lines::confirm_card(ui, model, backend, &p);
 
     if !model.lines().is_empty() {
         egui::ScrollArea::vertical()
@@ -1203,16 +1302,17 @@ pub fn show_styled(
             let mut send = false;
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - send_w).max(80.0);
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut model.input)
-                        .hint_text(
-                            "Tell the orchestrator what to do next: a note for the run, \
-                             /run <instruction>, /status, /compact, /help",
-                        )
-                        .frame(egui::Frame::NONE)
-                        .desired_width(width),
+                // CMP-FLD-2, CMP-FLD-3: a growing text area; Enter sends.
+                let field = crate::composer_field::show(
+                    ui,
+                    &p,
+                    "orchestrator_box",
+                    &mut model.input,
+                    "Tell the orchestrator what to do next: a note for the run, /run <instruction>, /status, /compact, /help",
+                    width,
                 );
-                let line_y = resp.rect.bottom() + 2.0;
+                let resp = field.response.clone();
+                let line_y = field.rect.bottom() + 2.0;
                 let (color, w) = if model.empty_send {
                     (p.danger, 2.0)
                 } else if resp.has_focus() {
@@ -1233,7 +1333,7 @@ pub fn show_styled(
                 if opts.focus_input {
                     resp.request_focus();
                 }
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if field.send {
                     send = true;
                     resp.request_focus();
                 }
@@ -1269,6 +1369,63 @@ pub fn show_styled(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    fn pending(id: u64) -> PendingAsk {
+        PendingAsk {
+            id,
+            worker: "w".into(),
+            task: "t".into(),
+            tool: "t".into(),
+            question: String::new(),
+            asked_by: String::new(),
+            input: String::new(),
+            raised_at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn a_pill_for_two_cards_flashes_both_and_scrolls_to_the_first_listed() {
+        let opts = BoxOptions {
+            flash_ask: vec![9, 4],
+            ..BoxOptions::default()
+        };
+        let singles = [pending(4), pending(9), pending(5)];
+        assert!(is_flashed(&opts, 4) && is_flashed(&opts, 9));
+        assert!(!is_flashed(&opts, 5));
+        assert_eq!(scroll_target(&opts, &singles), Some(9));
+    }
+
+    #[test]
+    fn one_flashed_card_behaves_as_before() {
+        let opts = BoxOptions {
+            flash_ask: vec![4],
+            ..BoxOptions::default()
+        };
+        let singles = [pending(4), pending(5)];
+        assert!(is_flashed(&opts, 4) && !is_flashed(&opts, 5));
+        assert_eq!(scroll_target(&opts, &singles), Some(4));
+        assert_eq!(scroll_target(&BoxOptions::default(), &singles), None);
+    }
+
+    #[test]
+    fn a_flashed_failure_card_takes_the_scroll_and_the_asks_only_flash() {
+        let opts = BoxOptions {
+            flash_ask: vec![4],
+            failure_flashed: true,
+            ..BoxOptions::default()
+        };
+        assert!(is_flashed(&opts, 4));
+        assert_eq!(scroll_target(&opts, &[pending(4)]), None);
+    }
+
+    #[test]
+    fn the_scroll_skips_a_flashed_ask_that_is_not_a_single_card() {
+        let opts = BoxOptions {
+            flash_ask: vec![2, 4],
+            ..BoxOptions::default()
+        };
+        assert_eq!(scroll_target(&opts, &[pending(4)]), Some(4));
+    }
 
     #[test]
     fn parsing_keeps_text_as_data_and_refuses_unknown_commands() {
@@ -1446,6 +1603,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn with_live_changes_off_the_live_commands_are_unknown_like_any_other() {
+        for line in ["/close", "/new", "/note x", "/now x", "/to c1 x"] {
+            let (mut m, mut b) = (BoxModel::default(), running());
+            submit(&mut m, &mut b, line, None);
+            assert!(b.sent.is_empty(), "{line} sent nothing");
+            let Some(Line::Error(e)) = m.lines().last() else {
+                panic!("{line} is refused");
+            };
+            assert!(e.contains("is not a command"), "{line}: {e}");
+        }
+    }
+
+    #[test]
     fn with_no_run_only_an_explicit_run_command_starts_one() {
         let mut m = BoxModel::default();
         let mut b = Recorder {
@@ -1563,6 +1733,12 @@ pub(crate) mod tests {
         m.answer(&mut b, &ask, AskAnswer::AllowAlways);
         assert_eq!(b.answered, [(4, AskAnswer::AllowAlways)]);
         assert!(matches!(m.lines().last(), Some(Line::Notice(n)) if n.contains("allowed always")));
+        // CMP-CARD-7: the window's snackbar reads this, once.
+        assert_eq!(
+            m.take_resolution().as_deref(),
+            Some("shell: allowed always")
+        );
+        assert_eq!(m.take_resolution(), None);
     }
 
     type State = (BoxModel, Recorder);
@@ -1586,9 +1762,10 @@ pub(crate) mod tests {
     fn typing_in_the_widget_and_pressing_enter_sends_through_the_backend() {
         use egui_kittest::kittest::Queryable;
         let mut h = harness(running());
-        h.get_by_role(egui::accesskit::Role::TextInput).focus();
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .focus();
         h.run();
-        h.get_by_role(egui::accesskit::Role::TextInput)
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
             .type_text("prefer small functions");
         h.run();
         h.key_press(egui::Key::Enter);
@@ -1690,8 +1867,8 @@ pub(crate) mod tests {
         h.run();
         h.get_by_label("Question from w3");
         h.get_by_label_contains("arena or bump allocator");
-        // Two text inputs exist (the composer's own field, always drawn, and
-        // the question card's): the card draws first, so its field is first.
+        // The question card's field is the only single-line input (the composer
+        // is a multiline text area).
         let field = h
             .get_all_by_role(egui::accesskit::Role::TextInput)
             .next()

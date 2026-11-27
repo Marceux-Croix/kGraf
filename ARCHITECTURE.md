@@ -337,7 +337,7 @@ Local-only usage counts and errors. `kgraf-diag` has no network code ([0069]). O
 - A gate that refuses to build without an agreed roadmap on every path. An instruction given directly dispatches without one.
 - A runs table. The run record has a `parent_run` field that nothing sets yet, so delegation is not a walkable tree.
 - Edges from a work node to the code nodes it is expected to change.
-- Edges re-routed between folded parents ([0068]); a bloom pass, and node glow boosted by channel dominance.
+- A bloom pass, and node glow boosted by channel dominance.
 - Call traces on nodes.
 - Execution runtimes other than git worktrees.
 - A sandbox strength display. Each backend reports its strength as data (`IsolationStrength`), and no surface shows it.

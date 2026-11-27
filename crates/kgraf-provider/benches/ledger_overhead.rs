@@ -56,7 +56,7 @@
 //! database's own commits. Throughput under concurrency is in
 //! `benches/ledger_concurrent.rs`.
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group};
 use futures_util::FutureExt;
 use kgraf_core::{Protocol, TokenUsage};
 use kgraf_provider::{
@@ -65,6 +65,38 @@ use kgraf_provider::{
 };
 use std::hint::black_box;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Accounting overhead per call on the stub vendor ([`Settles`]): `begin`, the
+/// call through the route limiter, and the settle inside it. Each case runs
+/// `BUDGET_CALLS` calls after `BUDGET_WARM_UP`, each timed on its own, and the
+/// 50th and 90th percentile are held to `(p50, p90)`.
+///
+/// Measured 2026-11-27, release profile, Apple silicon, with the machine
+/// loaded (load average about 115, so the numbers are slower than on a quiet
+/// machine), over four runs: in memory p50 28.7 to 29.4 us, p90 34.8 to 46.7 us;
+/// on disk p50 423 to 882 us, p90 1.89 to 4.75 ms (the fsync of each commit
+/// dominates, so the disk numbers move about 2x with the load, and the p90 is
+/// its tail). Each budget is the largest measurement times 2.5, rounded up.
+/// **Provisional:** measured on a heavily loaded machine, so these are upper
+/// bounds, not a quiet-machine baseline; re-measure on a quiet machine and
+/// tighten them.
+/// The headroom covers run to run variance; a widening beyond it on a loaded
+/// machine is `KGRAF_BENCH_BUDGET_SCALE`'s job, not a looser budget.
+const BUDGETS: &[(&str, Duration, Duration)] = &[
+    (
+        "in_memory",
+        Duration::from_micros(75),
+        Duration::from_micros(105),
+    ),
+    (
+        "on_disk",
+        Duration::from_micros(2_300),
+        Duration::from_micros(12_000),
+    ),
+];
+const BUDGET_CALLS: usize = 4_000;
+const BUDGET_WARM_UP: usize = 200;
 
 fn usage() -> TokenUsage {
     TokenUsage {
@@ -208,5 +240,119 @@ fn rate_limited(c: &mut Criterion, usage: &TokenUsage) {
     group.finish();
 }
 
+/// [`call`] driven by a tokio runtime instead of `now_or_never`: a call may
+/// yield once (the limiter), and this check must measure it, not panic. Not
+/// `futures_executor::block_on`: `CallToken::settle` calls it itself, and it cannot
+/// nest.
+fn call_blocking(
+    rt: &tokio::runtime::Runtime,
+    ledger: &Ledger,
+    provider: &dyn Provider,
+    request: &Request,
+) {
+    let token = ledger
+        .begin("bench", Protocol::Additive, "model-a", "agent-1", "task-1")
+        .expect("begin");
+    let response = rt
+        .block_on(provider.complete(request, &token))
+        .expect("complete");
+    black_box(response);
+}
+
+/// The sorted samples' value at percentile `p` (0 to 100), nearest rank.
+fn percentile(sorted: &[Duration], p: usize) -> Duration {
+    let rank = (sorted.len() * p).div_ceil(100).clamp(1, sorted.len());
+    sorted[rank - 1]
+}
+
+fn budget_scale() -> f64 {
+    match std::env::var("KGRAF_BENCH_BUDGET_SCALE") {
+        Ok(v) => v
+            .parse::<f64>()
+            .ok()
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .unwrap_or_else(|| panic!("KGRAF_BENCH_BUDGET_SCALE must be a positive number: {v:?}")),
+        Err(_) => 1.0,
+    }
+}
+
+/// Time `BUDGET_CALLS` calls through `provider` on `ledger`; sorted samples.
+fn sample_calls(ledger: &Ledger, provider: &dyn Provider) -> Vec<Duration> {
+    let request = Request::new("model-a", "hi", 16);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    for _ in 0..BUDGET_WARM_UP {
+        call_blocking(&rt, ledger, provider, &request);
+    }
+    let mut samples = Vec::with_capacity(BUDGET_CALLS);
+    for _ in 0..BUDGET_CALLS {
+        let start = Instant::now();
+        call_blocking(&rt, ledger, provider, &request);
+        samples.push(start.elapsed());
+    }
+    samples.sort();
+    samples
+}
+
+/// Fail when a case's p50 or p90 is over its budget. `KGRAF_BENCH_BUDGET_SCALE`
+/// widens every budget on a loaded machine (default 1); a scale below 1 narrows
+/// them, which is how the check is shown to fail.
+fn assert_budgets() {
+    let scale = budget_scale();
+    let usage = usage();
+    let plain: Arc<dyn Provider> = Arc::new(Settles(usage));
+    let limit = RateLimit {
+        requests_per_minute: u32::MAX,
+        burst: u32::MAX,
+        max_wait_ms: 0,
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let memory = Ledger::open_in_memory().expect("in-memory ledger");
+    let disk = Ledger::open(&dir.path().join("budget.sqlite")).expect("disk ledger");
+    let mut failures = Vec::new();
+    for (id, p50_budget, p90_budget) in BUDGETS {
+        let ledger = if *id == "in_memory" { &memory } else { &disk };
+        // A fresh limiter per case, as in `rate_limited`.
+        let limited = RateLimited::new(
+            plain.clone(),
+            RouteLimiter::new("bench", limit).expect("limit"),
+        );
+        let samples = sample_calls(ledger, &limited);
+        for (name, p, budget) in [("p50", 50, p50_budget), ("p90", 90, p90_budget)] {
+            let budget = budget.mul_f64(scale);
+            let got = percentile(&samples, p);
+            println!("budget accounting/{id} {name}: {got:?} of {budget:?}");
+            if got > budget {
+                failures.push(format!("{id} {name}: {got:?} exceeds budget {budget:?}"));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "Accounting overhead budgets missed:\n{}",
+        failures.join("\n")
+    );
+}
+
 criterion_group!(benches, bench);
-criterion_main!(benches);
+
+fn main() {
+    // `KGRAF_BENCH_BUDGET_ONLY=1` skips criterion's sampling and runs only the
+    // budget check (a quick check, and the way to show it fails).
+    let budget_only = std::env::var_os("KGRAF_BENCH_BUDGET_ONLY").is_some();
+    if !budget_only {
+        benches();
+        Criterion::default().configure_from_args().final_summary();
+    }
+    // A full `cargo bench` run only: criterion's one-pass test mode and a name
+    // filter are not held to a budget.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if budget_only
+        || (args.iter().any(|a| a == "--bench") && args.iter().all(|a| a.starts_with('-')))
+    {
+        assert_budgets();
+    } else {
+        println!("budgets not checked: not a full benchmark run");
+    }
+}

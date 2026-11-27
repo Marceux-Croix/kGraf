@@ -3376,6 +3376,7 @@ dependencies = [
  "kgraf-core",
  "kgraf-graph",
  "pollster 1.0.1",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "wgpu",

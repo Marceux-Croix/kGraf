@@ -1154,6 +1154,18 @@ fn azure_settings(entry: &Entry, credential: &str) -> Result<AzureSettings, Flee
     AzureSettings::from_credential(credential).map_err(|e| azure_error(entry, e))
 }
 
+/// Register an Azure credential string's key with the scrubber, then validate
+/// the whole string. The key is the first line (`AzureSettings::to_credential`),
+/// so it is registered before the other settings are parsed: a bad resource or
+/// version raises, but the key already in the string is still scrubbed from
+/// the error path and from everything printed after it.
+fn register_azure_key(entry: &Entry, credential: &str) -> Result<(), FleetError> {
+    let key = credential.split('\n').next().unwrap_or_default();
+    kgraf_secrets::register_exact_secret("provider-api-key", key);
+    azure_settings(entry, credential)?;
+    Ok(())
+}
+
 /// A setting error as a fleet error naming the variable and never the key.
 fn azure_error(entry: &Entry, error: AzureSettingsError) -> FleetError {
     match error {
@@ -1231,10 +1243,7 @@ pub fn build_declared(
     if entry.wire.is_azure() {
         // The credential string also carries the resource and version, so the
         // key alone is what the scrubber must know.
-        kgraf_secrets::register_exact_secret(
-            "provider-api-key",
-            azure_settings(entry, credential)?.api_key(),
-        );
+        register_azure_key(entry, credential)?;
     } else if !entry.wire.is_vertex() {
         kgraf_secrets::register_exact_secret("provider-api-key", credential);
     }
@@ -1583,10 +1592,7 @@ pub fn build_kind(
     if entry.wire.is_azure() {
         // The credential string also carries the resource, version and
         // deployments; the key alone is the secret, as in `build`.
-        kgraf_secrets::register_exact_secret(
-            "provider-api-key",
-            azure_settings(entry, credential)?.api_key(),
-        );
+        register_azure_key(entry, credential)?;
     } else {
         kgraf_secrets::register_exact_secret("provider-api-key", credential);
     }
@@ -2777,6 +2783,19 @@ mod tests {
             let provider = build(id, &credential, vec!["dep".into()]).expect("builds");
             assert_eq!(provider.adapter(), route.wire.as_str());
         }
+    }
+
+    #[test]
+    fn an_azure_key_is_scrubbed_even_when_the_other_settings_are_refused() {
+        let key = "azkey-Zq8Wm3Lr7Tn2Xb5Vc9Hd4Js6";
+        let credential = format!("{key}\nevil.example/path\n2024-10-21\ndep=model");
+        for id in ["azure-openai", "azure-openai-responses"] {
+            assert!(build(id, &credential, vec!["dep".into()]).is_err(), "{id}");
+        }
+        assert!(
+            !kgraf_secrets::scrub_persist(&format!("log {key} end")).contains(key),
+            "the key was not registered"
+        );
     }
 
     #[test]

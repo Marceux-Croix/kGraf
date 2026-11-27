@@ -228,6 +228,8 @@ pub struct Galaxy {
     proxy_children: HashMap<u32, Vec<u32>>,
     /// The camera distance at "Fit", for the fit scale (style guide STG-CAM-1).
     fit_distance: f32,
+    /// Reduced motion (MOT-2): the camera and node animations finish at once.
+    reduced_motion: bool,
     /// The selection's relations and search matches (the palette's selection color).
     selection_color: [f32; 3],
     /// A code node lit as the selected node's neighbor (the palette's neighbor color).
@@ -269,6 +271,7 @@ impl Galaxy {
             folded_count: 0,
             proxy_children: HashMap::new(),
             fit_distance,
+            reduced_motion: false,
             selection_color: crate::palette::Palette::default().selection,
             neighbor_color: crate::palette::Palette::default().neighbor,
             shown_scale: Vec::new(),
@@ -376,6 +379,19 @@ impl Galaxy {
             self.fit_distance / d
         } else {
             1.0
+        }
+    }
+
+    /// Applies the zoom range of STG-CAM-1 for a view `viewport_h` points tall:
+    /// from 0.6 x the fit scale up to a camera scale of 5 screen points per world
+    /// unit. Camera scale is `viewport_h / (2 tan(fov / 2) distance)`. Call it
+    /// after a resize or a refit. When the fit already exceeds scale 5 (a tiny
+    /// scene), the fit distance is the closest allowed, so "Fit" stays reachable.
+    pub fn apply_zoom_range(&mut self, viewport_h: f32) {
+        if let Some((closest, farthest)) =
+            crate::camera::zoom_distance_range(self.fit_distance, viewport_h)
+        {
+            self.camera.set_distance_limits(closest, farthest);
         }
     }
 
@@ -884,10 +900,22 @@ impl Galaxy {
         &self.visibility
     }
 
+    /// Reduced motion (style guide MOT-2): the camera glide, flights and node
+    /// animations take zero time.
+    pub fn set_reduced_motion(&mut self, on: bool) {
+        self.reduced_motion = on;
+        self.camera.set_instant(on);
+    }
+
     /// Advances camera motion and node animation. `true` while either is moving.
     pub fn update(&mut self, dt: f32) -> bool {
         let camera = self.camera.update(dt);
-        let animating = self.advance_tweens(dt);
+        let tween_dt = if self.reduced_motion {
+            TWEEN_SECONDS
+        } else {
+            dt
+        };
+        let animating = self.advance_tweens(tween_dt);
         camera || animating
     }
 

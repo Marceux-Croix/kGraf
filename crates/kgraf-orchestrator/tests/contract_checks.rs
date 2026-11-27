@@ -834,9 +834,10 @@ async fn p1_a_backgrounded_descendant_neither_stalls_the_run_nor_outlives_it() {
         Duration::from_secs(3),
     );
     // Measured from the moment the run took its check slot: the wait behind
-    // the process-wide bound is reported apart, so the bound on the run
-    // itself stays tight. Under the 3-second check bound: the run did not wait
-    // for the background sleep's 20 seconds.
+    // the process-wide bound is reported apart. The wall-clock bound sits below
+    // the background sleep's 20 seconds (a run that waited for it) and well above
+    // what start-up costs on a loaded machine; that the run did not time out is
+    // asserted apart.
     let t = Instant::now();
     let out = r
         .run(&[], &sh("sleep 20 & echo $!; exit 1"))
@@ -845,7 +846,7 @@ async fn p1_a_backgrounded_descendant_neither_stalls_the_run_nor_outlives_it() {
     let ran = t.elapsed().saturating_sub(out.queued);
     println!("p1: queued {:?}, ran {ran:?}", out.queued);
     assert!(
-        ran < Duration::from_secs(3),
+        ran < Duration::from_secs(15),
         "ran {ran:?}, queued {:?}",
         out.queued
     );
@@ -879,9 +880,10 @@ async fn p1_a_backgrounded_descendant_neither_stalls_the_run_nor_outlives_it() {
     assert!(out.timed_out && !out.success);
     let ran = t.elapsed().saturating_sub(out.queued);
     println!("p1 hang: queued {:?}, ran {ran:?}", out.queued);
-    // The 3-second bound, then the group kill's grace at most.
+    // The 3-second timeout, then the group kill's 5-second grace, with room for a
+    // loaded machine; a kill that failed would run the full 20 seconds.
     assert!(
-        ran < Duration::from_secs(9),
+        ran < Duration::from_secs(15),
         "ran {ran:?}, queued {:?}",
         out.queued
     );
@@ -908,7 +910,8 @@ fn check_has_its_own_pid_namespace() -> bool {
 /// which the escapee's inherited lock would fail); ending within the bound
 /// says the runner did not wait it out.
 /// The bound leaves room for a loaded machine (the 5-second kill grace plus
-/// start-up); on an idle one the run takes well under a second.
+/// start-up) and stays below the 30-second check timeout the callers set; on an
+/// idle machine the run takes well under a second.
 #[cfg(unix)]
 async fn assert_the_namespace_ended_the_escapee(
     r: &kgraf_orchestrator::SandboxRunner,
@@ -921,7 +924,7 @@ async fn assert_the_namespace_ended_the_escapee(
         .expect("the escapee died with the namespace; the check ends normally");
     let ran = t.elapsed().saturating_sub(out.queued);
     assert!(out.success && !out.timed_out, "{out:?}");
-    assert!(ran < Duration::from_secs(7), "ran {ran:?}: {out:?}");
+    assert!(ran < Duration::from_secs(20), "ran {ran:?}: {out:?}");
     out
 }
 

@@ -625,6 +625,11 @@ async fn every_round_is_traced_in_the_ledger() {
         assert_eq!(row.trace.kind.as_deref(), Some("worker_round"));
         assert_eq!(row.trace.role.as_deref(), Some("worker"));
         assert_eq!(
+            row.trace.intent.as_deref(),
+            Some("work toward the instruction"),
+            "a worker round states why it was called"
+        );
+        assert_eq!(
             row.trace.given_prefix_hash.as_deref(),
             Some(digest.as_str())
         );

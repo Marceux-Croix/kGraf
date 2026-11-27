@@ -101,6 +101,8 @@ pub const SECRET_NAME_NEEDLES: &[&str] = &[
     "pat",
     "dsn",
     "pwd",
+    "pin",
+    "passcode",
 ];
 
 /// Needles long enough to be matched inside a word, so a name written without
@@ -3001,6 +3003,8 @@ mod tests {
             ("API_TOKEN", "N7qZ2wLp9RxK4mBt6Vc3Yd8S"),
             ("DB_PASSWORD", "postgres"),
             ("PIN_SECRET", "12345678"),
+            ("CARD_PIN", "483920"),
+            ("PIN", "7391"),
             ("AUTH_TOKEN", "3600abcdef"),
         ] {
             let s = fresh();
@@ -3057,10 +3061,21 @@ mod tests {
             "REDIS_URL",
             "MONGODB_URI",
             "CELERY_BROKER_URL",
+            "PIN",
+            "ATM_PIN",
+            "UNLOCK_PASSCODE",
         ] {
             assert!(name_is_credential_shaped(name), "{name}");
         }
-        for name in ["PWD", "HOMEPAGE_URL", "OPENAI_BASE_URL", "OLDPWD", "AUTHOR"] {
+        for name in [
+            "PWD",
+            "HOMEPAGE_URL",
+            "OPENAI_BASE_URL",
+            "OLDPWD",
+            "AUTHOR",
+            "PINNED_VERSION",
+            "SPIN_COUNT",
+        ] {
             assert!(!name_is_credential_shaped(name), "{name}");
         }
     }

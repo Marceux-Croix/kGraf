@@ -37,6 +37,7 @@ mod child;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+mod pytest_scope;
 // Also built for tests elsewhere: its pure helpers (quoting, environment
 // block, capability SIDs) are unit-tested on the development host.
 #[cfg(any(windows, test))]
@@ -501,9 +502,11 @@ impl SandboxPolicy {
     /// `runner` there.
     ///
     /// Cargo only. pytest also reads configuration above its directory
-    /// (`pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`) and gets no
-    /// rule here: a sandboxed pytest run should be given `--rootdir` and
-    /// `--confcutdir` at the tree instead (not yet wired).
+    /// (`pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`,
+    /// `conftest.py`) and gets no read rule here: every sandboxed command
+    /// gets `PYTEST_ADDOPTS` with `--rootdir` and `--confcutdir` at its tree
+    /// instead (`pytest_scope`). That stops the search for `conftest.py` at
+    /// the tree; pytest still reads a configuration file above it.
     pub fn with_ancestor_reads(mut self, limit: PathBuf) -> Self {
         self.ancestor_limit = Some(limit);
         self
@@ -1247,6 +1250,14 @@ fn unsupported() -> SandboxError {
     }
 }
 
+/// The variable every sandboxed child carries. The CLI commands that change
+/// trust (allow rules, permission grants, dependency consent) refuse to run
+/// when it is set, so a worker that runs `kgraf allow` from its shell is
+/// turned away. This is defense in depth behind the sandbox, not the
+/// boundary: a worker can unset a variable in its own shell. The write
+/// confinement of the sandbox is what keeps the stores out of its reach.
+pub const SANDBOXED_CHILD_ENV: &str = "KGRAF_SANDBOXED_CHILD";
+
 /// The variables a command with a cleared environment
 /// (`SandboxedCommand::env_clear`) still inherits on Windows: what a Windows
 /// program needs to start and find its files. Without `SystemRoot`, Winsock
@@ -1593,6 +1604,8 @@ impl SandboxedCommand {
     /// host's own `GIT_CONFIG_*` entries never reach a sandboxed command.
     pub fn env_clear(&mut self) -> &mut Self {
         self.cmd.env_clear();
+        // The marker is not an inherited variable: a cleared command keeps it.
+        self.cmd.env(SANDBOXED_CHILD_ENV, "1");
         #[cfg(windows)]
         {
             self.inherit_env = false;
@@ -1889,6 +1902,9 @@ pub fn sandboxed_command(
             std::env::vars_os().map(|(k, _)| k),
             &policy.pass_env,
         );
+        // On every backend: the trust commands of the CLI refuse when it is
+        // set (`SANDBOXED_CHILD_ENV`).
+        cmd.env(SANDBOXED_CHILD_ENV, "1");
         // The environment owning the command's folder, or the nearest one
         // above it (`DependencyLinks::virtual_env_for`).
         let command_dir = policy.command_dir.as_deref().unwrap_or(cwd);
@@ -1898,6 +1914,18 @@ pub fn sandboxed_command(
             crate::dependencies::nearest_virtual_env(&policy.virtual_envs, &command_dir)
         {
             activate_virtual_env(&mut cmd, venv);
+        }
+        // pytest reads configuration and `conftest.py` above the tests: keep
+        // its root and its `conftest.py` search inside the tree
+        // (`pytest_scope`). Set before a caller's own `env` calls.
+        let tmp_resolved = policy.tmp_dir.as_deref().and_then(|t| resolve(t).ok());
+        let cwd_resolved = resolve(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        if let Some(tree) =
+            pytest_scope::tree_root(&resolved.writable, tmp_resolved.as_deref(), &cwd_resolved)
+            && let Some(opts) =
+                pytest_scope::addopts(&tree, std::env::var_os("PYTEST_ADDOPTS").as_ref())
+        {
+            cmd.env("PYTEST_ADDOPTS", opts);
         }
         // The user's cargo settings without the user's cargo secrets
         // (`cargo_home`, decision 0084).

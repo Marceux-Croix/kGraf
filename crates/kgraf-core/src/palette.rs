@@ -79,10 +79,8 @@
 //! a bar or a scrubber knob; `neutral`, `danger` and `selection` next; `needs
 //! input` most, since it also carries the sum of several failed items); the
 //! word next to the indicator, the icon on it, and its shape (pill, dot,
-//! badge) carry which of the five it is. No accessibility pass has yet gone
-//! through every indicator in the shell asking "does this still read with hue
-//! removed and only a word or icon left"; that pass is not part of this
-//! change (decision 0070, "Open").
+//! badge) carry which of the five it is. The shell's indicators were each checked for
+//! a palette-derived color and a non-color cue; its tests hold that.
 //!
 //! Every color keeps WCAG 2.2 AA contrast against its surface's background
 //! (`tests::vision_modes_meet_wcag_aa`, the same math as
@@ -1045,6 +1043,31 @@ mod tests {
                     assert!(
                         ratio >= 4.5,
                         "{vision:?} {surface:?}: danger on menu {ratio:.2} < 4.5"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Standard vision has no simulation: the five meanings must still differ by plain
+    /// CIEDE2000 on every surface. Decision 0070 states no bar for this mode, so the bar
+    /// is 10 (a clearly visible difference); the measured minimum is far above it.
+    #[test]
+    fn standard_vision_meanings_are_distinct() {
+        for surface in [Surface::PageDark, Surface::PageLight, Surface::Stage] {
+            let p = Semantic::for_surface(surface, Vision::Standard);
+            let labs: Vec<_> = Meaning::ALL
+                .iter()
+                .map(|m| cvd::rgb_to_lab(p.color(*m)))
+                .collect();
+            for i in 0..labs.len() {
+                for j in (i + 1)..labs.len() {
+                    let d = cvd::ciede2000(labs[i], labs[j]);
+                    assert!(
+                        d >= 10.0,
+                        "Standard {surface:?}: {:?} vs {:?} dE00 {d:.2} < 10",
+                        Meaning::ALL[i],
+                        Meaning::ALL[j]
                     );
                 }
             }

@@ -418,6 +418,46 @@ mod tests {
         assert!(g.failure().is_some());
     }
 
+    /// A worker must not reach the file that holds the persisted allow rules,
+    /// the one place it could approve its own later calls, even in Bypass:
+    /// by its name under `.kgraf`, by climbing out of the worktree to the
+    /// state directory, or through a link planted in the worktree.
+    #[tokio::test]
+    async fn bypass_cannot_write_the_approval_store() {
+        let r = repo();
+        let store = r.state.join("allow-rules.json");
+        let seeded = r#"{"version":1,"rules":[]}"#;
+        std::fs::write(&store, seeded).expect("seed");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&store, r.worktree.join("planted.json")).expect("link");
+        let tool = bypass_tool(&r);
+        let mut paths = vec![".kgraf/allow-rules.json", "../../allow-rules.json"];
+        #[cfg(unix)]
+        paths.push("planted.json");
+        for p in paths {
+            for input in [
+                wrap(&format!("*** Add File: {p}\n+evil")),
+                wrap(&format!("*** Update File: {p}\n@@\n-x\n+evil")),
+                wrap(&format!("*** Delete File: {p}")),
+            ] {
+                let why = match tool.access(&input) {
+                    Err(e) => e.to_string(),
+                    Ok(_) => tool
+                        .call(input, &ctx(r.worktree.clone()), &CallPermit::new())
+                        .await
+                        .expect_err(p)
+                        .to_string(),
+                };
+                // Refused for the path, not for a patch that did not apply.
+                assert!(
+                    why.contains("books") || why.contains("escapes") || why.contains("link"),
+                    "{p}: {why}"
+                );
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&store).expect("read"), seeded);
+    }
+
     #[tokio::test]
     async fn bypass_refuses_the_ledger_and_the_trace() {
         let r = repo();

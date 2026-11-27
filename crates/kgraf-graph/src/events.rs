@@ -580,17 +580,47 @@ mod tests {
             plan.contains("change_log_table_op") && !plan.contains("SCAN change_log"),
             "{plan}"
         );
-        let t0 = std::time::Instant::now();
         let rows = EventTail::newest_of(&store, 100, &keep).expect("rows");
-        let took = t0.elapsed();
         assert_eq!(rows.len(), 100);
         assert!(rows.windows(2).all(|w| w[0].seq > w[1].seq));
         assert!(
             rows.iter()
                 .all(|c| c.op != ChangeOp::Update || c.table != "leases")
         );
-        // Loose: the bound catches a scan of 300,000 rows (tens of ms), not noise.
-        assert!(took < std::time::Duration::from_millis(40), "{took:?}");
+        // The bound is a ratio to a full scan of the same log, timed in the same
+        // moments, so machine load scales both sides and cancels. Each side takes
+        // its fastest of several runs. The index walk reads about a hundred rows;
+        // the scan reads all 300,000, so a lost index shows as a ratio near 1.
+        let fastest = |run: &dyn Fn()| {
+            (0..7)
+                .map(|_| {
+                    let t0 = std::time::Instant::now();
+                    run();
+                    t0.elapsed()
+                })
+                .min()
+                .expect("seven runs")
+        };
+        let indexed = fastest(&|| {
+            EventTail::newest_of(&store, 100, &keep).expect("rows");
+        });
+        let scan = fastest(&|| {
+            let n: i64 = store
+                .conn()
+                .query_row(
+                    "SELECT count(*) FROM change_log NOT INDEXED
+                     WHERE table_name = 'leases' AND op IN ('insert', 'delete')",
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("scan");
+            assert!(n > 0);
+        });
+        eprintln!("newest_of: indexed {indexed:?}, full scan {scan:?}");
+        assert!(
+            indexed * 5 < scan,
+            "the index walk took {indexed:?} against {scan:?} for a full scan"
+        );
     }
 
     /// The filter applies before the limit: the tail of kept rows is found

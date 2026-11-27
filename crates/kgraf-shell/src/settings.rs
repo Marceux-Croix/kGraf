@@ -644,6 +644,11 @@ pub struct Settings {
     /// The delta call's prompt-cache layout (decision 0100): plan block in
     /// id order, marked for a provider that takes marks. Off by default.
     pub cache_layout: bool,
+    /// The routes declared in Settings > Providers: provider, model and model
+    /// kind, never a key. A project with no `.kgraf/run.json` runs on them; a
+    /// run file outranks them. Each provider's key is read from its
+    /// environment variable at run start.
+    pub routes: kgraf_host::user_routes::UserRoutes,
 }
 
 impl Settings {
@@ -701,6 +706,7 @@ impl Default for Settings {
             zero_test_plans: false,
             concurrent_planner: false,
             cache_layout: false,
+            routes: Vec::new(),
         }
     }
 }
@@ -798,6 +804,9 @@ struct SettingsFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     concurrent_planner: Option<bool>,
     cache_layout: Option<bool>,
+    /// `[[routes]]`: provider, model and kind per route. No key field exists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    routes: Vec<kgraf_host::user_routes::UserRoute>,
 }
 
 impl Settings {
@@ -903,6 +912,9 @@ impl Settings {
         // refused in both places with the same words.
         settings.install_registries =
             kgraf_host::deps::InstallHosts::from_toml_str(text).map_err(ShellError::Config)?;
+        // Not validated here: the window must open so the user can fix a bad
+        // route. A run that uses it raises, and the Providers tab marks it.
+        settings.routes = file.routes;
         Ok(settings)
     }
 
@@ -959,6 +971,7 @@ impl Settings {
             zero_test_plans: self.zero_test_plans.then_some(true),
             concurrent_planner: self.concurrent_planner.then_some(true),
             cache_layout: self.cache_layout.then_some(true),
+            routes: self.routes.clone(),
         };
         toml::to_string(&file).map_err(|e| ShellError::Config(e.to_string()))
     }
@@ -1696,5 +1709,36 @@ mod tests {
             let e = Settings::from_toml_str(bad).expect_err(bad).to_string();
             assert!(e.contains(bad.split(' ').next().expect("key")), "{e}");
         }
+    }
+
+    /// Routes round trip as `[[routes]]` tables with no key field, a file
+    /// with none writes none, and a route field that is not provider, model or
+    /// kind (a key, for one) is refused rather than kept.
+    #[test]
+    fn routes_round_trip_without_a_key_field() {
+        use kgraf_host::user_routes::UserRoute;
+        assert!(
+            !Settings::default()
+                .to_toml_string()
+                .expect("t")
+                .contains("routes")
+        );
+        let s = Settings {
+            routes: vec![
+                UserRoute::new("kimi", "k2", "generative"),
+                UserRoute::new("ollama", "nomic-embed-text", "embedding"),
+            ],
+            ..Settings::default()
+        };
+        let text = s.to_toml_string().expect("text");
+        assert!(text.contains("[[routes]]"), "{text}");
+        assert!(!text.contains("key"), "{text}");
+        assert_eq!(
+            Settings::from_toml_str(&text).expect("load").routes,
+            s.routes
+        );
+        let bad = "[[routes]]\nprovider = \"kimi\"\nmodel = \"m\"\napi_key = \"sk-x\"\n";
+        let e = Settings::from_toml_str(bad).expect_err("a key is refused");
+        assert!(e.to_string().contains("api_key"), "{e}");
     }
 }

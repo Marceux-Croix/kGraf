@@ -142,6 +142,9 @@ struct Hosts {
 /// Shown while a changed `run.json` waits for the active run.
 pub const RUN_CONFIG_PENDING: &str = "run.json changed; applies after the active run ends";
 
+/// Shown while changed Settings routes wait for the active run.
+pub const ROUTES_PENDING: &str = "routes changed; apply after the active run ends";
+
 /// Shown while a changed run limit (Settings) waits for the active run.
 pub const RUN_LIMITS_PENDING: &str = "run limits changed; apply after the active run ends";
 
@@ -302,7 +305,10 @@ impl ProjectFactory {
         factories
             .iter()
             .flat_map(|f| f.host().take_notices())
-            .map(|n| format!("{n:?}"))
+            .map(|n| {
+                n.plain_text()
+                    .map_or_else(|| format!("{n:?}"), str::to_owned)
+            })
             .collect()
     }
 
@@ -340,12 +346,44 @@ impl ProjectFactory {
         self.project.join(".kgraf").join(RUN_CONFIG_FILE)
     }
 
-    fn fingerprint(path: &Path) -> Option<Fingerprint> {
+    /// What the host is built from: the run file's content when the file
+    /// exists (it outranks the Settings routes entirely), else the Settings
+    /// routes, else nothing.
+    fn fingerprint(&self) -> Option<Fingerprint> {
         use std::hash::{Hash, Hasher};
-        let bytes = std::fs::read(path).ok()?;
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        bytes.hash(&mut h);
+        match std::fs::read(self.config_path()) {
+            Ok(bytes) => bytes.hash(&mut h),
+            Err(_) => {
+                let routes = self.limits.routes();
+                if routes.is_empty() {
+                    return None;
+                }
+                // A marker keeps a route list from hashing like a file.
+                "settings routes".hash(&mut h);
+                routes.hash(&mut h);
+            }
+        }
         Some(h.finish())
+    }
+
+    /// The configuration a project with no run file takes from the Settings
+    /// routes. Its price table is `.kgraf/prices.json`, created empty when
+    /// absent: a model with no entry is unpriced, never priced at zero.
+    fn settings_config(
+        &self,
+        routes: &[kgraf_host::user_routes::UserRoute],
+        user: &kgraf_host::limits::UserLimits,
+    ) -> kgraf_host::Result<RunConfig> {
+        let prices = self.project.join(".kgraf").join("prices.json");
+        if !prices.exists() {
+            std::fs::create_dir_all(self.project.join(".kgraf"))
+                .and_then(|()| std::fs::write(&prices, "{}\n"))
+                .map_err(|e| {
+                    kgraf_host::Error::Invalid(format!("cannot write {}: {e}", prices.display()))
+                })?;
+        }
+        kgraf_host::user_routes::run_config(&self.project, routes, &prices, user)
     }
 
     /// Before a tick: reopen the host from a changed `run.json` when `active`
@@ -356,9 +394,10 @@ impl ProjectFactory {
         // one would give later runs a second `Admission`.
         let active = active + self.box_runs().len();
         let path = self.config_path();
+        let from_file = path.exists();
         let mut hosts = self.hosts();
         let file_changed = match &hosts.current {
-            Some((_, Some(fp))) => Self::fingerprint(&path).as_ref() != Some(fp),
+            Some((_, Some(fp))) => self.fingerprint().as_ref() != Some(fp),
             _ => false,
         };
         // A host given by the caller (no file) is never reloaded, limits or not.
@@ -369,7 +408,9 @@ impl ProjectFactory {
         }
         if active > 0 {
             return Some(
-                if file_changed {
+                if file_changed && !from_file {
+                    ROUTES_PENDING
+                } else if file_changed {
                     RUN_CONFIG_PENDING
                 } else {
                     RUN_LIMITS_PENDING
@@ -390,18 +431,30 @@ impl ProjectFactory {
             return Ok(f);
         }
         let path = self.config_path();
-        if !path.exists() {
+        let from_file = path.exists();
+        let routes = self.limits.routes();
+        if !from_file && routes.is_empty() {
             return Err(ReadinessFailure::MissingConfiguration(format!(
-                "no scheduled-run settings: {} is absent (the `kgraf orchestrate` flags \
-                 as JSON: routes, prices, cap_run, ...)",
+                "no routes: add one in Settings > Providers, or write {} (the \
+                 `kgraf orchestrate` flags as JSON: routes, prices, ...)",
                 path.display()
             )));
         }
+        let source = if from_file {
+            path.display().to_string()
+        } else {
+            "Settings routes".to_owned()
+        };
         // Taken before the load: a change during it is seen by the next refresh.
-        let fingerprint = Self::fingerprint(&path);
+        let fingerprint = self.fingerprint();
         let user_worktrees = *self.worktrees.lock().unwrap_or_else(|p| p.into_inner());
         let user_limits = self.limits.get();
-        let host = RunConfig::load_with(&self.project, &path, &user_limits)
+        let loaded = if from_file {
+            RunConfig::load_with(&self.project, &path, &user_limits)
+        } else {
+            self.settings_config(&routes, &user_limits)
+        };
+        let host = loaded
             .and_then(|mut config| {
                 if let Some(retention) = user_worktrees {
                     config.worktrees = retention;
@@ -418,9 +471,7 @@ impl ProjectFactory {
                 Some(p) => host.with_permissions(p.control.clone()),
                 None => host,
             })
-            .map_err(|e| {
-                ReadinessFailure::MissingConfiguration(format!("{}: {e:#}", path.display()))
-            })?;
+            .map_err(|e| ReadinessFailure::MissingConfiguration(format!("{source}: {e:#}")))?;
         // A new host starts a new `Admission`: seed its trailing hour from the
         // ledger, so reopening (or restarting the app) never resets the hourly cap.
         let (factory, seeded) = HostFactory::seeded(Arc::new(host)).map_err(|e| {
@@ -2279,6 +2330,44 @@ mod tests {
         assert_eq!(branch, "kgraf/from-file", "the build made the run's branch");
     }
 
+    /// The run-start notices the app user must see (a verify command that cannot
+    /// fail, caps the file still sets) reach the shell as plain sentences, not
+    /// as stderr text or a debug dump.
+    #[test]
+    fn config_notices_reach_the_shell_as_plain_sentences() {
+        let dir = configured_project(1.0);
+        std::fs::write(
+            dir.path().join(".kgraf").join(RUN_CONFIG_FILE),
+            r#"{"routes": ["ollama:llama3"], "prices": "prices.json", "cap_run": 1,
+                "verify": "cargo test || true"}"#,
+        )
+        .expect("run.json");
+        let (_stub, stub_url) = stub_ollama();
+        let factory =
+            ProjectFactory::for_project(dir.path()).with_local_endpoint("ollama", &stub_url);
+        multi_thread().block_on(async {
+            factory.configured().await.expect("configured");
+            factory.ready("nightly").await.expect("ready");
+            factory.build(&RunId::new("notices")).expect("build");
+        });
+        let said = factory.take_notices();
+        assert!(
+            said.iter()
+                .any(|n| n.contains("cannot fail") && n.contains("cargo test || true")),
+            "{said:?}"
+        );
+        assert!(
+            said.iter()
+                .any(|n| n.contains("cap_run") && n.contains("ignored")),
+            "{said:?}"
+        );
+        assert!(
+            said.iter()
+                .all(|n| !n.starts_with("VerifyVacuous") && !n.starts_with("CapsIgnored")),
+            "plain text, not a debug dump: {said:?}"
+        );
+    }
+
     /// Decision 0088: in the app, the user's setting is the one source of the
     /// worktree policy. It reaches the host the factory opens and the host
     /// already open; a factory given no setting leaves the default; and a
@@ -2362,6 +2451,117 @@ mod tests {
             cfg(&factory),
             (62, 32_768, 16_384, 5),
             "the new limits apply"
+        );
+    }
+
+    /// A fresh project with routes only in Settings starts a run on them: no
+    /// `run.json` exists, the price table is made empty beside the state, and
+    /// the host's workers are the Settings routes.
+    #[test]
+    fn settings_routes_alone_build_a_run_for_a_project_with_no_run_file() {
+        use kgraf_host::limits::SharedLimits;
+        use kgraf_host::user_routes::UserRoute;
+        let dir = configured_project(1.0);
+        std::fs::remove_file(dir.path().join(".kgraf").join(RUN_CONFIG_FILE)).expect("rm");
+        let shared = SharedLimits::default();
+        shared.set_routes(vec![UserRoute::new("ollama", "llama3", "generative")]);
+        let (_stub, stub_url) = stub_ollama();
+        let factory = ProjectFactory::for_project(dir.path())
+            .with_run_limits(shared)
+            .with_local_endpoint("ollama", &stub_url);
+        multi_thread().block_on(async {
+            factory.configured().await.expect("configured");
+            factory.ready("nightly").await.expect("ready");
+            let built = factory.build(&RunId::new("from-settings"));
+            assert!(built.is_ok(), "{:?}", built.err());
+        });
+        assert_eq!(
+            factory.host().expect("host").config().routes,
+            vec!["ollama:llama3".to_owned()]
+        );
+        let branch = git(
+            dir.path(),
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads/kgraf",
+            ],
+        );
+        assert_eq!(branch, "kgraf/from-settings");
+    }
+
+    /// No route anywhere, or a route the catalog cannot serve, fails loud and
+    /// names the cause; nothing falls back to a default route.
+    #[test]
+    fn a_missing_or_invalid_settings_route_fails_loud() {
+        use kgraf_host::limits::SharedLimits;
+        use kgraf_host::user_routes::UserRoute;
+        let dir = tempfile::tempdir().expect("dir");
+        let rt = multi_thread();
+        let shared = SharedLimits::default();
+        let factory = ProjectFactory::for_project(dir.path()).with_run_limits(shared.clone());
+        let err = rt.block_on(factory.configured()).expect_err("no routes");
+        assert!(
+            matches!(&err, ReadinessFailure::MissingConfiguration(m)
+                if m.contains("no routes") && m.contains("Settings")),
+            "{err}"
+        );
+        assert!(factory.host().is_none(), "no host opened");
+
+        for (route, needle) in [
+            (
+                UserRoute::new("no-such-provider", "m", "generative"),
+                "no-such-provider",
+            ),
+            (
+                UserRoute::new("ollama", "e", "embedding"),
+                "no generative route",
+            ),
+        ] {
+            shared.set_routes(vec![route]);
+            let err = rt.block_on(factory.configured()).expect_err("invalid");
+            assert!(
+                matches!(&err, ReadinessFailure::MissingConfiguration(m)
+                    if m.contains("Settings routes") && m.contains(needle)),
+                "{needle}: {err}"
+            );
+            assert!(factory.host().is_none());
+        }
+    }
+
+    /// A `run.json` is the whole configuration: the Settings routes do not
+    /// merge into it. Changing the Settings routes reopens a host built from
+    /// them once no run is active, and a new `run.json` then takes over.
+    #[test]
+    fn a_run_file_outranks_settings_routes_and_a_route_change_reopens_the_host() {
+        use kgraf_host::limits::SharedLimits;
+        use kgraf_host::user_routes::UserRoute;
+        let dir = configured_project(1.0);
+        let run_file = dir.path().join(".kgraf").join(RUN_CONFIG_FILE);
+        std::fs::remove_file(&run_file).expect("rm");
+        let shared = SharedLimits::default();
+        shared.set_routes(vec![UserRoute::new("ollama", "llama3", "generative")]);
+        let factory = ProjectFactory::for_project(dir.path()).with_run_limits(shared.clone());
+        let rt = multi_thread();
+        let routes = |f: &ProjectFactory| f.host().expect("open").config().routes.clone();
+        rt.block_on(factory.configured()).expect("from settings");
+        assert_eq!(routes(&factory), vec!["ollama:llama3".to_owned()]);
+        assert_eq!(factory.refresh(0), None, "unchanged: nothing to do");
+
+        shared.set_routes(vec![UserRoute::new("ollama", "other", "generative")]);
+        assert_eq!(factory.refresh(1).as_deref(), Some(ROUTES_PENDING));
+        assert_eq!(routes(&factory), vec!["ollama:llama3".to_owned()]);
+        assert_eq!(factory.refresh(0), None);
+        rt.block_on(factory.configured()).expect("reopened");
+        assert_eq!(routes(&factory), vec!["ollama:other".to_owned()]);
+
+        write_run_json(dir.path(), 1.0, 5);
+        assert_eq!(factory.refresh(0), None);
+        rt.block_on(factory.configured()).expect("from the file");
+        assert_eq!(
+            routes(&factory),
+            vec!["ollama:llama3".to_owned()],
+            "the file's routes only, not merged with the settings"
         );
     }
 
@@ -2955,7 +3155,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         let e = error(&model_box).expect("error");
-        assert!(e.contains("run.json is absent"), "{e}");
+        assert!(e.contains("no routes"), "{e}");
         assert!(backend.running().is_none());
 
         // An invalid file: the reason names the file and the fault.

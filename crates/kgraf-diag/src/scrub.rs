@@ -91,7 +91,22 @@ fn install_key() -> [u8; crate::key::KEY_LEN] {
     *KEY.get_or_init(|| {
         crate::paths::resolve_path()
             .and_then(|diag_path| {
-                crate::key::load_or_create(&crate::key::key_path(&diag_path)).ok()
+                let key_file = crate::key::key_path(&diag_path);
+                match crate::key::load_or_create(&key_file) {
+                    Ok(key) => Some(key),
+                    Err(e) => {
+                        // A key file that cannot be read, created or made
+                        // owner-only is not trusted. Paths still hash under a
+                        // process-local key, but they no longer correlate
+                        // across runs, so say so.
+                        eprintln!(
+                            "kgraf-diag: the path-hash key at {} cannot be used ({e}); \
+                             using a key for this process only",
+                            key_file.display()
+                        );
+                        None
+                    }
+                }
             })
             .unwrap_or_else(random_fallback_key)
     })

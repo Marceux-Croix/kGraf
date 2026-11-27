@@ -95,6 +95,10 @@ pub enum ChangeSource {
     Copy,
     /// Plan review's "Change" (decision 0094): the shown plan is changed.
     PlanReview,
+    /// A message the user sent straight to one work node, which its rules
+    /// judged big (or that concerns verified work): the change is that node's
+    /// text and the reason, reconciled in the background.
+    Direct,
 }
 
 impl ChangeSource {
@@ -103,7 +107,7 @@ impl ChangeSource {
     pub fn is_users_yes(self) -> bool {
         matches!(
             self,
-            Self::Change | Self::Edit | Self::Copy | Self::PlanReview
+            Self::Change | Self::Edit | Self::Copy | Self::PlanReview | Self::Direct
         )
     }
 
@@ -113,6 +117,7 @@ impl ChangeSource {
             Self::Edit => "edit",
             Self::Copy => "copy",
             Self::PlanReview => "plan_review",
+            Self::Direct => "direct",
         }
     }
 }
@@ -879,6 +884,44 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    /// The contracts the delta closes: replaced by a new revision, or removed.
+    /// A live worker on any of them must end before its work is discarded.
+    pub fn closed_ids(&self) -> Vec<String> {
+        self.ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Supersede { id, .. } | Op::Remove { id } => Some(id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The contracts the delta only amends (text added).
+    pub fn amended_ids(&self) -> Vec<String> {
+        self.ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Amend { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every contract the delta changes, closes or follows up: the ones that
+    /// wait to be dispatched until the delta is applied or refused.
+    pub fn touched_ids(&self) -> Vec<String> {
+        self.ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Amend { id, .. } | Op::Supersede { id, .. } | Op::Remove { id } => {
+                    Some(id.clone())
+                }
+                Op::Followup { of, .. } => Some(of.clone()),
+                Op::Add(_) => None,
+            })
+            .collect()
+    }
+
     /// What the delta does, one line per op, for the card that asks.
     pub fn summary(&self) -> Vec<String> {
         self.ops

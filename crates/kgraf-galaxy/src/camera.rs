@@ -49,6 +49,30 @@ const ROTATE_EPSILON: f32 = 1e-5;
 /// Reference frame rate the per-frame constants were tuned at.
 const REFERENCE_HZ: f32 = 60.0;
 
+/// The farthest zoom-out, as a fraction of the fit scale (style guide STG-CAM-1).
+pub const MIN_ZOOM_OVER_FIT: f32 = 0.6;
+/// The closest zoom-in, in screen points per world unit (STG-CAM-1).
+pub const MAX_CAMERA_SCALE: f32 = 5.0;
+
+/// The `(closest, farthest)` camera distances of the zoom range for a view
+/// `viewport_h` points tall whose "Fit" sits at `fit_distance`. Camera scale is
+/// `viewport_h / (2 tan(fov / 2) distance)`, so the farthest distance is the one
+/// at 0.6 x the fit scale and the closest the one at scale 5. When the fit is
+/// already past scale 5 (a tiny scene), the fit distance is the closest, so "Fit"
+/// stays reachable. `None` for a non-positive or non-finite input.
+pub fn zoom_distance_range(fit_distance: f32, viewport_h: f32) -> Option<(f32, f32)> {
+    if !(viewport_h.is_finite()
+        && viewport_h > 0.0
+        && fit_distance.is_finite()
+        && fit_distance > 0.0)
+    {
+        return None;
+    }
+    let half_tan = (FOV_Y_DEGREES.to_radians() * 0.5).tan();
+    let closest = viewport_h / (2.0 * half_tan * MAX_CAMERA_SCALE);
+    Some((closest.min(fit_distance), fit_distance / MIN_ZOOM_OVER_FIT))
+}
+
 /// Fraction of the remaining distance a per-frame factor `k` covers in `dt` seconds.
 fn step_fraction(k: f32, dt: f32) -> f32 {
     1.0 - (1.0 - k).powf(dt.max(0.0) * REFERENCE_HZ)
@@ -100,6 +124,11 @@ pub struct OrbitCamera {
     pitch_delta: f32,
     pan_delta: Vec3,
     fly: Option<FlyTo>,
+    /// Closest and farthest distance a zoom may reach, inside the absolute
+    /// [`MIN_DISTANCE`] to [`MAX_DISTANCE`] range. `None` leaves only that range.
+    limits: Option<(f32, f32)>,
+    /// Reduced motion: damping and flights finish in one update.
+    instant: bool,
 }
 
 impl Default for OrbitCamera {
@@ -114,6 +143,8 @@ impl Default for OrbitCamera {
             pitch_delta: 0.0,
             pan_delta: Vec3::ZERO,
             fly: None,
+            limits: None,
+            instant: false,
         }
     }
 }
@@ -174,7 +205,43 @@ impl OrbitCamera {
             return;
         }
         self.fly = None;
-        self.distance = (self.distance * factor).clamp(MIN_DISTANCE, MAX_DISTANCE);
+        self.distance = self.clamp_distance(self.distance * factor);
+    }
+
+    /// With `on`, every update settles the whole pending rotation, pan and flight
+    /// at once: no damped glide (style guide MOT-2).
+    pub fn set_instant(&mut self, on: bool) {
+        self.instant = on;
+    }
+
+    /// Restricts zoom to distances between `closest` and `farthest` (still inside
+    /// the absolute range), and brings the current distance and a flight's goal
+    /// inside. A reversed or non-finite pair is ignored.
+    pub fn set_distance_limits(&mut self, closest: f32, farthest: f32) {
+        if !(closest.is_finite() && farthest.is_finite()) || closest > farthest {
+            return;
+        }
+        self.limits = Some((closest, farthest));
+        self.distance = self.clamp_distance(self.distance);
+        if let Some(goal) = &mut self.fly {
+            goal.distance = goal.distance.clamp(
+                closest.max(MIN_DISTANCE),
+                farthest.clamp(MIN_DISTANCE, MAX_DISTANCE),
+            );
+        }
+    }
+
+    /// The distance limits in force: the absolute range, narrowed by
+    /// [`Self::set_distance_limits`].
+    pub fn distance_limits(&self) -> (f32, f32) {
+        let (lo, hi) = self.limits.unwrap_or((MIN_DISTANCE, MAX_DISTANCE));
+        let lo = lo.clamp(MIN_DISTANCE, MAX_DISTANCE);
+        (lo, hi.clamp(lo, MAX_DISTANCE))
+    }
+
+    fn clamp_distance(&self, d: f32) -> f32 {
+        let (lo, hi) = self.distance_limits();
+        d.clamp(lo, hi)
     }
 
     /// A camera looking down -Z at `center`, far enough to frame a sphere of `radius`,
@@ -191,9 +258,11 @@ impl OrbitCamera {
     /// Starts a flight to `centroid`, framing a selection of radius `spread`. The pivot
     /// and the distance move together, so the orbit center follows the flight.
     pub fn fly_to(&mut self, centroid: Vec3, spread: f32) {
-        let distance = (FLY_SPREAD_FACTOR * spread.max(0.0))
-            .max(FLY_MIN_DISTANCE)
-            .clamp(MIN_DISTANCE, MAX_DISTANCE);
+        let distance = self.clamp_distance(
+            (FLY_SPREAD_FACTOR * spread.max(0.0))
+                .max(FLY_MIN_DISTANCE)
+                .clamp(MIN_DISTANCE, MAX_DISTANCE),
+        );
         self.pan_delta = Vec3::ZERO;
         self.fly = Some(FlyTo {
             target: centroid,
@@ -204,7 +273,11 @@ impl OrbitCamera {
     /// Advances damping and flight by `dt` seconds. Returns `true` while the camera is
     /// still moving, which is the only time the view needs another frame.
     pub fn update(&mut self, dt: f32) -> bool {
-        let damp = step_fraction(DAMPING, dt);
+        let damp = if self.instant {
+            1.0
+        } else {
+            step_fraction(DAMPING, dt)
+        };
         self.yaw += self.yaw_delta * damp;
         self.pitch = (self.pitch + self.pitch_delta * damp).clamp(-MAX_PITCH, MAX_PITCH);
         self.yaw_delta *= 1.0 - damp;
@@ -225,7 +298,11 @@ impl OrbitCamera {
         }
 
         if let Some(goal) = self.fly {
-            let f = step_fraction(FLY_LERP, dt);
+            let f = if self.instant {
+                1.0
+            } else {
+                step_fraction(FLY_LERP, dt)
+            };
             self.target += (goal.target - self.target) * f;
             self.distance += (goal.distance - self.distance) * f;
             let eps = 1e-3 * goal.distance;
@@ -282,6 +359,61 @@ impl OrbitCamera {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_instant_camera_settles_a_drag_and_a_flight_in_one_update() {
+        let mut cam = OrbitCamera::default();
+        cam.set_instant(true);
+        cam.rotate(40.0, 20.0, 800.0);
+        cam.pan(30.0, 0.0, 800.0);
+        cam.fly_to(Vec3::new(500.0, 0.0, 0.0), 100.0);
+        assert!(!cam.update(1.0 / 60.0), "nothing is left to animate");
+        assert_eq!(cam.target(), Vec3::new(500.0, 0.0, 0.0));
+        assert!((cam.distance() - 300.0).abs() < 1e-3);
+        // The same input with motion on is still gliding after one frame.
+        let mut cam = OrbitCamera::default();
+        cam.fly_to(Vec3::new(500.0, 0.0, 0.0), 100.0);
+        assert!(cam.update(1.0 / 60.0));
+    }
+
+    #[test]
+    fn the_zoom_range_runs_from_point_six_of_fit_to_scale_five() {
+        let (fit, vh) = (4000.0_f32, 800.0_f32);
+        let (closest, farthest) = zoom_distance_range(fit, vh).expect("range");
+        let scale = |d: f32| vh / (2.0 * (FOV_Y_DEGREES.to_radians() * 0.5).tan() * d);
+        let fit_scale = scale(fit);
+        assert!((scale(farthest) / fit_scale - 0.6).abs() < 1e-4);
+        assert!((scale(closest) - 5.0).abs() < 1e-3);
+
+        // The camera obeys it, wheel or buttons alike.
+        let mut cam = OrbitCamera::default();
+        cam.set_distance_limits(closest, farthest);
+        cam.zoom_factor(1000.0);
+        assert!(
+            (cam.distance() - farthest).abs() < 1e-2,
+            "{}",
+            cam.distance()
+        );
+        cam.zoom_factor(1e-6);
+        assert!(
+            (cam.distance() - closest).abs() < 1e-2,
+            "{}",
+            cam.distance()
+        );
+        cam.fly_to(Vec3::ZERO, 0.0);
+        for _ in 0..600 {
+            cam.update(1.0 / 60.0);
+        }
+        assert!(cam.distance() >= closest - 1e-2);
+    }
+
+    #[test]
+    fn a_tiny_scene_keeps_fit_reachable_and_bad_input_gives_no_range() {
+        let (closest, farthest) = zoom_distance_range(100.0, 800.0).expect("range");
+        assert!((closest - 100.0).abs() < 1e-4 && farthest > closest);
+        assert!(zoom_distance_range(0.0, 800.0).is_none());
+        assert!(zoom_distance_range(100.0, f32::NAN).is_none());
+    }
+
     use super::*;
 
     fn settle(cam: &mut OrbitCamera, dt: f32) -> usize {

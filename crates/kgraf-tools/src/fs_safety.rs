@@ -136,6 +136,17 @@ fn touches_git_or_kgraf(rel: &Path) -> bool {
     })
 }
 
+/// A path in the workflow directory of a hosted CI service, at the workspace
+/// root: `.github/workflows` and everything below it. A workflow file runs on
+/// the host's runners with the repository's secrets once pushed, so a worker
+/// does not write one. Names compare as the file system resolves them (case,
+/// Unicode normalization, trailing dots and spaces, NTFS short names and
+/// streams). Only the root counts: GitHub reads no other directory. Reads stay
+/// open.
+fn touches_ci_workflows(rel: &Path) -> bool {
+    kgraf_core::paths::is_ci_workflow_path(rel)
+}
+
 pub(crate) fn reads_git_dir_or_kgraf(rel: &Path) -> bool {
     rel.components()
         .any(|c| kgraf_core::paths::is_unreadable_name(&c.as_os_str().to_string_lossy()))
@@ -171,8 +182,9 @@ pub(crate) enum Names {
 
 impl Names {
     fn refuses(self, rel: &Path) -> bool {
-        touches_git_or_kgraf(rel)
-            && !(self == Names::BypassGitFiles && kgraf_core::paths::is_bypass_git_file(rel))
+        (touches_git_or_kgraf(rel)
+            && !(self == Names::BypassGitFiles && kgraf_core::paths::is_bypass_git_file(rel)))
+            || touches_ci_workflows(rel)
     }
 }
 
@@ -182,14 +194,16 @@ pub(crate) fn refuses_git_or_kgraf(tool: &str, rel: &Path) -> Result<(), ToolErr
 
 fn refuses_protected(tool: &str, rel: &Path, names: Names) -> Result<(), ToolError> {
     if names.refuses(rel) {
+        let why = if touches_ci_workflows(rel) {
+            "is a CI workflow, which runs with the repository's secrets once pushed; a worker \
+             does not write it, always refused"
+        } else {
+            "touches repository metadata that steers git, or kGraf's own state, always refused"
+        };
         return Err(ToolError::Access {
             tool: tool.into(),
             source: crate::AccessError::Escapes {
-                path: format!(
-                    "{}: touches repository metadata that steers git, or kGraf's own state, \
-                     always refused",
-                    rel.display()
-                ),
+                path: format!("{}: {why}", rel.display()),
             },
         });
     }
@@ -707,6 +721,79 @@ mod tests {
         ] {
             assert!(!touches_git_or_kgraf(Path::new(ok)), "{ok:?}");
         }
+    }
+
+    /// A workflow file is refused for write and delete, in every spelling the
+    /// file system folds to it, and under both names policies; reads and
+    /// other `.github` files stay open.
+    #[test]
+    fn a_ci_workflow_is_never_writable_but_is_readable() {
+        for bad in [
+            ".github/workflows/ci.yml",
+            "./.github/workflows/ci.yml",
+            ".GitHub/Workflows/ci.yml",
+            ".github/workflows",
+            ".github/workflows./ci.yml",
+            "GITHUB~1/WORKFL~1/ci.yml",
+            ".github::$INDEX_ALLOCATION/workflows/ci.yml",
+        ] {
+            for names in [Names::Plain, Names::BypassGitFiles] {
+                assert!(
+                    refuses_protected("t", Path::new(bad), names).is_err(),
+                    "{bad:?} {names:?}"
+                );
+            }
+        }
+        for ok in [
+            ".github/CODEOWNERS",
+            ".github/workflows-notes.md",
+            "docs/.github/workflows/ci.yml",
+            "workflows/ci.yml",
+            ".github",
+        ] {
+            assert!(
+                refuses_protected("t", Path::new(ok), Names::Plain).is_ok(),
+                "{ok:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ci_workflow_write_and_delete_are_refused_on_disk() {
+        let (root, dir) = workspace();
+        std::fs::create_dir_all(root.path().join(".github/workflows")).expect("mkdir");
+        std::fs::write(root.path().join(".github/workflows/ci.yml"), "old").expect("seed");
+        let path = Path::new(".github/workflows/ci.yml");
+        assert!(matches!(
+            write_confined("t", &dir, path, b"new"),
+            Err(ToolError::Access { .. })
+        ));
+        assert!(matches!(
+            remove_file_confined("t", &dir, path),
+            Err(ToolError::Access { .. })
+        ));
+        assert_eq!(
+            std::fs::read_to_string(root.path().join(path)).expect("read"),
+            "old"
+        );
+        let read = read_capped("t", &dir, path, MAX_READ_BYTES, false).expect("readable");
+        assert_eq!(read.as_slice(), b"old");
+        write_confined("t", &dir, Path::new(".github/CODEOWNERS"), b"x").expect("other file");
+    }
+
+    /// A link elsewhere in the tree that points into the workflows directory
+    /// is refused too: the guard follows links.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_into_the_workflows_directory_is_refused() {
+        let (root, dir) = workspace();
+        std::fs::create_dir_all(root.path().join(".github/workflows")).expect("mkdir");
+        std::os::unix::fs::symlink(".github/workflows", root.path().join("ci")).expect("link");
+        assert!(matches!(
+            write_confined("t", &dir, Path::new("ci/new.yml"), b"x"),
+            Err(ToolError::Access { .. })
+        ));
+        assert!(!root.path().join(".github/workflows/new.yml").exists());
     }
 
     #[test]

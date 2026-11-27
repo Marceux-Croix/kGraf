@@ -180,6 +180,14 @@ pub enum Notice {
     /// route was last verified with, or that the version could not be learned.
     /// The sentence is the whole notice; the run goes on.
     LocalServer(String),
+    /// The run-wide verify command cannot fail (`true`, `exit 0`,
+    /// `cargo test || true`), so it verifies nothing. The sentence is the whole
+    /// notice; it is also traced. The run goes on.
+    VerifyVacuous(String),
+    /// The run file still sets `cap_run`, `cap_task` or `cap_hour`. kGraf does
+    /// not limit spend (decision 0080), so they are ignored. The sentence is
+    /// the whole notice; it is also traced.
+    CapsIgnored(String),
 }
 
 /// Say, once per run, that checks run with the network open: the notice for
@@ -2204,6 +2212,7 @@ impl Host {
         // nothing about the run. The rules that name no tool are traced with
         // them, always.
         let mut start_notices = unmatched_rules;
+        start_notices.extend(crate::run_start_notices::announce(&self.config, notices));
         if self.config.warn_rule_conflicts {
             let commands: Vec<(&'static str, &str)> =
                 std::iter::once(("verify", self.config.verify.as_str()))

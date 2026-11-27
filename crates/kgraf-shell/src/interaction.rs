@@ -26,6 +26,7 @@ use crate::orchestrator_host::{HostParts, NO_HOST, OrchestratorHost};
 use crate::run_view;
 use crate::run_watch::{POLL, RunWatch, RunsUpdate};
 use crate::search::{self, ConvSource, Index, Results};
+use crate::search_focus;
 use crate::settings::ParallelismSlider;
 use crate::text_surface::{self, TextSurface};
 use crate::theme;
@@ -486,6 +487,10 @@ pub struct Interaction {
     routed: Selected,
     /// A slot the text panel itself selected (an opened snippet): not rerouted.
     opened_slot: Option<u32>,
+    /// The calls behind each work node, read from the ledger.
+    node_traces: crate::node_trace::TraceReader,
+    /// Context breakdowns and file activity, read from the ledger and transcripts.
+    activity_reader: crate::activity_reader::ActivityReader,
 }
 
 /// Every loaded transcript as a search source. The transcript text is not copied:
@@ -587,6 +592,8 @@ impl Interaction {
             text: TextSurface::default(),
             routed: Selected::default(),
             opened_slot: None,
+            node_traces: crate::node_trace::TraceReader::default(),
+            activity_reader: crate::activity_reader::ActivityReader::default(),
         }
     }
 
@@ -764,6 +771,11 @@ impl Interaction {
         }
         self.search.results = done.results;
         self.search.last_query = Some(done.took);
+        // Name match tier, then nearness to where the camera looks.
+        let focus = project
+            .view()
+            .map(|v| v.galaxy().camera().target().to_array());
+        self.rank_hits(project, focus);
         let slots: Vec<u32> = self.search.results.hits.iter().map(|h| h.slot).collect();
         // A new query lights its result. The same query re-run because the model
         // or the runs changed relights only while the search still owns the
@@ -772,10 +784,49 @@ impl Interaction {
         if query_changed || (self.search.lit && slots != before) {
             if let Some(v) = project.view_mut() {
                 v.galaxy_mut().select_set(&slots);
+                // The selection frames the whole result; the camera then settles on
+                // the best-ranked hit, which is where the search sends the user.
+                if let Some(top) = slots.first().and_then(|&s| v.galaxy().shown_position(s)) {
+                    v.galaxy_mut().camera_mut().fly_to(top.into(), 0.0);
+                }
             }
             self.search.lit = true;
             self.text.on_search(&self.search.results);
         }
+    }
+
+    /// Re-orders the result's hits by [`search_focus`]: the best name match first,
+    /// the nearer to `focus` first within a match tier. The first text term is the
+    /// query for the name match; with no text term the order stays as scored.
+    fn rank_hits(&mut self, project: &mut kgraf_galaxy::ProjectView, focus: Option<[f32; 3]>) {
+        let (Some(term), Some(index)) = (self.search.terms.first(), self.search.index.as_deref())
+        else {
+            return;
+        };
+        let names = index.code_names();
+        let galaxy = project.view().map(|v| v.galaxy());
+        let mut cands: Vec<search_focus::Candidate> = self
+            .search
+            .results
+            .hits
+            .iter()
+            .map(|h| search_focus::Candidate {
+                slot: h.slot,
+                score: h.score,
+                tier: names
+                    .get(&h.slot)
+                    .map_or(search_focus::Tier::Other, |n| search_focus::tier(n, term)),
+                position: galaxy.and_then(|g| g.shown_position(h.slot)),
+            })
+            .collect();
+        search_focus::rank(&mut cands, focus);
+        self.search.results.hits = cands
+            .iter()
+            .map(|c| search::Hit {
+                slot: c.slot,
+                score: c.score,
+            })
+            .collect();
     }
 
     /// Runs the current query now, bypassing the debounce, and waits for the
@@ -992,6 +1043,39 @@ impl Interaction {
             plan,
             run_view::agent_notes(&self.runs.runs, &self.corpus, &asks),
         ))
+    }
+
+    /// The calls made for each work node of the shown runs, from the host's
+    /// ledger, when they changed since the last call. Read at most once a
+    /// second; `None` when nothing changed, no host is open, or the ledger
+    /// could not be read.
+    pub fn take_node_traces(&mut self) -> Option<HashMap<String, kgraf_galaxy::NodeTrace>> {
+        let host = self.host.project_host()?;
+        let runs: Vec<&str> = run_view::shown_runs(&self.runs.runs)
+            .into_iter()
+            .map(|r| r.run.as_str())
+            .collect();
+        // An unreadable price table is not hidden: the calls then read "cost not
+        // yet known" instead of a guessed price.
+        let prices = host.prices().ok();
+        self.node_traces.poll(host.ledger(), prices.as_ref(), &runs)
+    }
+
+    /// The context breakdowns and file activity of the shown runs, when they
+    /// changed since the last call. The transcript panel gets the same set.
+    /// Read at most once a second; `None` when nothing changed, no host is
+    /// open, or the ledger could not be read.
+    pub fn take_activity(&mut self) -> Option<kgraf_galaxy::ActivityOverlay> {
+        let host = self.host.project_host()?;
+        let runs: Vec<&str> = run_view::shown_runs(&self.runs.runs)
+            .into_iter()
+            .map(|r| r.run.as_str())
+            .collect();
+        let overlay = self
+            .activity_reader
+            .poll(host.ledger(), &self.corpus, &runs)?;
+        self.text.set_activity(overlay.clone());
+        Some(overlay)
     }
 
     /// The newest stored run marked for resume.

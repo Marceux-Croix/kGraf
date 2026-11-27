@@ -261,7 +261,7 @@ Managers: `npm` (also pnpm, Yarn, Bun), `python`, `go`, `maven`, `gradle`, `dotn
 | `--measure SECONDS` | Measure frame timing after the first frame, then print a report and exit. |
 | `--continuous` | Repaint every frame instead of only on change. |
 | `--no-vsync` | Present without vsync. |
-| `--no-tray` | Run without a tray icon. Background mode is then unavailable. |
+| `--no-tray` | Run without a tray icon. Closing the window quits. Schedules run while the window is open when the background-mode switch is on, and a failed scheduled run shows a card. |
 | `--screenshot FILE`, `--screenshot-after SECONDS` | Save the window to a PNG after the first frame plus this delay (default 3), then quit. |
 
 ## Providers and prices
@@ -609,6 +609,52 @@ Which routes take a mark or a key is in [MODEL-SUPPORT.md](MODEL-SUPPORT.md); fo
 Completions route that takes `prompt_cache_key`, name its route id in the run file's
 `prompt_cache_key_routes`; a name that is not a route of the run, or not a Chat Completions
 route, refuses the file. Triage, re-grounding and planning requests are not changed by it.
+
+### Change a run while it works
+
+With live changes on (`live_changes` in the desktop app's box; off by default), a line you type
+while a run is open is routed by rule, never by a model:
+
+| You type | It becomes |
+|---|---|
+| a line that asks ("how far along is it?") | a question, sent to the answer route |
+| "can you ...", "could you ...", "would you ...", "will you ...", "please ..." (even with a `?`) | a change to the plan |
+| `/note <text>` | information for the run: a note, no plan change |
+| `/now <text>` | a change that reaches a running worker at once, not at its next boundary |
+| `/to <contract> <text>`, or the composer of a selected node | a message straight to that work node |
+| anything else | a change to the plan |
+
+A change is planned by one `replan_delta` call and applied between loop steps. Lines that arrive
+while that call runs are sent together in the next one. A change that names a file a running
+worker writes reaches that worker at its next boundary at once, before the plan is changed.
+A queued or held contract is rewritten in place; a running one gets the new text as a redirect at
+its next boundary. A change that replaces or removes a running contract stops its worker, and the
+contract is closed and its worktree discarded only after the worker has ended; nothing the
+stopped worker made is verified or merged. When your permission mode asks, the card is shown and
+the run goes on meanwhile.
+
+A line the rules read two ways gets one confirm card with the two readings, the first selected:
+question cues with change cues together, a box line that names the selected node's contract or
+files (or comes within five seconds of the selection), and a short line with no verb while a card
+is open. With nobody to confirm, the first reading is taken and the reply says so. The confirm
+rate per case is kept.
+
+`/close` ends a session that stays open after the run completes. While the run still works, it ends the session when the run ends and stops no worker. Without live changes it is not a command; `/new` closes it and points at
+starting the next one with `/run`. The run's final bookkeeping happens at the close.
+
+**Talking to a work node.** A message to a node does not go through the planner. If it is
+small it is added to the contract's instruction ("From the user, directly: ...") so a retry, the
+verifier and a resume read it, and a running worker gets it at its next boundary (or at once with
+`/now`). It is big when it names a file outside the contract's write scope, an interface the
+contract is party to, a configured route or model, or the contract's acceptance command or a test
+file it does not write, or when the worker, after the message, edits an interface file or adds a
+dependency to a package manifest, or reports a `direct_change` shortfall. A big message does not
+stop the worker: it keeps working inside its scope while one background `replan_delta` call
+reconciles the plan. A message that names a file another live contract writes is refused, with the
+reason shown to you and to the worker; if the worker already touched such a file, its attempt is
+stopped, nothing it made is merged, and a new attempt starts from the branch tip with a note of
+what stopped the old one and without your text. Every message and its classification is in the
+change log and the trace.
 
 ### A contract's own check
 

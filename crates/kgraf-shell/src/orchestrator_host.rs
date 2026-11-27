@@ -258,6 +258,9 @@ pub struct OrchestratorHost {
     /// Landing with no live loop and the land-suggestion facts, off the UI
     /// thread (decision 0100).
     land: crate::land_card::LandBackground,
+    /// Lines typed while a run is open are routed by rule, not all sent as
+    /// notes (decision 0100, section 4). Off by default.
+    live_changes: bool,
 }
 
 /// One stored run as `/edit` sees it: its instruction as it stands, and why
@@ -359,6 +362,7 @@ impl OrchestratorHost {
             fetch_prompt: None,
             edit_records: Vec::new(),
             land: crate::land_card::LandBackground::default(),
+            live_changes: false,
         }
     }
 
@@ -390,7 +394,14 @@ impl OrchestratorHost {
             fetch_prompt: None,
             edit_records: Vec::new(),
             land: crate::land_card::LandBackground::default(),
+            live_changes: false,
         })
+    }
+
+    /// Route the lines typed while a run is open (changes, questions, direct
+    /// messages, `/close`) instead of sending every one as a note.
+    pub fn set_live_changes(&mut self, on: bool) {
+        self.live_changes = on;
     }
 
     /// The admission the cap setting binds, once the host is open.
@@ -874,6 +885,20 @@ impl BoxBackend for OrchestratorHost {
     fn send(&mut self, kind: InboundKind, text: &str) -> Result<String, String> {
         match &mut self.slot {
             Slot::Running(r) => r.send(kind, text, now_ms()).map_err(|e| e.to_string()),
+            _ => Err("no run in this window".to_owned()),
+        }
+    }
+
+    fn live_changes(&self) -> bool {
+        self.live_changes
+    }
+
+    fn close(&mut self) -> Result<(), String> {
+        match &self.slot {
+            Slot::Running(r) => {
+                r.close();
+                Ok(())
+            }
             _ => Err("no run in this window".to_owned()),
         }
     }

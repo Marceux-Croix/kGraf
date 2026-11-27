@@ -1119,7 +1119,12 @@ mod tests {
                 .min()
                 .expect("three runs")
         };
-        let (small, large) = (fastest(1_500), fastest(6_000));
+        // Both sizes are past the point where the working set outgrows the CPU
+        // caches (between 3,000 and 3,500 rows on the development machine, where
+        // the cost per row triples). Below it a ratio reads the cache step, not
+        // the algorithm: 1,500 against 6,000 rows measured 13x to 16x on a linear
+        // parse. Above it the cost per row is flat.
+        let (small, large) = (fastest(12_000), fastest(48_000));
         // Four times the input: about 4x when linear, about 16x when quadratic.
         let floor = std::time::Duration::from_millis(1);
         assert!(

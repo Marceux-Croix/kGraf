@@ -50,7 +50,8 @@ struct Args {
     /// Present without vsync.
     #[arg(long)]
     no_vsync: bool,
-    /// Run without a tray icon; background mode is then unavailable.
+    /// Run without a tray icon. Closing the window quits. Schedules run while the
+    /// window is open when background mode is on.
     #[arg(long)]
     no_tray: bool,
     /// Project directory whose galaxy to show. An unindexed directory is shown as

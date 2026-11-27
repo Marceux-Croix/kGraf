@@ -94,7 +94,7 @@ pub fn contrast_ratio(fg: Color32, bg: Color32) -> f32 {
 /// background, which is `Color32::blend` (premultiplied-over, correct for a
 /// value `Color32` already stores premultiplied) below in
 /// `vision_modes_extended_wcag_pairs`.
-fn blend_over(fg: Color32, alpha: f32, bg: Color32) -> Color32 {
+pub(crate) fn blend_over(fg: Color32, alpha: f32, bg: Color32) -> Color32 {
     debug_assert_eq!(
         fg.a(),
         255,
@@ -250,7 +250,6 @@ pub struct Palette {
     pub danger_bg: Color32,
     /// Yellow: needs your input.
     pub needs_input: Color32,
-    pub green: Color32,
     /// The five semantic colors this palette was built from.
     pub semantic: kgraf_core::palette::Semantic,
     // Search.
@@ -302,7 +301,13 @@ impl Palette {
             primary: hex(0x22D3EE),
             primary_hover: hex(0x67E8F9),
             primary_inv: hex(0x0E7490),
-            suggested: hex(0x10303B),
+            suggested: crate::vision_cues::selection_fill(
+                vision,
+                hex(0x10303B),
+                rgb(dark_sem.selection),
+                hex(0x0D0F17),
+                hex(0xEDEFF7),
+            ),
             danger: rgb(dark_sem.danger),
             danger_bg: if vision == kgraf_core::palette::Vision::Standard {
                 // Style guide 3.3, `--danger-bg` dark: the exact literal token.
@@ -311,7 +316,6 @@ impl Palette {
                 safe_tint(rgb(dark_sem.danger), hex(0x0D0F17), 0.16, 4.5)
             },
             needs_input: rgb(dark_sem.needs_input),
-            green: hex(0x34D399),
             semantic: dark_sem,
             search_bg: hex(0x0A0C13),
             search_border: hex(0x2A2F40),
@@ -356,7 +360,13 @@ impl Palette {
             primary: hex(0x0E7490),
             primary_hover: hex(0x155E75),
             primary_inv: hex(0x22D3EE),
-            suggested: hex(0xDDF6FB),
+            suggested: crate::vision_cues::selection_fill(
+                vision,
+                hex(0xDDF6FB),
+                rgb(light_sem.selection),
+                hex(0xF7F8FC),
+                hex(0x10131C),
+            ),
             danger: rgb(light_sem.danger),
             danger_bg: if vision == kgraf_core::palette::Vision::Standard {
                 // Style guide 3.2, `--danger-bg` light: the exact literal token.
@@ -365,7 +375,6 @@ impl Palette {
                 safe_tint(rgb(light_sem.danger), hex(0xF7F8FC), 0.16, 4.5)
             },
             needs_input: rgb(light_sem.needs_input),
-            green: hex(0x047857),
             semantic: light_sem,
             search_bg: hex(0xFFFFFF),
             search_border: hex(0xC9CEDC),
@@ -521,6 +530,25 @@ pub mod motion {
     pub const WIGGLE_S: f32 = 0.6;
     /// Its largest swing, in degrees.
     pub const WIGGLE_DEGREES: f32 = 8.0;
+}
+
+/// Applies the reduced-motion preference to egui's own transitions (MOT-2):
+/// widget fades and animated scrolling become instant. Idempotent and cheap, so
+/// the window calls it every frame (a theme change rewrites the style, and the next
+/// call restores the choice).
+pub fn apply_reduced_motion(ctx: &egui::Context, reduce: bool) {
+    let time = if reduce { 0.0 } else { 0.2 };
+    if ctx.global_style().animation_time == time {
+        return;
+    }
+    ctx.all_styles_mut(|s| {
+        s.animation_time = time;
+        s.scroll_animation = if reduce {
+            egui::style::ScrollAnimation::none()
+        } else {
+            egui::style::ScrollAnimation::default()
+        };
+    });
 }
 
 /// Font family names registered by [`fonts`].
@@ -744,6 +772,29 @@ pub fn apply_appearance(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MOT-2: with reduced motion egui's widget fades and animated scrolling take
+    /// zero time, and turning it off restores them.
+    #[test]
+    fn reduced_motion_zeroes_egui_transitions() {
+        let ctx = egui::Context::default();
+        assert!(ctx.global_style().animation_time > 0.0);
+        apply_reduced_motion(&ctx, true);
+        assert_eq!(ctx.global_style().animation_time, 0.0);
+        assert_eq!(
+            ctx.global_style().scroll_animation,
+            egui::style::ScrollAnimation::none()
+        );
+        // Both themes' styles, not only the current one.
+        ctx.all_styles_mut(|s| assert_eq!(s.animation_time, 0.0));
+        // A theme change rewrites the style; the next call restores the choice.
+        apply_appearance(&ctx, Appearance::Dark, Default::default());
+        assert!(ctx.global_style().animation_time > 0.0);
+        apply_reduced_motion(&ctx, true);
+        assert_eq!(ctx.global_style().animation_time, 0.0);
+        apply_reduced_motion(&ctx, false);
+        assert!(ctx.global_style().animation_time > 0.0);
+    }
 
     /// The stage chrome and the galaxy draw the same stage colors (one source): the
     /// background, a card, an actor disk, the relation arrow, the pill icon, and the

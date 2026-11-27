@@ -486,19 +486,39 @@ pub fn clamp_output_with<'a>(
 /// slider moves, and each project's run factory reads it when it opens a host
 /// and when it checks whether the host is stale. Cloning shares the same value.
 #[derive(Clone, Debug, Default)]
-pub struct SharedLimits(std::sync::Arc<std::sync::Mutex<UserLimits>>);
+pub struct SharedLimits {
+    limits: std::sync::Arc<std::sync::Mutex<UserLimits>>,
+    /// The routes declared in Settings, shared the same way: a project with no
+    /// `run.json` runs on them.
+    routes: std::sync::Arc<std::sync::Mutex<crate::user_routes::UserRoutes>>,
+}
 
 impl SharedLimits {
     pub fn new(limits: UserLimits) -> Self {
-        Self(std::sync::Arc::new(std::sync::Mutex::new(limits)))
+        Self {
+            limits: std::sync::Arc::new(std::sync::Mutex::new(limits)),
+            routes: Default::default(),
+        }
     }
 
     pub fn get(&self) -> UserLimits {
-        *self.0.lock().unwrap_or_else(|p| p.into_inner())
+        *self.limits.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub fn set(&self, limits: UserLimits) {
-        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = limits;
+        *self.limits.lock().unwrap_or_else(|p| p.into_inner()) = limits;
+    }
+
+    /// The routes Settings declares now.
+    pub fn routes(&self) -> crate::user_routes::UserRoutes {
+        self.routes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    pub fn set_routes(&self, routes: crate::user_routes::UserRoutes) {
+        *self.routes.lock().unwrap_or_else(|p| p.into_inner()) = routes;
     }
 }
 

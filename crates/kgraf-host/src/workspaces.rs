@@ -900,6 +900,7 @@ impl Workspaces for GitWorkspaces {
         let merge_back = self.merge_back.clone();
         let name = worker.to_string();
         let pinned = contract.base.clone();
+        let tests = contract.interface_tests.clone();
         let ws = tokio::task::spawn_blocking(move || {
             // The current integration tip, read now: it holds every attempt
             // merged so far. A remediation starts from its gate's failed commit.
@@ -907,13 +908,21 @@ impl Workspaces for GitWorkspaces {
                 Some(b) => b,
                 None => merge_back.integration_tip().map_err(|e| e.to_string())?,
             };
-            manager
+            let ws = manager
                 .create(&WorkspaceSpec {
                     name: &name,
                     base: &base,
                     branch: None,
                 })
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            // The producer's contract tests, in its tree from the start. The
+            // verifier writes them again, so this is for the worker to read
+            // and run, not what the gate trusts.
+            if let Err(e) = crate::verifier::write_interface_tests(ws.root(), &tests) {
+                let _ = manager.remove(ws);
+                return Err(e);
+            }
+            Ok(ws)
         })
         .await
         .map_err(|e| e.to_string())?

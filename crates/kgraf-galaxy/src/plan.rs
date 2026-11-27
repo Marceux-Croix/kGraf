@@ -30,6 +30,7 @@ use crate::error::GalaxyError;
 use crate::palette::Palette;
 use crate::project::{EdgeKey, ProjectModel, SceneEdit, WORK_SIZE, work_anchor};
 use crate::scene::{EdgeInput, NodeInput, Population};
+use crate::work_layout::WorkItem;
 
 /// A work node's derived state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -346,11 +347,40 @@ impl ProjectModel {
         self.plan.get(key)
     }
 
+    /// The slot of the plan node `key`, if the plan draws it.
+    pub fn plan_slot(&self, key: &str) -> Option<u32> {
+        self.plan.get(key)?;
+        self.tasks.get(key).copied()
+    }
+
+    /// The waits-on edges as scene slots: (waiting node, node it waits on), one per
+    /// edge the scene holds.
+    pub fn plan_edge_slots(&self) -> Vec<(u32, u32)> {
+        self.plan_edges
+            .keys()
+            .filter_map(|(from, to)| Some((*self.tasks.get(from)?, *self.tasks.get(to)?)))
+            .collect()
+    }
+
     /// Every plan node with its slot.
     pub fn plan_nodes(&self) -> impl Iterator<Item = (&PlanNode, u32)> {
         self.plan
             .iter()
             .filter_map(|(k, n)| self.tasks.get(k).map(|&s| (n, s)))
+    }
+
+    /// Every work node as the expansion layout reads it: slot, key, parent and the
+    /// anchor it rests at when its parent is folded.
+    pub fn work_items(&self) -> Vec<WorkItem<'_>> {
+        self.tasks
+            .iter()
+            .map(|(key, &slot)| WorkItem {
+                slot,
+                key,
+                parent: self.tree.hierarchy().parent(slot),
+                anchor: work_anchor(key),
+            })
+            .collect()
     }
 }
 

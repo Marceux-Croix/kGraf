@@ -26,6 +26,12 @@ pub enum InboundKind {
     Note,
     /// A question about the run's status, answered from run state.
     StatusQuestion,
+    /// A change to the plan, typed while the run runs. The text may open with
+    /// `/now`, which delivers it into a running worker at once.
+    Change,
+    /// A message for one work node. The channel names it as `direct:<contract>`
+    /// (the way a note to a session does); the text may open with `/now`.
+    Direct,
 }
 
 impl InboundKind {
@@ -34,6 +40,8 @@ impl InboundKind {
         match self {
             InboundKind::Note => "note",
             InboundKind::StatusQuestion => "status_question",
+            InboundKind::Change => "change",
+            InboundKind::Direct => "direct",
         }
     }
 }

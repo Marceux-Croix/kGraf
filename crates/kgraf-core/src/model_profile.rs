@@ -414,6 +414,25 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A store file with no version is refused, not read as the current
+    /// version: that default would skip the version 1 repair for a file that
+    /// needs it.
+    #[test]
+    fn a_store_file_without_a_version_is_refused() {
+        let dir = std::env::temp_dir().join(format!("kgraf-profile-nover-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(FILE_NAME),
+            r#"{"profiles":{"m":{"vendor":"v","tallies":{"live":{"tests":{"attempts":1,"satisfied":1,"cost_micros":0}}}}}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            ProfileStore::load(&dir),
+            Err(ProfileError::Parse { .. })
+        ));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn a_known_zero_cost_in_a_current_store_stays_known() {
         let dir = std::env::temp_dir().join(format!("kgraf-profile-zero-{}", std::process::id()));

@@ -20,6 +20,7 @@
 //! [`Ledger::unreconciled`] reports, rather than as spend that silently vanished.
 
 pub mod accounting;
+pub mod call_cost;
 pub mod call_errors;
 pub mod capability;
 pub mod crosslimit;
@@ -27,6 +28,7 @@ pub mod error;
 pub mod kinds;
 pub mod limits;
 pub mod message;
+pub mod priority;
 pub mod provider;
 pub mod ratelimit;
 pub mod reasoning;
@@ -37,6 +39,7 @@ pub use accounting::{
     LedgerError, McpCall, McpCallRecord, ROUTE_STATS_MIN_ROUNDS, RouteCallRow, RouteRoundStats,
     Settlement, SpendGroup, SpendOf, TaskUsage, within_stop_scope,
 };
+pub use call_cost::CallCost;
 pub use call_errors::{
     AgentLog, AnswerRecovery, AnswerRecoveryAction, CallError, CallErrorLog,
     Drained as DrainedCallErrors, ERROR_KEEP_BYTES, KeptForAgent, bounded_error_text,
@@ -56,6 +59,7 @@ pub use message::{
     Content, Message, ReasoningEffort, Request, Response, Role, Signature, StopReason, ToolChoice,
     check_reasoning_off, check_tool_choice, tool_arguments_object, tool_arguments_text,
 };
+pub use priority::{InteractiveRetry, Priority, within_priority};
 pub use provider::{Provider, ProviderConfig};
 pub use ratelimit::{
     LimiterStats, NoticeSink, RateLimit, RateLimitError, RateLimited, RouteLimiter, RouteRecorded,

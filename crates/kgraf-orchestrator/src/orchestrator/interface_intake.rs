@@ -225,6 +225,77 @@ impl RunLoop {
         }
     }
 
+    /// The interfaces of an approved corpus plan (`--corpus --approve`). Its
+    /// contracts come from the corpus reading, not from a decomposition call,
+    /// so nothing asked for interfaces: `progress` is seeded with none. With
+    /// contract checks on, this asks the interface call over the seeded
+    /// contracts exactly as a planned run's does ([`Self::interface_asks`]):
+    /// derived compile-only interfaces first, then a behavior check asked of
+    /// the planner only where one is needed, with the same budget, ledger and
+    /// unchecked record. Every interface is registered when planning ends,
+    /// as a planned run's are.
+    ///
+    /// `progress` comes back unchanged when the run is not an approved plan,
+    /// checks are off, the plan holds fewer than two contracts, or sizing has
+    /// started (a resumed plan keeps what it recorded). `Ok(None)`: a stop
+    /// arrived during a call.
+    // Called from `RunLoop::plan` when it takes saved progress; that call site
+    // is in `orchestrator.rs`, which another change holds. Remove this
+    // expectation when the call is added: the compiler then says so.
+    #[expect(dead_code, reason = "wired from RunLoop::plan, see the comment")]
+    pub(super) async fn approved_plan_interfaces(
+        &mut self,
+        mut progress: PlanProgress,
+    ) -> Result<Option<PlanProgress>, OrchestratorError> {
+        let seeded = progress.accepted.is_empty()
+            && progress.splits == 0
+            && progress.interfaces.is_empty()
+            && progress.unchecked.is_empty();
+        if self.record.source_plan.is_none()
+            || self.contracts.is_none()
+            || !seeded
+            || progress.stack.len() < 2
+        {
+            return Ok(Some(progress));
+        }
+        let specs: Vec<ContractSpec> = progress
+            .stack
+            .iter()
+            .rev()
+            .map(|i| i.spec.clone())
+            .collect();
+        let known_files = self.known_files()?;
+        let context = PlanRequest {
+            instruction: kgraf_secrets::model_copy(&crate::delta::instruction_text(&self.record))
+                .into_owned(),
+            split_reason: None,
+            notes: Vec::new(),
+            known_files,
+            routes: self.roster(),
+            model_routes: self.model_route_lines()?,
+            model_calls: self.model_kinds.clone(),
+            tools: self.tools(),
+            templates: Vec::new(),
+            interfaces: true,
+            project_context: String::new(),
+            own_checks: self.config.own_checks,
+        };
+        let Some((interfaces, unchecked)) = self
+            .interface_asks(context, &specs, &BTreeSet::new())
+            .await?
+        else {
+            // Stopped in a call: the seeded plan is kept, so a resume asks again.
+            self.record.plan_progress = Some(progress);
+            self.save()?;
+            return Ok(None);
+        };
+        progress.interfaces = interfaces;
+        progress.unchecked = unchecked;
+        self.record.plan_progress = Some(progress.clone());
+        self.save()?;
+        Ok(Some(progress))
+    }
+
     /// The refusal of `specs` against the repository checkout, when it has
     /// one ([`crate::plan_repo`]). Not applied to a split's children (`outer`
     /// is not empty).

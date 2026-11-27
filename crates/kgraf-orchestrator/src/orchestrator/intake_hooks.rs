@@ -15,7 +15,9 @@
 
 use super::{LoopMsg, OrchestratorError, RunLoop, blocking};
 use crate::port::{InboundKind, InboundMessage, MessagePort, OutboundReply};
-use crate::run_intake::{AckTiming, Intake, IntakeKind, RUN_TARGET, Row, ack_text, status_text};
+use crate::run_intake::{
+    AckTiming, CHANGE_NOTED, Intake, IntakeKind, NODE_NOTED, Row, ack_text, status_text,
+};
 use crate::run_state::RecordedNote;
 use crate::trace::TraceEvent;
 use kgraf_tools::UntrustedText;
@@ -27,10 +29,11 @@ pub(super) async fn serve_port(
     intake: Arc<Intake>,
     port: Arc<dyn MessagePort>,
     tx: mpsc::Sender<LoopMsg>,
+    live: bool,
 ) {
     loop {
         match port.receive().await {
-            Ok(Some(m)) => take_one(&intake, &port, &tx, m).await,
+            Ok(Some(m)) => take_one(&intake, &port, &tx, m, live).await,
             Ok(None) => break,
             Err(e) => {
                 let _ = tx.try_send(LoopMsg::PortError(format!("message port failed: {e}")));
@@ -61,27 +64,44 @@ async fn take_one(
     port: &Arc<dyn MessagePort>,
     tx: &mpsc::Sender<LoopMsg>,
     m: InboundMessage,
+    live: bool,
 ) {
     let received = std::time::Instant::now();
-    let (text, acked) = match m.kind {
-        InboundKind::StatusQuestion => (status_text(&intake.snapshot()), None),
-        InboundKind::Note => {
+    let stored = m.text.for_storage().into_stored_string();
+    let inbound = super::inbound_route::route_inbound(&m, stored, live);
+    let (kind, target, body, notice) = (inbound.kind, inbound.target, inbound.body, inbound.notice);
+    let (text, acked) = match kind {
+        None => (status_text(&intake.snapshot()), None),
+        Some(kind) => {
             let run = run_of(intake).await;
             let row = Row {
                 run: run.to_string(),
-                kind: IntakeKind::Note,
-                target: RUN_TARGET.to_owned(),
+                kind,
+                target,
                 channel: m.channel.clone(),
                 message_id: m.id.clone(),
                 received_ms: m.received_ms,
                 // Scrubbed at intake (decision 0071).
-                body: m.text.for_storage().into_stored_string(),
+                body,
             };
             match intake.append(row).await {
                 Ok(id) => {
                     let committed = std::time::Instant::now();
-                    let text = ack_text(&intake.snapshot(), tx.is_closed());
-                    (text.to_owned(), Some((id, committed)))
+                    let mut text = match kind {
+                        IntakeKind::Change | IntakeKind::NodeMessage if intake.snapshot().live => {
+                            if kind == IntakeKind::Change {
+                                CHANGE_NOTED
+                            } else {
+                                NODE_NOTED
+                            }
+                            .to_owned()
+                        }
+                        _ => ack_text(&intake.snapshot(), tx.is_closed()).to_owned(),
+                    };
+                    if let Some(n) = notice {
+                        text = format!("{text}; {n}");
+                    }
+                    (text, Some((id, committed)))
                 }
                 Err(e) => {
                     let _ = tx.try_send(LoopMsg::PortError(format!(
@@ -135,7 +155,11 @@ impl RunLoop {
 
     /// The loop is running this run (`true`) or no longer is.
     pub(super) fn publish_live(&self, live: bool) {
-        self.intake.publish(|s| s.live = live);
+        let live_changes = self.config.live_changes;
+        self.intake.publish(|s| {
+            s.live = live;
+            s.live_changes = live && live_changes;
+        });
     }
 
     /// The planner call the loop now waits on, for a status answer given
@@ -211,6 +235,13 @@ impl RunLoop {
                         continue;
                     }
                 }
+                // A line typed while the run runs, with live changes on.
+                Some(IntakeKind::Change) if self.config.live_changes => {
+                    self.fold_live_change(&row).await?;
+                }
+                Some(IntakeKind::NodeMessage) if self.config.live_changes => {
+                    self.fold_node_message(&row).await?;
+                }
                 // Written by no part of this build: kept in the table, said.
                 Some(IntakeKind::Change | IntakeKind::NodeMessage | IntakeKind::Answer) | None => {
                     self.notices.insert(format!(
@@ -246,8 +277,16 @@ impl RunLoop {
             return Ok(());
         }
         for a in &ready {
+            // A message for one work node is B14, a note or change B1.
+            let to_node = folded
+                .iter()
+                .any(|(r, k)| *r == a.row && k == IntakeKind::NodeMessage.as_str());
             self.emit_latency(
-                crate::latency::LatencyKind::NoteAck,
+                if to_node {
+                    crate::latency::LatencyKind::NodeNoteAck
+                } else {
+                    crate::latency::LatencyKind::NoteAck
+                },
                 crate::latency::attribute(a.ack_us, &[], &[]),
                 None,
             )

@@ -78,6 +78,20 @@ const BUDGETS: &[(&str, Duration)] = &[
     ("sessions/note_48_live", Duration::from_micros(11_000)),
 ];
 
+/// `KGRAF_BENCH_BUDGET_SCALE` (a positive number, default 1) widens every
+/// budget on a machine loaded beyond the headroom below; a scale under 1
+/// narrows them, which is how the check is shown to fail.
+fn budget_scale() -> f64 {
+    match std::env::var("KGRAF_BENCH_BUDGET_SCALE") {
+        Ok(v) => v
+            .parse::<f64>()
+            .ok()
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .unwrap_or_else(|| panic!("KGRAF_BENCH_BUDGET_SCALE must be a positive number: {v:?}")),
+        Err(_) => 1.0,
+    }
+}
+
 #[derive(Default)]
 struct Samples(Mutex<BTreeMap<String, Vec<Duration>>>);
 
@@ -94,7 +108,9 @@ impl Samples {
     fn assert_budgets(&self) {
         let all = self.0.lock().expect("lock");
         let mut failures = Vec::new();
+        let scale = budget_scale();
         for (id, budget) in BUDGETS {
+            let budget = &budget.mul_f64(scale);
             let Some(v) = all.get(*id) else {
                 failures.push(format!("{id}: no samples"));
                 continue;

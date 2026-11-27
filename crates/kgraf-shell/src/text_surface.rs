@@ -129,6 +129,8 @@ pub struct TextSurface {
     /// for. Reopened only when the root changes or, on a failure, after
     /// `GRAPH_RETRY_BACKOFF` (`graph_store_for`).
     graph_cache: Option<(std::path::PathBuf, GraphCache)>,
+    /// What each agent's context holds, drawn in the session header.
+    activity: kgraf_galaxy::ActivityOverlay,
     /// The transcript's own selection as of the last frame it was drawn, for
     /// "Attach as context" (see `draw_session`'s comment on why this is one
     /// frame behind rather than read in the same frame the button is drawn).
@@ -790,8 +792,9 @@ impl TextSurface {
                         }
                     }
                 };
+                // Focus is the tint and an underline, never the tint alone (COL-9).
                 let rich = if focused {
-                    rich.background_color(p.suggested)
+                    rich.background_color(p.suggested).underline()
                 } else {
                     rich
                 };
@@ -835,6 +838,11 @@ impl TextSurface {
     /// Opens the pager on `row` (tests).
     pub fn open_pager(&mut self, row: usize) {
         self.pager = Some(Pager { row, page: 0 });
+    }
+
+    /// Sets the context breakdowns the session header draws.
+    pub fn set_activity(&mut self, activity: kgraf_galaxy::ActivityOverlay) {
+        self.activity = activity;
     }
 
     /// Draws the session furniture this unit adds around the transcript in
@@ -931,6 +939,7 @@ impl TextSurface {
     ) -> SessionFrameActions {
         use egui::RichText;
         let mut actions = SessionFrameActions::default();
+        let context_card = self.activity.by_agent.get(agent).map(|b| b.card_text());
         let p = crate::theme::Palette::current(ui.ctx());
         let card = egui::Frame::new()
             .fill(p.additive_soft)
@@ -960,6 +969,9 @@ impl TextSurface {
                     view.reasoning_observed,
                 ) {
                     ui.label(RichText::new(d).small().color(p.text_2));
+                }
+                if let Some(text) = &context_card {
+                    ui.label(RichText::new(text).small().color(p.text_2));
                 }
                 if graph_unavailable {
                     ui.label(
@@ -1057,8 +1069,15 @@ impl TextSurface {
                         }
                     });
                     ui.horizontal(|ui| {
-                        ui.text_edit_singleline(&mut self.composer.input);
-                        if ui.button("Send").clicked() {
+                        let field = crate::composer_field::show(
+                            ui,
+                            &p,
+                            "session_composer",
+                            &mut self.composer.input,
+                            "Write to this worker",
+                            (ui.available_width() - 80.0).max(120.0),
+                        );
+                        if ui.button("Send").clicked() || field.send {
                             match self.composer.submit(view) {
                                 session_panel::ComposerAction::Send { text, kind, mode } => {
                                     actions.send =
@@ -1393,8 +1412,11 @@ pub fn snippet_colored(
         font_id: crate::theme::regular(13.0),
         ..Default::default()
     };
+    // The tint marks a hit; the underline carries it too, so a color is never the
+    // only cue (COL-9).
     let hit = egui::TextFormat {
         background: highlight,
+        underline: egui::Stroke::new(1.0, color),
         ..plain.clone()
     };
     let found = terms
@@ -1597,7 +1619,8 @@ mod tests {
         let count = h
             .get_all_by_role(egui::accesskit::Role::MultilineTextInput)
             .count();
-        assert_eq!(count, 1, "one conversation widget, not two");
+        // The conversation, and the composer (a growing text area, CMP-FLD-2).
+        assert_eq!(count, 2, "one conversation widget and one composer");
     }
 
     /// "Attach as context", in the drawn UI end to end, with no clipboard
@@ -1637,8 +1660,11 @@ mod tests {
         let p = crate::theme::Palette::dark();
         let (expected_job, _) = session_layout_job(&c, &corpus, SESSION_WINDOW_CHUNK, &p);
         let mut h = harness(TextSurface::default(), view(true), c, corpus);
+        // The composer is drawn first; the transcript is the second multiline input.
         let field = h
-            .get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .get_all_by_role(egui::accesskit::Role::MultilineTextInput)
+            .nth(1)
+            .expect("the transcript")
             .rect();
         // A drag from before the first character to well past the last row
         // and column selects the whole buffer: robust to font metrics and
@@ -1720,11 +1746,16 @@ mod tests {
         let mut h = harness(TextSurface::default(), view(true), c, corpus);
         h.get_by_label("Interrupt now").click();
         h.run();
-        // Two singleline text inputs no longer exist here (the transcript is
-        // now multiline), so this still finds only the composer's field.
-        h.get_by_role(egui::accesskit::Role::TextInput).focus();
+        // The composer is drawn before the transcript, so it is the first
+        // multiline input.
+        h.get_all_by_role(egui::accesskit::Role::MultilineTextInput)
+            .next()
+            .expect("the composer")
+            .focus();
         h.run();
-        h.get_by_role(egui::accesskit::Role::TextInput)
+        h.get_all_by_role(egui::accesskit::Role::MultilineTextInput)
+            .next()
+            .expect("the composer")
             .type_text("steer left");
         h.run();
         h.get_by_label("Send").click();
@@ -1761,6 +1792,21 @@ mod tests {
         // No match: the start of the turn.
         let job = snippet("short text", &["zzz".to_owned()]);
         assert_eq!(text_of(&job), ("short text".to_owned(), String::new()));
+    }
+
+    #[test]
+    fn a_hit_is_underlined_as_well_as_tinted() {
+        let job = snippet("find the arena here", &["arena".to_owned()]);
+        for section in &job.sections {
+            let piece = &job.text[section.byte_range.start.0..section.byte_range.end.0];
+            let tinted = section.format.background != egui::Color32::TRANSPARENT;
+            let underlined = section.format.underline.width > 0.0;
+            assert_eq!(
+                tinted, underlined,
+                "{piece:?}: tint and underline go together"
+            );
+            assert_eq!(underlined, piece == "arena", "{piece:?}");
+        }
     }
 
     #[test]

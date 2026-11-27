@@ -992,12 +992,15 @@ fn check_scope(whole: &str, contract: &OpenContract, root: &Path) -> crate::scop
 /// it: a control character (an escape sequence, a newline, a NUL), a
 /// line or paragraph separator (U+2028, U+2029), a zero-width or
 /// direction mark, a bidirectional override or isolate, or a byte order mark.
+/// The zero-width joiner and non-joiner (U+200D, U+200C) are not: they move no
+/// text, and a Persian or Indic file name or an emoji sequence needs them.
 fn is_display_altering(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
             '\u{061C}'
-                | '\u{200B}'..='\u{200F}'
+                | '\u{200B}'
+                | '\u{200E}'..='\u{200F}'
                 | '\u{2028}'..='\u{202E}'
                 | '\u{2060}'..='\u{2064}'
                 | '\u{2066}'..='\u{2069}'
@@ -1206,11 +1209,37 @@ pub(crate) fn untouched_placeholders<'a>(
     placeholder_writes_left_in_place(untouched, read)
 }
 
+/// Whether `p` is in the contract's scope: a declared write, or a file of a
+/// contract test the host wrote for it (`OpenContract::interface_tests`).
 fn declared(contract: &OpenContract, p: &Path) -> bool {
     contract
         .writes
         .iter()
         .any(|w| same_path(Path::new(&w.path), p))
+        || contract.interface_tests.iter().any(|t| t.covers(p))
+}
+
+/// Write each file of the contract's interface tests into the worktree `root`,
+/// replacing what is there. Descriptor-relative and never through a link, as
+/// the contract checks write theirs. A worker cannot edit or delete the test
+/// it is judged by: this runs again when its attempt is verified.
+pub(crate) fn write_interface_tests(
+    root: &Path,
+    tests: &[kgraf_orchestrator::InterfaceTest],
+) -> Result<(), String> {
+    for t in tests {
+        for f in &t.files {
+            kgraf_sandbox::write_confined(root, Path::new(&f.path), f.content.as_bytes()).map_err(
+                |e| {
+                    format!(
+                        "cannot write the test `{}` of interface {}: {e}",
+                        f.path, t.interface
+                    )
+                },
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// `bypass_git_files`: the mode is Bypass, so `.gitattributes`,
@@ -1241,10 +1270,15 @@ pub(crate) fn scope_violations(
 /// the user's own tools. Decision 0084's
 /// tripwire already refuses builds in the worktree that changed them; this
 /// refuses the attempt itself, so the change never reaches the checkout.
+/// A CI workflow under `.github/workflows` is held the same way: the file tools
+/// refuse it, and this catches one a shell command wrote.
 pub(crate) fn build_config_changes(changed: &[String]) -> Vec<String> {
     changed
         .iter()
-        .filter(|p| is_build_config_path(Path::new(p.as_str())))
+        .filter(|p| {
+            let p = Path::new(p.as_str());
+            is_build_config_path(p) || kgraf_core::paths::is_ci_workflow_path(p)
+        })
         .cloned()
         .collect()
 }
@@ -1256,7 +1290,8 @@ pub(crate) fn build_config_reason(paths: &[String]) -> String {
         "the attempt changes build-tool configuration ({paths:?}), which kGraf never merges: \
          a `.cargo` folder, a `rust-toolchain` file, or another build tool's or version \
          manager's configuration (`.npmrc`, `.mvn/`, `gradle.properties`, `NuGet.Config`, \
-         `.nvmrc`, ...) changes what every later build, and the host's own tools, run. Leave \
+         `.nvmrc`, ...) or a CI workflow under `.github/workflows` changes what every later \
+         build, the forge, and the host's own tools, run. Leave \
          these files as they are and solve the task without them; if the project needs such a \
          change, say so in your result so the user can make it by hand"
     )
@@ -1453,6 +1488,12 @@ impl Verifier for CommandVerifier {
                     });
                 }
             };
+            // The contract's own tests are the contract's text, not the
+            // worker's: restored before the commit, so an edited or deleted
+            // one is committed as the contract wrote it.
+            if let Err(reason) = write_interface_tests(ws.root(), &contract.interface_tests) {
+                return Ok(Verdict::Fail { reason });
+            }
             // 2. The snapshot: commit through merge-back, before the check can
             // write anything. An empty attempt keeps its worktree for the check.
             // Numbered per verification from the record's persisted counter: a
@@ -1620,6 +1661,34 @@ impl Verifier for CommandVerifier {
                     }
                 }
             }
+            // The tests of the interfaces this contract produces run on every
+            // attempt, whatever the run's check selects: a delivery that fails
+            // the contract's own test is not accepted. `failing` names the
+            // test command, so the failure is never deferred as another
+            // contract's missing work.
+            let mut contract_test_failed = false;
+            for t in contract.interface_tests.iter().filter(|_| passed) {
+                let line = t.shell_line();
+                let (ok, out) = run_confined(
+                    &ws,
+                    manager.repo(),
+                    &denies,
+                    &line,
+                    timeout,
+                    CHECK_OUTPUT_CAP,
+                    warm.as_deref(),
+                )?;
+                if !ok {
+                    output = format!(
+                        "the contract test of interface {} ({}) fails against this delivery:\n{out}",
+                        t.interface,
+                        t.paths().join(", ")
+                    );
+                    (passed, failing, contract_test_failed) = (false, line, true);
+                    own_checked.clear();
+                    break;
+                }
+            }
             // Decision 0018, amended 2026-10-02: the whole command judges the
             // whole instruction. On an attempt whose tree lacks other open
             // contracts of the plan, it can fail on their missing work, and
@@ -1770,7 +1839,9 @@ impl Verifier for CommandVerifier {
             drop(quiet);
             if !passed {
                 let mut reason = format!("`{}` failed: {}", clean(&failing), clean_lines(&output));
-                if let crate::scoped_check::Scope::Narrowed { selected, .. } = &scope {
+                if let crate::scoped_check::Scope::Narrowed { selected, .. } = &scope
+                    && !contract_test_failed
+                {
                     reason.push_str(&format!(
                         " (the tests of the contract's files: {})",
                         clean(&selected.join(", "))
@@ -2253,6 +2324,17 @@ mod tests {
             "{persian}\n{family}\t\u{202A}\u{202B}\u{202C}\u{202D}\u{2067}\u{2069}\u{2029}"
         );
         assert_eq!(clean_lines(&text), format!("{persian}\n{family}\t???????"));
+    }
+
+    /// The single-line `clean` keeps joiners too: a file name in a notice is
+    /// not mangled, and the marks that do move text are still replaced.
+    #[test]
+    fn clean_keeps_joiners_in_a_file_name() {
+        let persian = "\u{645}\u{6CC}\u{200C}\u{62E}\u{648}\u{627}\u{647}\u{645}.rs";
+        let family = "\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        assert_eq!(clean(persian), persian);
+        assert_eq!(clean(family), family);
+        assert_eq!(clean("a\u{200E}b\u{200F}c\u{200B}d"), "a?b?c?d");
     }
 
     fn git_repo_with(file: &str, content: &str) -> (tempfile::TempDir, String) {

@@ -23,9 +23,9 @@
 //!
 //! There is no bell here: the shell's masthead bell is the only one, with its own
 //! count over every open project; [`crate::ProjectView::stage_tally`] is what these
-//! pills sum to. Not built: opening the
-//! matching cards from a pill (STG-DRAW-8; the activity card is the shell's): a click on
-//! a pill selects its carrier; a blinking dot for working (STG-PERF-2). egui's default
+//! pills sum to. A click on a pill selects
+//! its carrier and asks the shell to open the matching cards (STG-DRAW-8). Not built: a
+//! blinking dot for working (STG-PERF-2). egui's default
 //! font has one weight and proportional digits, so weight 500 and tabular numerals
 //! (TYP-1, TYP-2) are not drawn.
 
@@ -79,8 +79,9 @@ pub const ACTOR_DOT_MIN: f32 = 8.0;
 pub enum MarkAction {
     /// A fold handle: expand or fold its node.
     Toggle(Toggle),
-    /// A pill: select what carries it (the matching cards are the shell's).
-    Select(u32),
+    /// A pill: select what carries it, and ask the shell to open the cards it stands
+    /// for ([`crate::ProjectView::take_card_request`]).
+    Pill(u32),
 }
 
 /// A click target drawn this frame, in points, and the node it belongs to. A click on
@@ -107,7 +108,7 @@ pub enum ActorState {
 }
 
 /// Where a carrier is drawn: its center and drawn core radius, in points.
-fn place(
+pub(crate) fn place(
     galaxy: &Galaxy,
     frame: &CameraFrame,
     rect: Rect,
@@ -137,7 +138,7 @@ fn place(
     rect.contains(c).then_some((c, r))
 }
 
-fn frame_of(ui: &egui::Ui, rect: Rect, galaxy: &Galaxy) -> (CameraFrame, f32) {
+pub(crate) fn frame_of(ui: &egui::Ui, rect: Rect, galaxy: &Galaxy) -> (CameraFrame, f32) {
     let ppp = ui.ctx().pixels_per_point();
     (
         galaxy
@@ -148,7 +149,7 @@ fn frame_of(ui: &egui::Ui, rect: Rect, galaxy: &Galaxy) -> (CameraFrame, f32) {
 }
 
 /// Whether a carrier is outside an active highlight.
-fn dimmed(galaxy: &Galaxy, at: Carrier) -> bool {
+pub(crate) fn dimmed(galaxy: &Galaxy, at: Carrier) -> bool {
     match (galaxy.selection(), at) {
         (Some(sel), Carrier::Node(s)) => !sel.is_highlighted(s),
         (Some(_), Carrier::Group(_)) => true,
@@ -274,7 +275,7 @@ pub fn draw(
             );
             marks.push(Mark {
                 rect: dr,
-                action: MarkAction::Select(f.slot),
+                action: MarkAction::Pill(f.slot),
                 owner: f.slot,
             });
         }
@@ -294,7 +295,7 @@ pub fn draw(
         if let Carrier::Node(s) = b.at {
             marks.push(Mark {
                 rect: pr,
-                action: MarkAction::Select(s),
+                action: MarkAction::Pill(s),
                 owner: s,
             });
         }

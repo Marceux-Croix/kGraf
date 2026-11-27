@@ -147,6 +147,14 @@ mod triage_entry;
 // Between-run edits (decision 0100): reopen, copy, and one delta per change.
 mod delta_hooks;
 pub use delta_hooks::{ChangeInput, Received};
+// A change typed while the run runs (decision 0100, section 4): batching, the
+// cut of running work, the card that does not hold the loop, and staying
+// attached after the run completes.
+mod live_changes;
+// A message the user sends straight to one work node (decision 0100, section 7a).
+mod direct_hooks;
+// Which intake row an inbound line becomes.
+mod inbound_route;
 // Decision 0096: progress-gated round budgets, seen from the run loop.
 mod checkpoint_hooks;
 use checkpoint_hooks::checkpoint_note;
@@ -698,6 +706,14 @@ pub struct OrchestratorConfig {
     /// the route takes marks and a read can still come, and the call carries
     /// the run's cache key. Off: the request is as it was before.
     pub cache_layout: bool,
+    /// Take in the lines the user types while the run runs, and apply them to
+    /// the plan between loop steps (decision 0100, section 4; `--live-changes`).
+    /// Off by default: every line is then a note, as before.
+    pub live_changes: bool,
+    /// Keep the loop attached after the run completes, waiting for the next
+    /// change until the session is closed. The desktop shell sets it; a
+    /// command-line run ends at `Completed`.
+    pub stay_attached: bool,
 }
 
 impl Default for OrchestratorConfig {
@@ -728,6 +744,8 @@ impl Default for OrchestratorConfig {
             own_checks: false,
             zero_test_plans: false,
             cache_layout: false,
+            live_changes: false,
+            stay_attached: false,
         }
     }
 }
@@ -956,6 +974,9 @@ pub struct StatusReport {
 
 enum Control {
     Stop,
+    /// End the session: the attached loop of a completed run stops waiting for
+    /// changes (decision 0100, section 4).
+    Close,
     Steer {
         text: String,
         reply: oneshot::Sender<Result<(), SteerError>>,
@@ -1292,6 +1313,9 @@ enum LoopMsg {
     /// A port's reader could not take a message in or reply to one: traced as
     /// it says.
     PortError(String),
+    /// A tool call of a worker that carries a direct message fired a rule
+    /// (decision 0100, section 7a).
+    DirectObserved(Box<direct_hooks::Observed>),
     GateFinished(Box<coord::GateDone>),
     /// A contract check, recompute or classification finished off the loop.
     ContractWork(Box<contract_hooks::WorkDone>),
@@ -1387,6 +1411,16 @@ impl OrchestratorHandle {
         self.intake.note_stop();
         self.stop_token.cancel();
         let _ = self.tx.send(LoopMsg::Control(Control::Stop)).await;
+    }
+
+    /// Close the session (decision 0100, section 4): the loop of a completed
+    /// run, which stays attached for changes, ends and the run's final
+    /// bookkeeping runs. A run that is still working is not stopped: its
+    /// workers go on, and the session ends when the run does. Without live
+    /// changes this does nothing.
+    pub async fn close(&self) {
+        self.intake.note_close();
+        let _ = self.tx.send(LoopMsg::Control(Control::Close)).await;
     }
 
     /// Queue text for the orchestrator. Persisted in the record before this
@@ -1773,6 +1807,14 @@ struct InFlight {
     handed_back: Option<(AgentId, kgraf_runtime::Handoff, PathBuf)>,
     /// A lease of this contract was lost: no attempt of it may be accepted.
     lease_lost: bool,
+    /// The change that cut this contract's work (decision 0100, section 4):
+    /// its workers were told to stop and nothing they made is verified or
+    /// merged. The contract closes when the last of them has finished.
+    cut: Option<u32>,
+    /// With `cut`: the attempt is stopped and the contract starts again from
+    /// the tip, with this note and the stopped attempt's digest in its brief
+    /// (a refused direct message).
+    restart: Option<String>,
     /// Workers whose attempt was merged before the process died: already on
     /// the integration branch, never merged again.
     premerged: BTreeSet<AgentId>,
@@ -1912,10 +1954,15 @@ impl Drop for InFlight {
                         });
                     }
                     while waits.join_next().await.is_some() {}
-                    finish(ran);
+                    // The ledger read and the budget lock are blocking work:
+                    // off the async worker that ran this task.
+                    let _ = tokio::task::spawn_blocking(move || finish(ran)).await;
                 });
             }
-            _ => finish(BTreeSet::new()),
+            // No runtime to wait in: the workers' tasks died with it or never
+            // ran. Their spend is in the ledger, so each is settled at it,
+            // not only released (spend dropped from the hourly total).
+            _ => finish(ran),
         }
     }
 }
@@ -2616,6 +2663,7 @@ impl Orchestrator {
             self.intake.clone(),
             port,
             self.tx.clone(),
+            self.config.live_changes,
         ));
     }
 
@@ -2750,6 +2798,8 @@ struct RunLoop {
     since_reground: u32,
     reground_on_resume: bool,
     stopping: bool,
+    /// The last spawn error of each contract, for a repeat to be held.
+    spawn_memory: crate::spawn_failure::SpawnMemory,
     /// Cancelled by [`OrchestratorHandle::stop`]: ends a planner call in
     /// flight, which the loop cannot read a stop message during.
     stop_token: kgraf_tools::CancellationToken,
@@ -2851,6 +2901,10 @@ struct RunLoop {
     intake: Arc<crate::run_intake::Intake>,
     /// Planner calls run as tasks (decision 0100).
     planner: planner_tasks::PlannerTasks,
+    /// Changes typed while the run runs (decision 0100, section 4).
+    live: live_changes::LiveRuntime,
+    /// Messages sent straight to a work node (decision 0100, section 7a).
+    direct: direct_hooks::DirectRuntime,
 }
 
 fn run_lease_key(run: &RunId) -> String {
@@ -3171,6 +3225,7 @@ impl RunLoop {
             seeded: Arc::new(precharged.into_inner().unwrap_or_default()),
             serialized_seen: BTreeSet::new(),
             stopping: false,
+            spawn_memory: Default::default(),
             stop_token,
             route_cursor: 0,
             deferred_logged: BTreeSet::new(),
@@ -3210,6 +3265,8 @@ impl RunLoop {
             ),
             perms: permission_hooks::PermissionRuntime::new(perms),
             delta_rt: delta_hooks::DeltaRuntime::default(),
+            live: live_changes::LiveRuntime::default(),
+            direct: direct_hooks::DirectRuntime::default(),
             land,
             intake,
             planner: planner_tasks::PlannerTasks::default(),
@@ -4883,6 +4940,9 @@ impl RunLoop {
     /// error; [`RunLoop::run`] cleans up after it.
     async fn run_loop(&mut self) -> Result<(), OrchestratorError> {
         loop {
+            // A change typed while the run runs applies between steps, never
+            // during one (decision 0100, section 4).
+            on_heap(|| self.advance_live_changes()).await?;
             if !self.stopping {
                 on_heap(|| self.dispatch_ready()).await?;
             }
@@ -4906,13 +4966,20 @@ impl RunLoop {
             {
                 if self.stopping {
                     on_heap(|| self.stop_triage()).await?;
-                    if !matches!(self.record.status, RunStatus::Blocked { .. }) {
+                    // A completed run that stayed open for changes is closed as
+                    // it was: complete.
+                    let closed_complete = self.live.idle
+                        && self.record.status == RunStatus::Completed
+                        && self.live.close_requested;
+                    if !closed_complete && !matches!(self.record.status, RunStatus::Blocked { .. })
+                    {
                         self.record.status = RunStatus::Stopped;
                     }
                     break;
                 }
                 // A contract job still running may yet release or hold work.
                 if !self.contract_jobs_busy()
+                    && !self.live_changes_open()
                     && let Some(status) = self.terminal_status()
                 {
                     // A hold whose checks the trace already dropped (a stop
@@ -4936,8 +5003,19 @@ impl RunLoop {
                             continue;
                         }
                     }
-                    self.record.status = status;
-                    break;
+                    // Attached: a completed run waits for the next change
+                    // instead of ending (decision 0100, section 4).
+                    if self.config.stay_attached
+                        && status == RunStatus::Completed
+                        && !self.live.close_requested
+                    {
+                        on_heap(|| self.enter_idle(status)).await?;
+                    } else {
+                        self.record.status = status;
+                        break;
+                    }
+                } else if self.live.idle {
+                    self.leave_idle();
                 }
             }
             let msg = match self.backlog.pop_front() {
@@ -5009,6 +5087,7 @@ impl RunLoop {
                     })
                     .await?;
                 }
+                Some(LoopMsg::DirectObserved(o)) => on_heap(|| self.on_direct_observed(*o)).await?,
                 Some(LoopMsg::PortError(detail)) => {
                     let at = self.now();
                     self.trace(TraceEvent::Deferred {
@@ -5467,6 +5546,7 @@ impl RunLoop {
             && c.retry_at_ms.is_none_or(|t| t <= self.now())
             && !self.in_flight.contains_key(&c.contract)
             && c.depends_on.iter().all(|d| self.record.is_verified(d))
+            && !self.live.holds(&c.contract)
             && self.gate_clear(c)
     }
 
@@ -6682,6 +6762,8 @@ impl RunLoop {
             estimate,
             handed_back: None,
             lease_lost: false,
+            cut: None,
+            restart: None,
             premerged: BTreeSet::new(),
             held_verify: BTreeSet::new(),
             unfinished_verify: BTreeMap::new(),
@@ -7239,6 +7321,16 @@ impl RunLoop {
         let fence = ScopeFence::default();
         let injector_slot: Arc<OnceLock<Injector>> = Arc::new(OnceLock::new());
         let skills_slot: SkillsSlot = Arc::new(OnceLock::new());
+        // The watches of a direct message to this contract's node (decision
+        // 0100, section 7a): the attempt's task judges each tool call.
+        let watch_slot = direct_hooks::WatchSlot::default();
+        self.attach_pending_watches(&contract.contract, &watch_slot);
+        self.direct.slots.insert(worker.clone(), watch_slot.clone());
+        let watch = direct_hooks::WatchHandle {
+            slot: watch_slot,
+            tx: self.tx.clone(),
+            contract: contract.contract.clone(),
+        };
         flight.skills.insert(worker.clone(), skills_slot.clone());
         flight.fences.insert(worker.clone(), fence.clone());
         // The worker's session row (relative transcript path, parent the
@@ -7357,6 +7449,7 @@ impl RunLoop {
                         stop_point,
                         deadline,
                         first_call,
+                        Some(watch),
                     )
                     .await;
                     if let Some(closer) = closer {
@@ -7451,9 +7544,19 @@ impl RunLoop {
 
     async fn on_finished(&mut self, f: Finished) -> Result<(), OrchestratorError> {
         // Large calls on the heap (`kgraf_core::heap_future`).
-        let Some(f) = on_heap(|| self.hold_for_subagents(f)).await? else {
+        let Some(mut f) = on_heap(|| self.hold_for_subagents(f)).await? else {
             return Ok(());
         };
+        // A spawn error the same as the last attempt's at this contract: the
+        // next round would fail the same way, so it is tagged and the contract
+        // is held (`pinned_too_large_hold`).
+        if let WorkerOutcome::Failed { error } = &mut f.result.outcome {
+            if let Some(tagged) = self.spawn_memory.observe(&f.contract, error) {
+                *error = tagged;
+            }
+        } else {
+            self.spawn_memory.forget(&f.contract);
+        }
         // Its subagents' reports it never reached a boundary for are known
         // now (`subagents.rs`), whatever happens to the result next.
         self.reports_attempt_ended(&f.worker, &f.result.outcome);
@@ -7519,6 +7622,12 @@ impl RunLoop {
             on_heap(|| self.on_overrun(o)).await?;
         }
         flight.cancels.remove(&f.worker);
+        self.direct.slots.remove(&f.worker);
+        // A change cut this contract: the worker's result is dropped, and the
+        // contract closes once the last worker has finished.
+        if flight.cut.is_some() {
+            return on_heap(|| self.finish_cut_attempt(contract, flight)).await;
+        }
         // A user stop of one attempt (decision 0067, point 2) frees that
         // attempt's agent slot now, not when its siblings finish; the
         // contract's work-item slot stays with the attempts still running.
@@ -8422,6 +8531,11 @@ impl RunLoop {
         let Some(contract) = self.record.contract(&contract_id).cloned() else {
             return Ok(());
         };
+        // A change cut this contract while its result was verified: the
+        // verdict is dropped and nothing is merged.
+        if flight.cut.is_some() {
+            return on_heap(|| self.finish_cut_attempt(contract, flight)).await;
+        }
         if let Some(review) = review {
             self.record_interface_review(&contract, &worker, review)
                 .await?;
@@ -9999,6 +10113,19 @@ impl RunLoop {
                 }
                 self.on_stop_subagents();
             }
+            Control::Close => {
+                // Not a command without live changes.
+                if !self.config.live_changes {
+                    return Ok(());
+                }
+                self.live.close_requested = true;
+                // A run still at work is never cut by a close: the loop does
+                // not stay attached after it, and ends as the run does.
+                if self.live.idle {
+                    self.intake.note_stop();
+                    self.stopping = true;
+                }
+            }
             Control::Steer { text, reply } => {
                 let started = std::time::Instant::now();
                 let r = self.persist_note("box", InboundKind::Note, &text, None);
@@ -10479,12 +10606,21 @@ const PINNED_CONTEXT_PREFIX: &str = "pinned context too large: ";
 /// attempt failed another way (a route with a larger window may succeed).
 fn pinned_too_large_hold(attempts: &[Attempt]) -> Option<String> {
     let mut first: Option<String> = None;
+    let mut repeated_spawn: Option<String> = None;
     for a in attempts {
         let WorkerOutcome::Failed { error } = &a.result.as_ref()?.outcome else {
             return None;
         };
+        // A spawn error that repeats is held the same way, with its own remedy.
+        if let Some(reason) = crate::spawn_failure::hold_reason(error) {
+            repeated_spawn.get_or_insert(reason);
+            continue;
+        }
         let detail = error.strip_prefix(PINNED_CONTEXT_PREFIX)?;
         first.get_or_insert_with(|| detail.to_owned());
+    }
+    if repeated_spawn.is_some() {
+        return repeated_spawn;
     }
     let detail = kgraf_secrets::scrub_persist(&first?).into_owned();
     Some(format!(
@@ -10765,6 +10901,7 @@ async fn run_attempt(
     stop_point: kgraf_runtime::StopPointPolicy,
     deadline: Option<kgraf_runtime::WorkerDeadline>,
     first_call: Arc<OnceLock<i64>>,
+    watch: Option<direct_hooks::WatchHandle>,
 ) -> Result<(WorkerResult, u64), String> {
     // A kill mid-append leaves a torn last line: repaired (dropped) rather
     // than refused, as the host's worker does, so a re-adopted worker
@@ -10914,6 +11051,9 @@ async fn run_attempt(
         tokio::select! {
             ev = handle.next_event() => match ev {
                 Some(ev) => {
+                    if let Some(w) = &watch {
+                        w.observe(&ev).await;
+                    }
                     if let WorkerEvent::Usage { usage, .. } = &ev {
                         peak = peak.max(input_tokens(usage));
                         on_board.observe(input_tokens(usage));
@@ -11145,6 +11285,45 @@ mod tests {
         assert!(brief.contains("<verifier_refusal>"), "{brief}");
         assert!(brief.contains("shell(python3*)"), "{brief}");
         assert!(brief.contains("read_file"), "{brief}");
+    }
+
+    fn failed_attempt(worker: &str, error: &str) -> Attempt {
+        let mut a = Attempt::scattering(AgentId::new(worker), "r".to_owned(), PathBuf::new());
+        a.result = Some(WorkerResult::bare(
+            "t",
+            worker,
+            WorkerOutcome::Failed {
+                error: error.to_owned(),
+            },
+        ));
+        a
+    }
+
+    /// A spawn error that equals the previous attempt's is not retried: the
+    /// round holds the contract. The first of two is retried as before.
+    #[test]
+    fn two_identical_spawn_failures_hold_the_contract_after_the_second() {
+        let mut memory = crate::spawn_failure::SpawnMemory::default();
+        let error = "spawn: the brief names model `m` but the prefix snapshot is for `n`";
+        assert_eq!(memory.observe("c1", error), None);
+        assert_eq!(
+            pinned_too_large_hold(&[failed_attempt("w1", error)]),
+            None,
+            "the first failure is retried"
+        );
+        let tagged = memory.observe("c1", error).expect("the second is tagged");
+        let reason =
+            pinned_too_large_hold(&[failed_attempt("w2", &tagged)]).expect("held, not retried");
+        assert!(reason.contains("not retried"), "{reason}");
+        assert!(reason.contains("prefix snapshot"), "{reason}");
+        // A round that failed another way as well is not held on this.
+        assert_eq!(
+            pinned_too_large_hold(&[
+                failed_attempt("w2", &tagged),
+                failed_attempt("w3", "failed: model ended")
+            ]),
+            None
+        );
     }
 
     /// The digest is model-written text: quoted as data, so a tag inside it
@@ -11440,6 +11619,8 @@ mod tests {
             estimate: Money::ZERO,
             handed_back: None,
             lease_lost: false,
+            cut: None,
+            restart: None,
             premerged: BTreeSet::new(),
             held_verify: BTreeSet::new(),
             unfinished_verify: BTreeMap::new(),
@@ -11559,6 +11740,34 @@ mod tests {
             admission.budget().spent_run("r"),
             hold,
             "the worker's spend was booked, not dropped"
+        );
+    }
+
+    /// A flight dropped where no runtime exists (a panic unwinding past the
+    /// loop, a drop on a plain thread) books the ended workers' ledger spend:
+    /// the budget holds it, and the slot returns.
+    #[test]
+    fn a_flight_dropped_outside_a_runtime_books_the_workers_spend() {
+        let admission = Admission::new(crate::admission::Limits::new(4, 4).unwrap());
+        let mut flight = bare_flight(admission.clone());
+        flight.prices = Arc::new(prices_for_m());
+        ledger_call(&flight.ledger, "w1", "m", 4_000);
+        flight.admitted = Some(admission.gate().try_admit(1).unwrap());
+        let worker = AgentId::new("w1");
+        let r = admission
+            .budget()
+            .reserve("r", "r/a", Money::from_micros(100), 0, true);
+        flight.reservations.insert(worker.clone(), r);
+        let (_ended_tx, ended_rx) = oneshot::channel::<()>();
+        flight.ended.insert(worker, ended_rx);
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        drop(flight);
+        assert_eq!(admission.gate().in_flight(), (0, 0), "the slot came back");
+        assert_eq!(admission.budget().held(), Money::ZERO);
+        assert_eq!(
+            admission.budget().spent_run("r"),
+            Money::from_micros(4_000),
+            "the worker's ledger spend is in the budget, not dropped"
         );
     }
 

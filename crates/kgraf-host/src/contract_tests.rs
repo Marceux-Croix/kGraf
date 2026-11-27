@@ -91,6 +91,8 @@ struct Seen {
 /// first round, then writes the reference; the consumer writes its file.
 struct FakeModel {
     compile: Vec<&'static str>,
+    /// What the producer's worker writes to `config.py`.
+    producer_file: &'static str,
     seen: Mutex<Seen>,
 }
 
@@ -208,7 +210,7 @@ impl FakeModel {
                     {
                         seen.challenge_answers.push(content.clone());
                     }
-                    tool("apply_patch", add_file("config.py", PY_REFERENCE))
+                    tool("apply_patch", add_file("config.py", self.producer_file))
                 }
                 (false, 0) => tool("apply_patch", add_file("consumer.py", PY_CONSUMER)),
                 _ => text("done".into()),
@@ -314,13 +316,33 @@ fn host(config: RunConfig, route: &str, model: Arc<FakeModel>) -> Host {
 }
 
 fn fake(compile: &[&'static str]) -> Arc<FakeModel> {
+    fake_writing(compile, PY_REFERENCE)
+}
+
+/// A model whose producer writes `producer_file` as `config.py`.
+fn fake_writing(compile: &[&'static str], producer_file: &'static str) -> Arc<FakeModel> {
     Arc::new(FakeModel {
         compile: compile.to_vec(),
+        producer_file,
         seen: Mutex::new(Seen::default()),
     })
 }
 
 const COMPILE: &[&str] = &["python3", "-c", "import consumer, test_contract"];
+
+/// `path` as the run's integration branch holds it, or `None` when it holds
+/// no such file.
+fn branch_file(root: &Path, run: &str, path: &str) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["-c", "core.hooksPath=/dev/null", "show"])
+        .arg(format!("kgraf/{run}:{path}"))
+        .output()
+        .expect("git");
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
 
 /// The run's contract events, from its trace. The run's own handle closes the
 /// file on a blocking thread after the run returns, so the lock can outlive
@@ -465,11 +487,21 @@ async fn a_live_run_checks_its_interface_contract_and_answers_a_workers_challeng
             brief.contains("parse_config('port=8080')"),
             "the test is shown"
         );
-        assert!(
-            brief.contains("the contract test is informational until it is committed")
-                && !brief.contains("must pass against your work"),
-            "the brief claims no run of the test that does not happen"
-        );
+        // The producer's gate runs the test, and its brief says so; the
+        // consumer's brief claims no run that does not happen for it.
+        if brief.contains("Implement the parser") {
+            assert!(
+                brief.contains("The test is in your worktree (test_contract.py)")
+                    && brief.contains("fails the attempt if it fails"),
+                "{brief}"
+            );
+        } else {
+            assert!(
+                brief.contains("informational for you")
+                    && !brief.contains("must pass against your work"),
+                "{brief}"
+            );
+        }
         assert!(
             brief.contains("<interface_symbols interface=\"config@v1\">\nparse_config\nConfig\n"),
             "the model-written surface is a data block: {brief}"
@@ -517,6 +549,14 @@ async fn a_live_run_checks_its_interface_contract_and_answers_a_workers_challeng
     assert_eq!(report.contracts.challenges, 1);
     assert_eq!(report.contracts.checks_passed, 1);
     assert_eq!(report.contracts.interfaces_registered, 1);
+
+    // The producer's attempt carried the contract's test into the repository:
+    // it was committed with the attempt, as the contract wrote it.
+    assert_eq!(
+        branch_file(&root, "live", "test_contract.py").as_deref(),
+        Some(PY_TEST),
+        "the contract test is committed with the producer's attempt"
+    );
 
     // 5. Every orchestrator call of the checks is in the ledger, under the run.
     let calls = host.ledger().calls().expect("calls");
@@ -665,6 +705,45 @@ async fn a_contract_in_a_language_this_machine_cannot_check_skips_its_checks_and
     assert_eq!(report.contracts.checks_not_run, 0);
 }
 
+/// A producer whose delivery differs from the stub but fails the contract's
+/// own test is not accepted: the gate runs the committed test and the verdict
+/// names it. The run's own check is `true`, which tests nothing, so only the
+/// contract's test can fail the attempt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_producer_that_fails_the_contract_test_fails_the_gate_and_the_verdict_names_it() {
+    // Not the stub, so the stub-left-in-place check passes it; wrong by one.
+    const WRONG: &str = "class Config:\n    def __init__(self, port):\n        self.port = port\n\n\
+def parse_config(text):\n    return Config(int(text.split('=', 1)[1]) + 1)\n";
+    let (_dir, root, config) = project("fake-badref");
+    let host = host(config, "fake-badref", fake_writing(COMPILE, WRONG));
+    let outcome = host
+        .prepare(RunId::new("badref"), None, &mut |_| {})
+        .await
+        .expect("prepare")
+        .run(RunStart::Instruction("Add a config parser.".into()))
+        .await
+        .expect("run");
+    let report = outcome.report;
+    assert!(
+        !report.verified.iter().any(|c| c == "prod"),
+        "the failing producer is not verified: {report:?}"
+    );
+    let trace =
+        std::fs::read_to_string(root.join(".kgraf/runs/badref/trace.jsonl")).unwrap_or_default();
+    let failed = crate::tests::failed_verdicts(&trace);
+    assert!(
+        failed.contains(
+            "the contract test of interface config@v1 (test_contract.py) fails against this delivery"
+        ),
+        "{failed}"
+    );
+    assert_eq!(
+        branch_file(&root, "badref", "test_contract.py"),
+        None,
+        "a failing delivery is never merged, and its test with it"
+    );
+}
+
 /// Turned off, the run asks for no interface, offers no challenge tool, and
 /// records no contract event: the switch changes the run, not a field.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -712,6 +791,11 @@ async fn without_contract_checks_no_interface_is_asked_checked_or_offered() {
         outcome.report
     );
     assert!(contract_events(&root, "off").await.is_empty());
+    assert_eq!(
+        branch_file(&root, "off", "test_contract.py"),
+        None,
+        "with checks off no contract test is written or committed"
+    );
     assert_eq!(
         outcome.report.contracts,
         kgraf_orchestrator::ContractCounters::default()

@@ -23,33 +23,48 @@
 //! `third_party/rerun-re_renderer/UPSTREAM`); scene, camera, selection and density
 //! rules ported from codebase-memory-mcp (MIT, `third_party/codebase-memory-mcp/UPSTREAM`).
 
+pub mod activity_overlay;
 pub mod badges;
 pub mod budget;
+pub mod call_trace;
 pub mod camera;
+pub mod card_request;
 pub mod chunks;
+pub mod context_breakdown;
 pub mod demo;
 pub mod error;
 pub mod feed;
+pub mod file_activity;
 pub mod fold;
+pub mod fold_key;
+pub mod fold_store;
 pub mod galaxy;
 pub mod gpu;
 pub mod labels;
 pub mod lod;
+pub mod marks;
 pub mod notices;
 pub mod palette;
 pub mod pick;
 pub mod plan;
 pub mod project;
 pub mod project_view;
+pub mod reroute;
 pub mod scene;
 pub mod selection;
 pub mod sessions;
 pub mod tree;
 pub mod view;
+pub mod work_layout;
+pub mod work_marks;
 
+pub use activity_overlay::ActivityOverlay;
 pub use budget::RenderBudget;
+pub use call_trace::{NodeTrace, TraceCost, TraceLine};
 pub use chunks::Chunks;
+pub use context_breakdown::{ContextBreakdown, ReasoningTokens, SliceCount};
 pub use error::GalaxyError;
+pub use file_activity::FileActivity;
 pub use galaxy::Galaxy;
 pub use palette::Palette;
 pub use plan::{BlockKind, PlanNode, WorkState};

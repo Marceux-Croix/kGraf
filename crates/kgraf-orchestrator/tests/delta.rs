@@ -1753,3 +1753,121 @@ async fn a_reopened_event_opens_the_session_and_names_when_the_last_one_ended() 
     };
     assert_eq!(*prev_session_end_ms, Some(ended));
 }
+
+/// With live changes off a rate-limited delta call is the call it always was:
+/// one attempt, and the change is refused, not kept pending.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_live_changes_off_a_rate_limited_delta_is_one_attempt_and_a_refusal() {
+    let dir = tempfile::tempdir().expect("dir");
+    with_src(dir.path());
+    let p = Parts::open_with(
+        dir.path(),
+        planner(
+            plan_json(&[c("a", "make a", "src/a.rs", &[])]),
+            "HTTP_STATUS:429".into(),
+        ),
+        |_| SERVES.into(),
+        Duration::from_millis(5),
+        true,
+    );
+    completed_run(&p).await;
+    let o = Orchestrator::new(cfg(), p.services(WINDOW)).expect("orchestrator");
+    let _ = bounded(o.reopen(
+        RunId::new("r1"),
+        ChangeInput::change("also make b", received()),
+    ))
+    .await;
+    assert_eq!(
+        p.planner
+            .prompts()
+            .iter()
+            .filter(|t| t.contains(CHANGE_MARK))
+            .count(),
+        1,
+        "no second attempt after a 429"
+    );
+    let r = record_of(&p, "r1");
+    assert!(
+        matches!(r.changes[0].state, ChangeState::Refused { .. }),
+        "{:?}",
+        r.changes[0].state
+    );
+}
+
+/// With live changes on, a delta call rate-limited twice is kept pending and
+/// both attempts' calls are counted with the change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delta_limited_twice_counts_both_attempts_and_stays_pending() {
+    let dir = tempfile::tempdir().expect("dir");
+    with_src(dir.path());
+    let p = Parts::open_with(
+        dir.path(),
+        planner(
+            plan_json(&[c("a", "make a", "src/a.rs", &[])]),
+            "HTTP_STATUS:429".into(),
+        ),
+        |_| SERVES.into(),
+        Duration::from_millis(5),
+        true,
+    );
+    completed_run(&p).await;
+    let mut live = cfg();
+    live.live_changes = true;
+    let o = Orchestrator::new(live, p.services(WINDOW)).expect("orchestrator");
+    let _ = bounded(o.reopen(
+        RunId::new("r1"),
+        ChangeInput::change("also make b", received()),
+    ))
+    .await;
+    let r = record_of(&p, "r1");
+    assert!(
+        matches!(r.changes[0].state, ChangeState::Pending { .. }),
+        "{:?}",
+        r.changes[0].state
+    );
+    assert_eq!(r.changes[0].calls.len(), 2, "{:?}", r.changes[0].calls);
+}
+
+/// With live changes on, a delta call that gets one 429 makes one further
+/// attempt and applies the change; both attempts' calls are the change's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delta_limited_once_is_asked_again_once_and_applied() {
+    let dir = tempfile::tempdir().expect("dir");
+    with_src(dir.path());
+    let seen = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let counter = seen.clone();
+    let plan = plan_json(&[c("a", "make a", "src/a.rs", &[])]);
+    let delta = add_json("b", "src/b.rs", &["a"]);
+    let p = Parts::open_with(
+        dir.path(),
+        move |prompt: &str| {
+            if prompt.contains(CHANGE_MARK) {
+                if counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    "HTTP_STATUS:429".to_owned()
+                } else {
+                    delta.clone()
+                }
+            } else {
+                plan.clone()
+            }
+        },
+        |_| SERVES.into(),
+        Duration::from_millis(5),
+        true,
+    );
+    completed_run(&p).await;
+    let mut live = cfg();
+    live.live_changes = true;
+    let o = Orchestrator::new(live, p.services(WINDOW)).expect("orchestrator");
+    let report = bounded(o.reopen(
+        RunId::new("r1"),
+        ChangeInput::change("also make b", received()),
+    ))
+    .await
+    .expect("reopen");
+    assert_eq!(report.status, RunStatus::Completed, "{report:?}");
+    assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 2);
+    let r = record_of(&p, "r1");
+    assert_eq!(r.changes[0].state, ChangeState::Applied);
+    assert_eq!(r.changes[0].calls.len(), 2, "{:?}", r.changes[0].calls);
+}

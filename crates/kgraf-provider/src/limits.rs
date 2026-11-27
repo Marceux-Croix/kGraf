@@ -64,10 +64,12 @@ fn registry() -> &'static Mutex<HashMap<String, ObservedLimits>> {
 /// Record what one call's headers said for `key` (a base URL). An all-`None`
 /// [`ObservedLimits`] (nothing this module recognized in the response) is not
 /// recorded, so `get` cannot be made to look like "no limit at all" by a
-/// vendor that sent headers this crate does not yet parse. The record merges
-/// field by field: a response that carries only some headers (a 429 with just
-/// `retry-after`) updates those fields and leaves the rest as last seen,
-/// instead of erasing the limits an earlier response reported.
+/// vendor that sent headers this crate does not yet parse. The ceilings
+/// (`requests_limit`, `tokens_limit`) merge field by field: a response that
+/// carries only some headers (a 429 with just `retry-after`) keeps the
+/// ceilings an earlier response reported. `requests_remaining` and `reset_ms`
+/// describe one window at one instant, so they are never carried over: a
+/// stale count from an earlier window would read as current capacity.
 pub fn record(key: &str, limits: ObservedLimits) {
     if limits.is_empty() {
         return;
@@ -77,8 +79,8 @@ pub fn record(key: &str, limits: ObservedLimits) {
         Some(old) => ObservedLimits {
             requests_limit: limits.requests_limit.or(old.requests_limit),
             tokens_limit: limits.tokens_limit.or(old.tokens_limit),
-            requests_remaining: limits.requests_remaining.or(old.requests_remaining),
-            reset_ms: limits.reset_ms.or(old.reset_ms),
+            requests_remaining: limits.requests_remaining,
+            reset_ms: limits.reset_ms,
         },
         None => limits,
     };
@@ -641,7 +643,7 @@ mod tests {
     }
 
     #[test]
-    fn a_response_with_only_some_headers_keeps_the_limits_an_earlier_one_reported() {
+    fn a_response_with_only_some_headers_keeps_the_ceilings_but_not_the_stale_window() {
         clear_for_test();
         let key = "http://merge.test";
         record(
@@ -664,7 +666,10 @@ mod tests {
         let seen = get(key).expect("recorded");
         assert_eq!(seen.requests_limit, Some(60));
         assert_eq!(seen.tokens_limit, Some(1_000));
-        assert_eq!(seen.requests_remaining, Some(5));
+        assert_eq!(
+            seen.requests_remaining, None,
+            "a count from an earlier window is not current"
+        );
         assert_eq!(seen.reset_ms, Some(2_000));
     }
 

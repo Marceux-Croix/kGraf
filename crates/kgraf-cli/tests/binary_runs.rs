@@ -9,6 +9,9 @@ use std::process::Command;
 fn the_binary_runs_a_command_without_a_panic() {
     let dir = tempfile::tempdir().expect("dir");
     let out = Command::new(env!("CARGO_BIN_EXE_kgraf"))
+        // These runs pass grant flags; a kGraf worker running this suite must not
+        // see them refused as if the test were the worker.
+        .env_remove(kgraf_sandbox::SANDBOXED_CHILD_ENV)
         .env("KGRAF_DIAG_DISABLE", "1")
         .args(["-C", &dir.path().to_string_lossy(), "providers"])
         .output()
@@ -30,6 +33,9 @@ fn the_binary_runs_a_command_without_a_panic() {
 fn the_former_log_variable_is_used_with_one_warning() {
     let dir = tempfile::tempdir().expect("dir");
     let out = Command::new(env!("CARGO_BIN_EXE_kgraf"))
+        // These runs pass grant flags; a kGraf worker running this suite must not
+        // see them refused as if the test were the worker.
+        .env_remove(kgraf_sandbox::SANDBOXED_CHILD_ENV)
         .env("KGRAF_DIAG_DISABLE", "1")
         .args(["-C", &dir.path().to_string_lossy(), "providers"])
         .env_remove("KGRAF_LOG")
@@ -50,6 +56,9 @@ fn the_former_log_variable_is_used_with_one_warning() {
 
     // Both set: the new one wins, and the ignored one is said.
     let out = Command::new(env!("CARGO_BIN_EXE_kgraf"))
+        // These runs pass grant flags; a kGraf worker running this suite must not
+        // see them refused as if the test were the worker.
+        .env_remove(kgraf_sandbox::SANDBOXED_CHILD_ENV)
         .env("KGRAF_DIAG_DISABLE", "1")
         .args(["-C", &dir.path().to_string_lossy(), "providers"])
         .env("KGRAF_LOG", "error")
@@ -91,6 +100,9 @@ fn a_bypass_run_announces_it_on_stderr_from_either_source() {
         ];
         args.extend(extra.iter().map(|s| (*s).to_owned()));
         Command::new(env!("CARGO_BIN_EXE_kgraf"))
+            // These runs pass grant flags; a kGraf worker running this suite must not
+            // see them refused as if the test were the worker.
+            .env_remove(kgraf_sandbox::SANDBOXED_CHILD_ENV)
             .env("KGRAF_DIAG_DISABLE", "1")
             .env("HOME", home.path())
             .env("XDG_CONFIG_HOME", home.path())

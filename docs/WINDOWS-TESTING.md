@@ -194,26 +194,22 @@ gh run watch
 gh run download <run id> -n kgraf-windows-selftest
 ```
 
-The artifact holds `report\kgraf-wintest-report-*.md`, `firewall.txt` and, when the probe
-ran, `appcontainer-dns.md` with raw captures. The upload runs after a cancel or a timeout, so
+The artifact holds `report\kgraf-wintest-report-*.md` and `firewall.txt`. The upload runs after a cancel or a timeout, so
 a partial result survives. A failing test does not fail the job. A failed build or a missing
 report file does.
 
-The workflow has four inputs, set with `-f name=value`:
+The workflow has two inputs, set with `-f name=value`:
 
 | Input | Type, default | Meaning |
 |---|---|---|
 | `sandbox_user` | boolean, `true` | Adds `--sandbox-user`: after the baseline, set up the sandbox users, check them, re-run the tests as them, and remove them. Set `false` for the baseline alone. |
 | `only` | string, empty | Passed to the runner as `--only <value>`. Empty runs everything. |
-| `appcontainer_dns` | boolean, `true` | After the bundle, runs `scripts/wintest-appcontainer-dns.ps1`, a probe of whether a Windows AppContainer (a low-privilege process container) confines DNS. It never fails the job. |
-| `probe_only` | boolean, `false` | Runs only that probe and the upload. It checks out the `scripts` folder, installs no Rust and builds nothing. The bundle, the tests, the sandbox user phase and the firewall test are skipped. |
 
 Examples:
 
 ```
 gh workflow run wintest.yml -f sandbox_user=false
 gh workflow run wintest.yml -f only='kgraf-sandbox/test/escape_windows'
-gh workflow run wintest.yml -f probe_only=true
 ```
 
 Before the bundle runs, the workflow does three things. Each fails the job if it does not
@@ -275,6 +271,24 @@ Server 2025 Datacenter 24H2, build 26100.33438, x86_64, 2 cores, 8 GiB, Git for 
 
 ## 5. Known gaps
 
+### What is and is not confined on Windows
+
+Setup adds seven WFP filters. Four block loopback connections, and they work. Three are meant
+to block DNS lookups, and they do not. On Windows Server 2025 the offline sandbox user can
+still look up a name.
+
+| Area | Confined | Evidence |
+|---|---|---|
+| Loopback connections (TCP outside the egress proxy ports, and UDP) | Yes | `selfcheck` passes every line but `dns:`, including the loopback filters and `network: only the egress proxy was reachable`. |
+| Other network traffic of the offline sandbox user | Yes | The firewall rules scoped to the user, proved by the same `network:` line. |
+| DNS lookups (name resolution) | **No** | The two filters on the name resolution cache layers are refused with `FWP_E_OUT_OF_BOUNDS`. The filter on the user-mode RPC layer is accepted and does not see the lookup. The lookup reaches a DNS server and gets an answer. |
+
+A command that must stay offline can still send data out in the name of a DNS query. The
+egress proxy does not see that traffic. Evidence run: the full run of
+2026-10-11 on a hosted runner, Windows Server 2025 Datacenter 24H2 (build 26100.33438). Verdict `ALL PASSED`,
+with `selfcheck` failing on `dns:` alone. The run is the latest with a report that names the
+gap, and it is the run that closed the campaign. Decision 0097 records the same gap.
+
 **DNS is not confined on Windows Server 2025.** Of the three DNS filters setup adds, the one
 on the user-mode RPC layer is accepted. The two on the name resolution cache layers (IPv4
 and IPv6) are refused with `FWP_E_OUT_OF_BOUNDS`. The offline sandbox user's lookup then
@@ -291,7 +305,8 @@ useful new result.
 
 **The AppContainer probe.** A probe on 2026-10-11 found that the DNS Client service refuses a
 lookup from an AppContainer that has no network capability. Git and `cargo build` did not run
-inside the container, so decision 0097 keeps the sandbox user and records the DNS gap.
+inside the container, so decision 0097 keeps the sandbox user and records the DNS gap. The
+probe has left the workflow, because it answered its question.
 
 **Not tested:**
 

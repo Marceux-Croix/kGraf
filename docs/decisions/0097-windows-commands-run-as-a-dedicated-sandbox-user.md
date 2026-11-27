@@ -2413,3 +2413,19 @@ without Git for Windows, and the fallback grant on a real run (the session-0 pro
 `Proved` every time). A re-run of a binary outside the sandbox test binaries runs only its
 baseline failures, so the run does not show that its passing tests also pass as the sandbox
 user.
+
+
+## Amendment (2026-11-26): the DNS gap is documented, and the AppContainer probe leaves the workflow
+
+The recorded gap stands. On Windows Server 2025 the loopback filters confine loopback
+connections, and DNS lookups are not confined: the two filters on the name resolution cache
+layers are refused with `FWP_E_OUT_OF_BOUNDS`, and the filter on the user-mode RPC layer does
+not see a lookup made on the machine. A command that must stay offline can still resolve a
+name, and so can send data out in a DNS query. The evidence is the run of 2026-10-11 (verdict `ALL PASSED`, `selfcheck` failing on its `dns:` line alone). No Windows
+version other than Server 2025 has been tested.
+
+The AppContainer probe answered its question: the DNS Client service refuses a lookup from an
+AppContainer without a network capability, and git and rustc do not run in one. The
+dedicated sandbox user stays. The probe is removed from the Windows self-test workflow.
+`docs/WINDOWS-TESTING.md`, section 5, states what is and is not confined.
+Its script, `scripts/wintest-appcontainer-dns.ps1`, is removed from the tree.

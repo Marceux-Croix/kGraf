@@ -5506,6 +5506,25 @@ async fn an_attempt_changing_cargo_or_rustup_configuration_is_refused() {
         assert!(!ws.join("CHECK_RAN").exists(), "the check ran for {path}");
     }
     assert!(build_config_changes(&["src/lib.rs".into(), "Cargo.toml".into()]).is_empty());
+    // A CI workflow a shell command wrote is held like build configuration.
+    for wf in [
+        ".github/workflows/ci.yml",
+        ".GitHub/Workflows/x.yaml",
+        "GITHUB~1/WORKFL~1/a.yml",
+    ] {
+        assert_eq!(
+            build_config_changes(&[wf.into()]),
+            vec![wf.to_owned()],
+            "{wf}"
+        );
+    }
+    assert!(
+        build_config_changes(&[
+            "docs/.github/workflows/x.yml".into(),
+            ".github/CODEOWNERS".into()
+        ])
+        .is_empty()
+    );
     // A project manifest of another build tool is ordinary work.
     assert!(
         build_config_changes(&[
@@ -7673,6 +7692,9 @@ mod rule_conflict;
 
 #[path = "rule_names_tests.rs"]
 mod rule_names;
+
+#[path = "run_start_notices_tests.rs"]
+mod run_start_notices;
 
 #[path = "protected_write_tests.rs"]
 mod protected_write;

@@ -28,6 +28,7 @@ use crate::app::ShellApp;
 use crate::chrome::{self, avatar, glyph};
 use crate::icons;
 use crate::interaction::{PlayAction, Selected};
+use crate::legend_marks;
 use crate::orchestrator_box::{BackendState, BoxBackend, BoxOptions, Line};
 use crate::projects::{hamburger_look, wiggle_degrees};
 use crate::session_panel;
@@ -185,11 +186,18 @@ pub struct ChromeState {
     picker: Picker,
     /// A line said once at the top of the stage (a refused close, a failed pick).
     pub notice: Option<(String, Instant)>,
-    /// The pinned card to flash: (project folder, card key, since). The key is
-    /// `ask:<id>` for an approval or a failure's key; a folder, not an index, so
-    /// a close or an add in between cannot point it at another project.
-    pub flash: Option<(PathBuf, String, Instant)>,
+    /// The pinned cards to flash: (project folder, card keys, since). A key is
+    /// `ask:<id>` for an approval or a failure's key; the first is scrolled to. A
+    /// folder, not an index, so a close or an add in between cannot point it at
+    /// another project.
+    pub flash: Option<(PathBuf, Vec<String>, Instant)>,
     pub focus_search: bool,
+    /// The search suggestions' highlight and closed state (CMP-SRCH-3).
+    pub suggest: crate::search_suggest::State,
+    /// The one snackbar (CMP-SNK).
+    pub snackbar: crate::snackbar::Snackbar,
+    /// The stage chrome's auto-hide (STG-HIDE).
+    pub stage_chrome: crate::stage_chrome::StageChrome,
     pub hamburger_hovered: bool,
     /// The window is under 1360 points wide: short labels (LAY-8).
     pub compact: bool,
@@ -198,6 +206,8 @@ pub struct ChromeState {
     attribution: Option<(PathBuf, Instant, String)>,
     branches: FileCache<Option<String>>,
     run_json: FileCache<RunJson>,
+    run_commands: FileCache<crate::settings_rule_conflicts::RunCommands>,
+    rule_conflicts: crate::settings_rule_conflicts::Memo,
     /// Whether anything drawn this frame blinks or wiggles.
     animating: Option<Duration>,
     /// The color vision the open project views were last given ([`sync_stage_vision`]).
@@ -232,6 +242,9 @@ impl Default for ChromeState {
             notice: None,
             flash: None,
             focus_search: false,
+            suggest: Default::default(),
+            snackbar: Default::default(),
+            stage_chrome: Default::default(),
             hamburger_hovered: false,
             compact: false,
             minimap: None,
@@ -239,6 +252,8 @@ impl Default for ChromeState {
             attribution: None,
             branches: FileCache::new(FILE_RECHECK),
             run_json: FileCache::new(FILE_RECHECK),
+            run_commands: FileCache::new(FILE_RECHECK),
+            rule_conflicts: Default::default(),
             animating: None,
             stage_vision: None,
             install_registry_text: std::collections::BTreeMap::new(),
@@ -553,6 +568,8 @@ impl ShellApp {
         let p = Palette::current(&ctx);
         let t = self.started.elapsed().as_secs_f32();
         self.chrome.animating = None;
+        // MOT-2: egui's own fades and scroll animation follow the setting.
+        theme::apply_reduced_motion(&ctx, self.settings.reduce_motion);
         self.workspace.tick(&ctx);
         self.take_new_project_offers();
         if let Some(e) = self.workspace.take_close_error() {
@@ -582,6 +599,18 @@ impl ShellApp {
             {
                 g.set_plan(plan);
                 g.set_agent_notes(notes);
+            }
+            // The calls behind each work node (their summary and trace), from the ledger.
+            if let (Some(g), Some(i)) = (proj.galaxy.as_mut(), proj.interaction.as_mut())
+                && let Some(traces) = i.take_node_traces()
+            {
+                g.set_work_traces(traces);
+            }
+            // Context breakdown per agent and file activity per path, same sources.
+            if let (Some(g), Some(i)) = (proj.galaxy.as_mut(), proj.interaction.as_mut())
+                && let Some(overlay) = i.take_activity()
+            {
+                g.set_activity(overlay);
             }
             // Sessions on the graph (decision 0067): every open project tails its
             // own session graph, the same as the work status just above, so switching
@@ -639,6 +668,9 @@ impl ShellApp {
         self.center(ui, &p, frame);
         self.settings_dialog(&ctx, &p);
         self.bell_menu(&ctx, &p);
+        if let Some(undo) = crate::snackbar::show(&ctx, &p, &mut self.chrome.snackbar) {
+            self.apply_undo(&ctx, undo);
+        }
         if let Some(proj) = self.workspace.active_mut()
             && let Some(i) = proj.interaction.as_mut()
         {
@@ -908,8 +940,77 @@ impl ShellApp {
         if focus {
             resp.request_focus();
         }
-        if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            i.search.query.clear();
+        // CMP-SRCH-3, CMP-SRCH-4: suggestions from the hits' names, with keys.
+        let names: Vec<(crate::search_suggest::Kind, String)> = {
+            use crate::search_suggest::Kind;
+            let model = proj.galaxy.as_ref().and_then(ProjectView::model);
+            match model {
+                Some(m) => i
+                    .search
+                    .results
+                    .hits
+                    .iter()
+                    .take(400)
+                    .filter_map(|h| {
+                        m.agent_at(h.slot)
+                            .map(|a| (Kind::Agent, a.to_owned()))
+                            .or_else(|| m.plan_at(h.slot).map(|n| (Kind::Work, n.key.clone())))
+                            .or_else(|| {
+                                m.qualified_name(h.slot).map(|q| (Kind::Code, q.to_owned()))
+                            })
+                    })
+                    .collect(),
+                None => Vec::new(),
+            }
+        };
+        let options = crate::search_suggest::build(&i.search.query, names);
+        let suggest = &mut self.chrome.suggest;
+        suggest.sync(&i.search.query, options.len());
+        let list = suggest.showing(&i.search.query, options.len(), resp.has_focus());
+        if resp.has_focus() {
+            use crate::search_suggest::{Escape, Nav, escape};
+            let (esc, down, up) = ui.input(|inp| {
+                (
+                    inp.key_pressed(egui::Key::Escape),
+                    inp.key_pressed(egui::Key::ArrowDown),
+                    inp.key_pressed(egui::Key::ArrowUp),
+                )
+            });
+            if list && down {
+                suggest.nav(Nav::Down, options.len());
+            }
+            if list && up {
+                suggest.nav(Nav::Up, options.len());
+            }
+            if esc {
+                match escape(list, i.search.query.is_empty()) {
+                    Escape::CloseList => suggest.close(&i.search.query.clone()),
+                    Escape::ClearText => i.search.query.clear(),
+                    Escape::LeaveField => resp.surrender_focus(),
+                }
+            }
+        }
+        // Enter applies the highlighted option, or runs the search (it runs as you
+        // type, so Enter only leaves the field then).
+        if resp.lost_focus()
+            && ui.input(|inp| inp.key_pressed(egui::Key::Enter))
+            && let Some(opt) = suggest.selected.and_then(|n| options.get(n))
+        {
+            i.search.query = opt.name.clone();
+            suggest.close(&i.search.query.clone());
+        }
+        if list
+            && let Some(n) = crate::search_suggest::show(
+                ui.ctx(),
+                p,
+                input,
+                &i.search.query,
+                &options,
+                suggest.selected,
+            )
+        {
+            i.search.query = options[n].name.clone();
+            suggest.close(&i.search.query.clone());
         }
         let border = if resp.has_focus() {
             p.search_focus
@@ -1021,7 +1122,13 @@ impl ShellApp {
             &format!("Notifications, {bell_count} pending"),
         );
         if bell_count > 0 {
-            chrome::badge(ui.painter(), bell.rect.min + vec2(20.0, 2.0), bell_count, p);
+            chrome::badge(
+                ui.painter(),
+                bell.rect.min + vec2(20.0, 2.0),
+                bell_count,
+                p,
+                theme::current_vision(ui.ctx()),
+            );
         }
         if bell.clicked() {
             self.chrome.bell_open = !self.chrome.bell_open;
@@ -1820,10 +1927,9 @@ impl ShellApp {
         };
         let query = i.search.query.trim().to_owned();
         let mut fit_all = false;
-        egui::ScrollArea::horizontal()
-            .id_salt("chipbar")
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, |ui| {
+        // CMP-CHIP-3: sideways scroll with previous and next arrows.
+        crate::chip_scroll::show(ui, p, "chipbar", |ui| {
+            {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     if chrome::chip(ui, p, "All", query.is_empty(), None)
@@ -1859,7 +1965,8 @@ impl ShellApp {
                         }
                     }
                 });
-            });
+            }
+        });
         if fit_all && let Some(v) = proj.galaxy.as_mut().and_then(ProjectView::view_mut) {
             v.galaxy_mut().frame_all();
             ui.ctx().request_repaint();
@@ -1981,11 +2088,18 @@ impl ShellApp {
             .as_ref()
             .map(|(_, _, l)| l.clone())
             .unwrap_or_default();
-        let flash_key = flash.and_then(|(root, key, _)| (Some(root) == active).then_some(key));
-        let flash_ask = flash_key
-            .as_deref()
-            .and_then(|k| k.strip_prefix("ask:"))
-            .and_then(|id| id.parse().ok());
+        let flash_keys: Vec<String> = flash
+            .and_then(|(root, keys, _)| (Some(root) == active).then_some(keys))
+            .unwrap_or_default();
+        let flash_ask: Vec<u64> = flash_keys
+            .iter()
+            .filter_map(|k| k.strip_prefix("ask:"))
+            .filter_map(|id| id.parse().ok())
+            .collect();
+        let first_failure = failures
+            .iter()
+            .find(|f| flash_keys.contains(&f.key))
+            .map(|f| f.key.clone());
         let worker = selected
             .agent
             .as_deref()
@@ -1993,20 +2107,26 @@ impl ShellApp {
         let opts = BoxOptions {
             attribution,
             flash_ask,
+            failure_flashed: first_failure.is_some(),
             focus_input: false,
         };
         // Pinned failure cards (3): each failure that needs the user,
         // before the approvals, with Dismiss where it can be acknowledged.
         let mut dismissed = None;
         for f in &failures {
-            let flash = flash_key.as_deref() == Some(f.key.as_str());
-            if failure_card(ui, p, f, flash) {
+            let flash = flash_keys.contains(&f.key);
+            let scroll = first_failure.as_deref() == Some(f.key.as_str());
+            if failure_card(ui, p, f, flash, scroll) {
                 dismissed = Some(f.key.clone());
             }
             ui.add_space(8.0);
         }
         let (model, host) = i.box_and_host();
         crate::orchestrator_box::show_styled(ui, model, host, worker.as_deref(), &opts);
+        // CMP-CARD-7: a resolved approval is stated in a snackbar. Its answer has
+        // reached the worker already, so there is nothing to undo and no action is
+        // offered (an Undo that did nothing would be a lie).
+        let resolved = model.take_resolution();
         // Decision 0094: the plan waiting for review lights what its contracts
         // write on the graph (CMP-CHIP-2's selection on the stage), once per
         // change; it clears when the plan is answered.
@@ -2022,13 +2142,54 @@ impl ShellApp {
                 v.galaxy_mut().select_set(&slots);
             }
         }
-        if let Some(key) = dismissed
-            && let Err(e) = proj.dismiss(&key)
-        {
-            self.chrome.notice = Some((
-                format!("The acknowledgment was not saved: {e}"),
-                Instant::now(),
-            ));
+        let now = ui.input(|i| i.time);
+        if let Some(text) = resolved {
+            self.chrome.snackbar.show(now, text, None);
+        }
+        if let Some(key) = dismissed {
+            match proj.dismiss(&key) {
+                Err(e) => {
+                    self.chrome.notice = Some((
+                        format!("The acknowledgment was not saved: {e}"),
+                        Instant::now(),
+                    ));
+                }
+                // INT-8: a completed action has Undo (CMP-SNK-2).
+                Ok(()) => self.chrome.snackbar.show(
+                    now,
+                    "Failure acknowledged",
+                    Some(crate::snackbar::Action {
+                        label: "Undo",
+                        undo: crate::snackbar::Undo::Dismissal {
+                            root: proj.root.clone(),
+                            key,
+                        },
+                    }),
+                ),
+            }
+        }
+    }
+
+    /// Carries out a snackbar's Undo.
+    fn apply_undo(&mut self, ctx: &egui::Context, undo: crate::snackbar::Undo) {
+        match undo {
+            crate::snackbar::Undo::Dismissal { root, key } => {
+                let Some(proj) = self
+                    .workspace
+                    .projects_mut()
+                    .iter_mut()
+                    .find(|p| p.root == root)
+                else {
+                    return;
+                };
+                if let Err(e) = proj.undismiss(&key) {
+                    self.chrome.notice = Some((
+                        format!("The failure card was not brought back: {e}"),
+                        Instant::now(),
+                    ));
+                }
+                ctx.request_repaint();
+            }
         }
     }
 
@@ -2054,6 +2215,7 @@ impl ShellApp {
             RenderBudget::Gpu
         };
         let vision = self.stage_vision();
+        let reduce_motion = self.settings.reduce_motion;
         let notice = self
             .chrome
             .notice
@@ -2101,9 +2263,15 @@ impl ShellApp {
         };
         // The galaxy's warnings go under the selection title drawn below.
         view.set_overlay_top(warnings_top(rect));
+        // MOT-2: the camera glide, flights and node animations take zero time.
+        if let Some(v) = view.view_mut() {
+            v.galaxy_mut().set_reduced_motion(reduce_motion);
+        }
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             view.show(ui, &rs);
         });
+        // A click on a count pill opens the cards it stands for (STG-DRAW-8).
+        let pill_click = view.take_card_request();
         chrome::mask_corners(ui.painter(), rect, 12.0, p.base);
         let mut repaint = false;
         // The selection title, top left.
@@ -2180,19 +2348,72 @@ impl ShellApp {
             pos2(rect.right() - 12.0, rect.bottom()),
         );
         let fade = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 110.0), rect.max);
+        // STG-HIDE: the chrome fades out when idle; the gradient, the controls, the
+        // timeline and the minimap follow its fade.
+        let shown = self.update_stage_chrome(ui, rect, chrome_rect);
         gradient(
             ui.painter(),
             fade,
             Color32::TRANSPARENT,
-            Color32::from_black_alpha(184),
+            Color32::from_black_alpha((184.0 * shown).round() as u8),
         );
-        repaint |= self.stage_controls(ui, chrome_rect);
+        let mut layer = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        layer.set_opacity(shown);
+        repaint |= self.stage_controls(&mut layer, chrome_rect, shown);
         if self.chrome.minimap_open {
-            repaint |= self.minimap(ui, rect);
+            repaint |= self.minimap(&mut layer, rect, shown);
+        }
+        if let Some(req) = pill_click
+            && let Some(proj) = self.workspace.active()
+        {
+            let asks = proj
+                .interaction
+                .as_ref()
+                .map(|i| i.host().pending_asks())
+                .unwrap_or_default();
+            let keys = crate::pill_cards::card_keys(&req.keys, &proj.failures(), &asks);
+            if !keys.is_empty() {
+                self.chrome.flash = Some((proj.root.clone(), keys, Instant::now()));
+                repaint = true;
+            }
         }
         if repaint {
             ui.ctx().request_repaint();
         }
+    }
+
+    /// Feeds the stage chrome's auto-hide (STG-HIDE) from the pointer and the focus,
+    /// asks for the repaint its timer or fade needs, and returns the fade progress.
+    fn update_stage_chrome(&mut self, ui: &Ui, stage: Rect, bar: Rect) -> f32 {
+        let ctx = ui.ctx();
+        let (now, hover, activity) = ui.input(|i| {
+            (
+                i.time,
+                i.pointer.hover_pos(),
+                i.pointer.delta() != egui::Vec2::ZERO
+                    || i.pointer.any_pressed()
+                    || i.smooth_scroll_delta != egui::Vec2::ZERO,
+            )
+        });
+        let inputs = crate::stage_chrome::Inputs {
+            now,
+            pointer_in_stage: hover.is_some_and(|p| stage.contains(p)),
+            pointer_activity: activity,
+            focus_on_control: stage_control_focused(ctx),
+            dragging: ctx.dragged_id().is_some(),
+            pointer_over_bar: hover.is_some_and(|p| bar.contains(p)),
+            // No replay is built (decision 0063): the view is always live.
+            at_live_edge: true,
+        };
+        let next = self
+            .chrome
+            .stage_chrome
+            .update(inputs, self.settings.reduce_motion);
+        if let Some(wait) = next {
+            // At least one frame, so a fade or a timer in the past still ticks.
+            ctx.request_repaint_after(Duration::from_secs_f64(wait.max(0.016)));
+        }
+        self.chrome.stage_chrome.shown()
     }
 
     /// The legend (STG-7): top right, 220 points wide, labels wrapping inside.
@@ -2209,12 +2430,8 @@ impl ShellApp {
             ("Needs your input", 4),
             ("Selected or matched", 5),
         ];
-        // What the graph does not draw yet, said plainly. The galaxy
-        // takes its colors from the same palette as this legend
+        // The galaxy takes its colors from the same palette as this legend
         // (`theme::galaxy_palette`, decision 0068), so colors are not listed.
-        const NOTE: &str = "Not drawn on the graph yet: the progress bar on plan cards, \
-                            waiting cards at half opacity, and the head of the waits-on \
-                            arrow.";
         let text_w = w - 12.0 - 26.0 - 10.0 - 12.0;
         let galleys: Vec<_> = if open {
             items
@@ -2227,18 +2444,11 @@ impl ShellApp {
         } else {
             Vec::new()
         };
-        let note = open.then(|| {
-            ui.painter().layout(
-                NOTE.to_owned(),
-                theme::regular(11.0),
-                white.gamma_multiply(0.6),
-                w - 24.0,
-            )
-        });
         let rows_h: f32 = galleys.iter().map(|g| g.size().y.max(18.0) + 4.0).sum();
-        let h = match &note {
-            Some(n) => 32.0 + 4.0 + rows_h + 4.0 + n.size().y + 10.0,
-            None => 32.0,
+        let h = if open {
+            32.0 + 4.0 + rows_h + 10.0
+        } else {
+            32.0
         };
         let rect = Rect::from_min_size(
             pos2(stage.right() - 12.0 - w, stage.top() + 12.0),
@@ -2269,10 +2479,10 @@ impl ShellApp {
         if resp.on_hover_text("Show or hide the legend").clicked() {
             self.chrome.legend_open = !open;
         }
-        let Some(note) = note else {
+        if !open {
             return;
-        };
-        let dark = Palette::dark();
+        }
+        let marks_palette = theme::galaxy_palette(self.stage_vision());
         let gray = crate::theme::stage_indicator(ui.ctx(), Indicator::Neutral);
         let mut y = head.bottom() + 4.0;
         for ((_, kind), g) in items.iter().zip(galleys) {
@@ -2314,48 +2524,18 @@ impl ShellApp {
                     painter.circle_filled(dot, 3.5, theme::STAGE_BG);
                     painter.circle_filled(dot, 2.5, gray);
                 }
-                2 => {
-                    let card = Rect::from_min_size(icon.min + vec2(0.0, 1.0), vec2(24.0, 14.0));
-                    painter.rect(
-                        card,
-                        3.0,
-                        theme::stage::CARD,
-                        Stroke::new(1.0, white.gamma_multiply(0.34)),
-                        egui::StrokeKind::Inside,
-                    );
-                    let bar = Rect::from_min_size(
-                        pos2(card.left() + 0.5, card.bottom() - 3.0),
-                        vec2(23.0, 2.5),
-                    );
-                    painter.rect_filled(bar, 0.0, white.gamma_multiply(0.22));
-                    painter.rect_filled(
-                        Rect::from_min_size(bar.min, vec2(13.0, 2.5)),
-                        0.0,
-                        theme::PROGRESS.from,
-                    );
-                }
-                3 => {
-                    let card = Rect::from_min_size(icon.min + vec2(0.0, 1.0), vec2(15.0, 14.0));
-                    painter.rect(
-                        card,
-                        3.0,
-                        dark.raised.gamma_multiply(0.5),
-                        Stroke::new(1.0, white.gamma_multiply(0.17)),
-                        egui::StrokeKind::Inside,
-                    );
-                    let yc = icon.center().y;
-                    painter.line_segment(
-                        [pos2(icon.left() + 16.0, yc), pos2(icon.left() + 22.0, yc)],
-                        Stroke::new(1.0, theme::stage::RELATION),
-                    );
-                    painter.add(egui::Shape::convex_polygon(
-                        vec![
-                            pos2(icon.left() + 21.0, yc - 2.7),
-                            pos2(icon.left() + 25.5, yc),
-                            pos2(icon.left() + 21.0, yc + 2.7),
-                        ],
-                        theme::stage::RELATION,
-                        Stroke::NONE,
+                2 | 3 => {
+                    // The galaxy's own marks, from `kgraf_galaxy::marks`.
+                    let mark = if *kind == 2 {
+                        legend_marks::LegendMark::PlanCard
+                    } else {
+                        legend_marks::LegendMark::WaitingCard
+                    };
+                    painter.extend(legend_marks::shapes(
+                        mark,
+                        &marks_palette,
+                        icon.min,
+                        icon.center().y,
                     ));
                 }
                 4 => {
@@ -2393,8 +2573,6 @@ impl ShellApp {
             );
             y += row_h + 4.0;
         }
-        ui.painter()
-            .galley(pos2(rect.left() + 12.0, y + 4.0), note, white);
     }
 
     /// The bottom of the stage (STG-5, style guide 1.1): the timeline scrubber,
@@ -2407,47 +2585,19 @@ impl ShellApp {
     /// shows on hover (STG-TL-3). A click or a drag anywhere, and End, keep the
     /// view live (STG-TL-7: the right end is live); dragging back is refused
     /// with a tooltip that says why. Returns whether the camera moved.
-    fn stage_controls(&mut self, ui: &mut Ui, bar: Rect) -> bool {
-        const NOT_BUILT: &str = "Run history. Going back in time is not built yet (decision \
-                                 0063 leaves it open), so the view stays live.";
-        let track = Rect::from_min_max(
-            pos2(bar.left(), bar.top() + 7.0),
-            pos2(bar.right(), bar.top() + 10.0),
+    fn stage_controls(&mut self, ui: &mut Ui, bar: Rect, shown: f32) -> bool {
+        let scrub = crate::stage_scrubber::show(
+            ui,
+            bar,
+            crate::stage_chrome::timeline_offset(shown),
+            shown,
         );
-        let hit = track.expand2(vec2(0.0, 6.0));
-        let resp = ui.interact(hit, ui.id().with("scrubber"), Sense::click_and_drag());
-        let hot = resp.hovered() || resp.dragged() || resp.has_focus();
-        // STG-TL-1: 3 px at rest, 5 px on hover, drag or focus.
-        let track = if hot {
-            track.expand2(vec2(0.0, 1.0))
-        } else {
-            track
-        };
-        let stop = track.left() + track.width() * theme::PROGRESS.stop;
-        ui.painter().rect_filled(
-            Rect::from_min_max(track.min, pos2(stop, track.bottom())),
-            egui::CornerRadius {
-                nw: 2,
-                sw: 2,
-                ne: 0,
-                se: 0,
-            },
-            theme::PROGRESS.from,
-        );
-        gradient_h(
-            ui.painter(),
-            Rect::from_min_max(pos2(stop, track.top()), track.max),
-            theme::PROGRESS.from,
-            theme::PROGRESS.to,
-        );
-        if hot {
-            ui.painter()
-                .circle_filled(pos2(track.right(), track.center().y), 6.5, theme::ACCENT);
+        if let Some(line) = scrub.refused {
+            self.chrome.notice = Some((line.to_owned(), Instant::now()));
         }
-        resp.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Slider, true, "Run history, live")
-        });
-        resp.on_hover_text(NOT_BUILT);
+        if scrub.focused {
+            note_stage_focus(ui.ctx());
+        }
 
         // The view controls, right-aligned, 2 px apart (40 point buttons).
         let y = bar.bottom() - 24.0;
@@ -2553,7 +2703,7 @@ impl ShellApp {
 
     /// The minimap: a density image of the scene's nodes (x, y: the camera looks
     /// down -Z) with the view's center marked. A click moves the view there.
-    fn minimap(&mut self, ui: &mut Ui, stage: Rect) -> bool {
+    fn minimap(&mut self, ui: &mut Ui, stage: Rect, shown: f32) -> bool {
         let Some(proj) = self.workspace.active_mut() else {
             return false;
         };
@@ -2625,7 +2775,10 @@ impl ShellApp {
             return false;
         };
         let rect = Rect::from_min_size(
-            pos2(stage.right() - 12.0 - 172.0, stage.bottom() - 66.0 - 106.0),
+            pos2(
+                stage.right() - 12.0 - 172.0,
+                stage.bottom() - crate::stage_chrome::minimap_bottom(shown, 66.0) - 106.0,
+            ),
             vec2(172.0, 106.0),
         );
         ui.painter().rect_filled(rect, 8.0, theme::STAGE_BG);
@@ -2679,7 +2832,20 @@ impl ShellApp {
         );
         let resp = ui
             .interact(rect, ui.id().with("minimap"), Sense::click_and_drag())
-            .on_hover_text("Minimap. Click or drag to move the view.");
+            .on_hover_text("Minimap. Click or drag to move the view, or use the arrow keys.");
+        if resp.has_focus() {
+            note_stage_focus(ui.ctx());
+        }
+        // STG-8: the zoom badge in the corner.
+        crate::stage_minimap::draw_zoom_badge(ui, rect, view.galaxy().zoom_over_fit());
+        // STG-8: with focus, the arrow keys move the view.
+        if resp.has_focus()
+            && let Some((dx, dy)) = crate::stage_minimap::arrow_pan(ui)
+        {
+            let vh = view.last_rect().map_or(600.0, |r| r.height()) * ui.ctx().pixels_per_point();
+            view.galaxy_mut().camera_mut().pan(-dx, -dy, vh);
+            return true;
+        }
         if (resp.clicked() || resp.dragged())
             && let Some(pos) = resp.interact_pointer_pos()
         {
@@ -2852,7 +3018,7 @@ impl ShellApp {
         if let Some((pi, ask)) = jump {
             self.workspace.switch_to(pi);
             let root = self.workspace.projects().get(pi).map(|p| p.root.clone());
-            self.chrome.flash = root.map(|r| (r, ask, Instant::now()));
+            self.chrome.flash = root.map(|r| (r, vec![ask], Instant::now()));
             self.chrome.bell_open = false;
         } else if ctx.input(|i| i.pointer.any_click())
             && !ctx
@@ -3119,6 +3285,11 @@ impl ShellApp {
         self.settings_run_limits(ui, p);
         settings_rows::divider(ui, p);
         self.settings_worktrees(ui, p);
+        if let Some(stats) = self.lease_stats.as_mut() {
+            settings_rows::divider(ui, p);
+            let roots = self.workspace.roots();
+            crate::settings_leases::show(ui, p, stats, || roots);
+        }
     }
 
     /// The compaction point (decision 0057 addendum): a slider that follows
@@ -3306,12 +3477,16 @@ impl ShellApp {
         let Some(perm) = self.permissions.clone() else {
             settings_rows::helper(ui, p, "No permission settings were loaded in this window.");
             settings_rows::divider(ui, p);
+            crate::settings_sandbox::draw(ui, p, &crate::settings_sandbox::SandboxView::current());
+            settings_rows::divider(ui, p);
             self.settings_rule_conflicts(ui, p);
             settings_rows::divider(ui, p);
             self.settings_install_registries(ui, p);
             return;
         };
         crate::permission_bar::draw_load_result(ui, &perm, p);
+        settings_rows::divider(ui, p);
+        crate::settings_sandbox::draw(ui, p, &crate::settings_sandbox::SandboxView::current());
         settings_rows::divider(ui, p);
         let settings = perm.control.settings();
         let about = "Off: the orchestrator box does not offer Bypass. Bypass grants every \
@@ -3444,6 +3619,24 @@ impl ShellApp {
              still runs.",
             &mut self.settings.limits.warn_rule_conflicts,
         );
+        // The warning is worked out for the open project and kept until the
+        // switch, the rules or the project's commands change.
+        let Some(root) = self.workspace.active().map(|p| p.root.clone()) else {
+            return;
+        };
+        let file = run_json_path(&root);
+        let commands = self.chrome.run_commands.get(&file, || {
+            crate::settings_rule_conflicts::read_commands(&root, &file)
+        });
+        let rules = self
+            .permissions
+            .as_ref()
+            .map(|perm| perm.control.rules())
+            .unwrap_or_default();
+        let enabled = self.settings.limits.warn_rule_conflicts;
+        for line in self.chrome.rule_conflicts.get(enabled, &rules, &commands) {
+            settings_rows::error(ui, p, line);
+        }
     }
 
     /// The update-check controls. Off by default and said so plainly (decision
@@ -3577,6 +3770,7 @@ impl ShellApp {
 
     /// Providers: each route of the active project, read-only (CMP-SET-7).
     fn settings_providers(&mut self, ui: &mut Ui, p: &Palette) {
+        self.settings_routes(ui, p);
         let Some(proj) = self.workspace.active() else {
             settings_rows::description(ui, p, "Open a project to see its provider routes.");
             return;
@@ -3713,7 +3907,13 @@ fn reasoning_line(route: &str) -> String {
 /// acknowledged. Dismiss acts at once: it hides a notice, it changes no work, so
 /// CMP-CARD-3's confirm step does not apply. Returns whether Dismiss was
 /// pressed.
-fn failure_card(ui: &mut Ui, p: &Palette, f: &crate::projects::Failure, flash: bool) -> bool {
+fn failure_card(
+    ui: &mut Ui,
+    p: &Palette,
+    f: &crate::projects::Failure,
+    flash: bool,
+    scroll: bool,
+) -> bool {
     let (fill, stroke) = if flash {
         (
             p.suggested,
@@ -3769,7 +3969,7 @@ fn failure_card(ui: &mut Ui, p: &Palette, f: &crate::projects::Failure, flash: b
             }
         })
         .response;
-    if flash {
+    if scroll {
         ui.scroll_to_rect(resp.rect, Some(egui::Align::Center));
     }
     dismissed
@@ -3812,7 +4012,7 @@ fn card_head(ui: &mut Ui, p: &Palette, title: &str, state: Option<(&str, bool)>)
             .layout_no_wrap(s.to_owned(), theme::medium(12.0), p.text_2);
         let x = rect.right() - 16.0 - g.size().x;
         // CMP-ROW-5: the accent dot only while the tail is live; gray otherwise.
-        let dot = if live { theme::ACCENT } else { p.text_dis };
+        let dot = crate::vision_cues::live_dot(p, live);
         ui.painter()
             .circle_filled(pos2(x - 10.0, rect.center().y), 4.0, dot);
         ui.painter()
@@ -3976,13 +4176,31 @@ fn stage_button(
     };
     glyph(ui.painter(), center, icon, 24.0, color, 0.0);
     let label = tip.to_owned();
+    if resp.has_focus() {
+        note_stage_focus(ui.ctx());
+    }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &label));
     // A disabled button still says why on hover (its reason is the tip).
     resp.on_hover_text(tip)
 }
 
+/// Marks that a stage control holds focus in this pass (STG-HIDE-2 keeps the chrome
+/// while one does). Read by [`stage_control_focused`].
+fn note_stage_focus(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("stage_control_focus_pass"), pass));
+}
+
+/// Whether a stage control held focus in this pass or the one before (the controls
+/// draw after the chrome decides, so the answer is a pass behind).
+fn stage_control_focused(ctx: &egui::Context) -> bool {
+    let now = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(egui::Id::new("stage_control_focus_pass")))
+        .is_some_and(|p| p + 1 >= now)
+}
+
 /// A vertical gradient from `top` to `bottom` over `rect`.
-fn gradient(painter: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
+pub(crate) fn gradient(painter: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(rect.left_top(), top);
     mesh.colored_vertex(rect.right_top(), top);
@@ -3994,7 +4212,7 @@ fn gradient(painter: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) 
 }
 
 /// A horizontal gradient from `left` to `right` over `rect`.
-fn gradient_h(painter: &egui::Painter, rect: Rect, left: Color32, right: Color32) {
+pub(crate) fn gradient_h(painter: &egui::Painter, rect: Rect, left: Color32, right: Color32) {
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(rect.left_top(), left);
     mesh.colored_vertex(rect.right_top(), right);

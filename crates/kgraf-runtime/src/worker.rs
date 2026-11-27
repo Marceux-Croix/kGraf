@@ -1107,6 +1107,16 @@ fn repo_path_text(path: &std::path::Path) -> String {
         .join("/")
 }
 
+/// Why a worker round is called, in a few words: the ledger's intent label
+/// for it (read on the work node's call trace).
+fn round_intent(final_round: bool) -> &'static str {
+    if final_round {
+        "give the final answer"
+    } else {
+        "work toward the instruction"
+    }
+}
+
 /// The result a call gets when the final round issues it. The call never reached
 /// the stall check, so a replay must not count it.
 pub(crate) fn final_round_refusal() -> String {
@@ -3286,6 +3296,7 @@ impl Worker {
             parent_call: self.last_call.clone(),
             kind: Some(crate::compaction::COMPACTION_CALL_KIND.to_owned()),
             role: Some("worker".to_owned()),
+            intent: Some("compact the conversation".to_owned()),
             given_slice_ids: self
                 .brief
                 .slices
@@ -3397,6 +3408,7 @@ impl Worker {
             parent_call: self.last_call.clone(),
             kind: Some("worker_round".to_owned()),
             role: Some("worker".to_owned()),
+            intent: Some(round_intent(final_round).to_owned()),
             given_slice_ids: self
                 .brief
                 .slices
