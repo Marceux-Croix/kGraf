@@ -141,6 +141,10 @@ mod shortfall_hooks;
 /// (decision 0100).
 mod background_gate;
 mod compaction_hooks;
+/// The first plan's first contract starts while the plan streams (decision
+/// 0100, section 6).
+mod plan_stream_hooks;
+use self::plan_stream_hooks::early_finish_refusal;
 /// Small requests skip planning (decision 0100): the rule, the triage task,
 /// early start and its merge hold.
 mod triage_entry;
@@ -706,6 +710,19 @@ pub struct OrchestratorConfig {
     /// the route takes marks and a read can still come, and the call carries
     /// the run's cache key. Off: the request is as it was before.
     pub cache_layout: bool,
+    /// While the first plan streams, start its first independent contract
+    /// when its object is complete (decision 0100, section 6). The contract
+    /// merges only after the whole plan is accepted. Off: no worker starts
+    /// before the plan ends, as before.
+    pub plan_streaming: bool,
+    /// The planner route's catalog id, for the plan-streaming trace.
+    pub plan_stream_route: String,
+    /// A live streamed exchange is recorded for the planner route
+    /// (`kgraf_provider::streamed_exchange_recorded`). Plan streaming reads
+    /// the planner's stream only then; any other route gets the complete
+    /// call, and the trace says so. The host sets it from the route; unset
+    /// is false.
+    pub plan_stream_route_recorded: bool,
     /// Take in the lines the user types while the run runs, and apply them to
     /// the plan between loop steps (decision 0100, section 4; `--live-changes`).
     /// Off by default: every line is then a note, as before.
@@ -744,6 +761,9 @@ impl Default for OrchestratorConfig {
             own_checks: false,
             zero_test_plans: false,
             cache_layout: false,
+            plan_streaming: false,
+            plan_stream_route: String::new(),
+            plan_stream_route_recorded: false,
             live_changes: false,
             stay_attached: false,
         }
@@ -2820,6 +2840,9 @@ struct RunLoop {
     /// Small requests (decision 0100): the early contract's held merge and
     /// cards, and the triage call's hold (`orchestrator/triage_entry.rs`).
     triage_rt: triage_entry::TriageRuntime,
+    /// The contract started while the first plan streams
+    /// (`orchestrator/plan_stream_hooks.rs`).
+    plan_stream: plan_stream_hooks::PlanStreamRuntime,
     /// When each waiting contract was first found not ready: the give-up is
     /// measured in time from here, not in dispatch attempts, since any loop
     /// message runs a dispatch pass.
@@ -3232,6 +3255,7 @@ impl RunLoop {
             readiness_waits: BTreeMap::new(),
             latency: crate::latency::LatencyState::new(latency_events),
             triage_rt: triage_entry::TriageRuntime::default(),
+            plan_stream: plan_stream_hooks::PlanStreamRuntime::default(),
             readiness_since: BTreeMap::new(),
             not_ready_routes: BTreeMap::new(),
             route_health: crate::route_health::RouteHealth::new(route_fault_cooldown_ms),
@@ -4283,7 +4307,23 @@ impl RunLoop {
     /// block does not fit the plan target (0057), and save progress after every
     /// model call. Returns false when a stop arrived between calls.
     async fn plan(&mut self) -> Result<bool, OrchestratorError> {
+        let planned = self.plan_inner().await;
+        if matches!(planned, Ok(false)) {
+            // Stopped before the plan was accepted: a contract started while
+            // it streamed stops with it. Its spec is in the saved progress,
+            // so a resume dispatches it as any other.
+            self.cut_streamed_on_stop().await?;
+        }
+        planned
+    }
+
+    async fn plan_inner(&mut self) -> Result<bool, OrchestratorError> {
         let known_files = self.known_files()?;
+        // A contract a stopped process started while the plan streamed is
+        // cut before anything else, whether the plan is made again or its
+        // saved progress is taken up: the stream's memory of it did not
+        // survive, and the plan's own copy of it is dispatched as any other.
+        self.cut_leftover_streamed().await?;
         let mut progress = match self.record.plan_progress.take() {
             Some(p) => p,
             None => {
@@ -4373,6 +4413,9 @@ impl RunLoop {
             }
         };
         let run = self.run_id();
+        // The contract started while the plan streamed is not pre-split:
+        // oversize is caught by the sizing-miss signals.
+        let streamed = self.streamed_id().map(str::to_owned);
         while let Some(item) = progress.stack.pop() {
             let from = item.spec.writes.first().map(|w| w.path.clone());
             let (nodes, mut slice_tokens) = self
@@ -4390,7 +4433,8 @@ impl RunLoop {
                 self.sizer
                     .project(route.model(), base, self.config.step_budget, &route.context);
             let may_split = item.depth < self.config.max_split_depth
-                && progress.splits < self.config.max_splits;
+                && progress.splits < self.config.max_splits
+                && streamed.as_deref() != Some(item.id.as_str());
             // The prefix and the projected growth are in every child too: when
             // they alone are over the target, no split fits, so none is asked.
             let fixed = self.base_tokens(route, "", 0);
@@ -4559,7 +4603,21 @@ impl RunLoop {
             ic.parties = parties;
         }
         let mut contracts = Vec::new();
+        // The started contract, as it stands: its worker is running, so the
+        // record keeps this one, not a fresh copy.
+        let mut live = self.take_streamed_contract().await?;
         for (spec, mut contract) in progress.accepted {
+            if live
+                .as_ref()
+                .is_some_and(|l| l.contract == contract.contract)
+                && let Some(l) = live.take()
+            {
+                contract = l;
+            } else {
+                // Cut while the plan streamed (a change, a merge, plan review
+                // turned on): the new worker takes a new id.
+                self.renew_if_cut(&mut contract);
+            }
             let mut deps = Vec::new();
             for d in &spec.depends_on {
                 expand(d, &progress.leaves, &mut deps);
@@ -4794,6 +4852,9 @@ impl RunLoop {
         match planned {
             Ok(_) => on_heap(|| self.run()).await,
             Err(e) => {
+                // A contract started while the plan streamed has a worker:
+                // stopped before the run's leases are released.
+                on_heap(|| self.cut_streamed_on_error()).await;
                 // A resumed run can hold notes an earlier process left
                 // waiting: reported as at any run's end (decision 0067).
                 on_heap(|| self.report_undelivered_on_error()).await;
@@ -6892,6 +6953,10 @@ impl RunLoop {
             .iter()
             .find_map(|w| brief_digests.get(w.as_str()).cloned())
             .unwrap_or_default();
+        // The workers run from here, so the flight is tracked before the
+        // traces below, which can fail: a caller that takes the contract back
+        // after an error finds its worktrees, holds and workers to release.
+        self.in_flight.insert(id.to_owned(), flight);
         let at = self.now();
         self.trace(TraceEvent::Dispatch {
             at_ms: at,
@@ -6936,8 +7001,6 @@ impl RunLoop {
             .await?;
         }
         self.trace_spend().await?;
-
-        self.in_flight.insert(id.to_owned(), flight);
         Ok(())
     }
 
@@ -7543,6 +7606,11 @@ impl RunLoop {
     // ------------------------------------------------------------- completion
 
     async fn on_finished(&mut self, f: Finished) -> Result<(), OrchestratorError> {
+        // A worker cut while the plan streamed was settled by its cut; this
+        // message is its last, and the contract's new worker is another id.
+        if self.is_cut_worker(f.worker.as_str()) {
+            return Ok(());
+        }
         // Large calls on the heap (`kgraf_core::heap_future`).
         let Some(mut f) = on_heap(|| self.hold_for_subagents(f)).await? else {
             return Ok(());
@@ -8822,6 +8890,15 @@ impl RunLoop {
         contract: OpenContract,
         flight: InFlight,
     ) -> Result<(), OrchestratorError> {
+        // A contract started while the plan streamed merges only once the
+        // plan is accepted. The loop does not run during planning, so this
+        // cannot happen; it is checked so that a change to either breaks
+        // loudly, never by merging work of a plan that may be cut.
+        if let Some(why) =
+            early_finish_refusal(self.record.planned, self.streamed_id(), &contract.contract)
+        {
+            return Err(OrchestratorError::Invariant(why));
+        }
         // A resolver worker (decision 0073) is a contract
         // like any other, but its one attempt closes a *different* contract
         // (the one it resolves) on success and never retries in place: its

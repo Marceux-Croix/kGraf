@@ -1344,8 +1344,9 @@ impl RunLoop {
     /// Holds with another cause (review, escalation, a withdrawn build) are
     /// kept. `true`: some party was released, and the loop goes on.
     ///
-    /// A run whose plan the user approved, or an interface given before
-    /// planning, keeps its holds: the user chose that plan or interface.
+    /// An interface given before planning keeps its holds: the user chose
+    /// that interface. A run whose plan the user approved drops a failed
+    /// check like a planned run, since the approved plan never asked for it.
     pub(super) async fn drop_failed_checks(
         &mut self,
         no_replan: &str,

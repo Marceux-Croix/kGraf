@@ -364,10 +364,11 @@ async fn a_mirror_that_cannot_be_written_is_a_notice_and_the_run_completes() {
     );
 }
 
-/// The three held-plan guards read `source_plan` and nothing else: the re-plan
-/// (`replan`), the dropping of held interface checks (`drop_failed_checks`) and
-/// the sizing entry (`plan_entry`). The first two are shown by behavior in
-/// `contract_flow.rs` (`a_mirrored_run_still_*`). `plan_entry` runs only for a
+/// The two held-plan guards read `source_plan` and nothing else: the re-plan
+/// (`replan`) and the sizing entry (`plan_entry`). The re-plan is shown by
+/// behavior in `contract_flow.rs` (`a_mirrored_run_still_re_plans_a_held_plan`).
+/// The dropping of held interface checks (`drop_failed_checks`) has no such
+/// guard: an approved plan drops a failed check like a planned run. `plan_entry` runs only for a
 /// fresh run, whose `plan_root` is not set yet, so no run can reach it with a
 /// `plan_root`; its guard is checked in the source: the condition names
 /// `source_plan` and not `plan_root`. This reads the code, not a setting, and
@@ -382,26 +383,37 @@ fn the_sizing_entry_guard_reads_source_plan_only() {
         "{guard}"
     );
     assert!(!guard.contains("plan_root"), "{guard}");
-    for (file, src, start) in [
-        (
+    {
+        let (file, src, start) = (
             "orchestrator.rs",
             include_str!("../src/orchestrator.rs"),
             "async fn replan(&mut self)",
-        ),
-        (
-            "contract_hooks.rs",
-            include_str!("../src/orchestrator/contract_hooks.rs"),
-            "async fn drop_failed_checks(",
-        ),
-    ] {
+        );
         let from = src.find(start).expect(start);
-        let window = &src[from..from + 400];
+        // The function's own text, up to the next method: a comment above
+        // the guard must not push it out of view.
+        let rest = &src[from + start.len()..];
+        let end = ["\n    fn ", "\n    async fn ", "\n    pub"]
+            .iter()
+            .filter_map(|m| rest.find(m))
+            .min()
+            .unwrap_or(rest.len());
+        let window = &src[from..from + start.len() + end];
         let line = window
             .lines()
             .find(|l| l.contains("source_plan"))
             .unwrap_or_else(|| panic!("{file}: the guard reads source_plan: {window}"));
         assert!(!line.contains("plan_root"), "{file}: {line}");
     }
+    let src = include_str!("../src/orchestrator/contract_hooks.rs");
+    let from = src
+        .find("async fn drop_failed_checks(")
+        .expect("drop_failed_checks");
+    let body = &src[from..from + src[from..].find("let mut any").expect("the drop step")];
+    assert!(
+        !body.contains("source_plan"),
+        "an approved plan drops a failed check like a planned run: {body}"
+    );
 }
 
 fn percentile(values: &[i64], pct: usize) -> i64 {

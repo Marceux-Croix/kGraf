@@ -63,6 +63,16 @@ pub struct PlanFlags {
     /// the user setting says. Benchmark drivers pass it.
     #[arg(long)]
     pub no_cache_layout: bool,
+    /// While the first plan streams, start its first independent contract
+    /// as soon as its object is complete; the contract merges only after the
+    /// whole plan is accepted. Overrides the `plan_streaming` user setting;
+    /// off by default.
+    #[arg(long, conflicts_with = "no_plan_streaming")]
+    pub plan_streaming: bool,
+    /// Start no worker until the whole plan has arrived, whatever the user
+    /// setting says. Benchmark drivers pass it.
+    #[arg(long)]
+    pub no_plan_streaming: bool,
     /// While you type to the orchestrator, hold new worker rounds on a local
     /// server shared with the planner, and with 5 or more configured slots
     /// keep one slot free; both inside one cap of 20% of worker time. Needs
@@ -114,6 +124,12 @@ impl PlanFlags {
     /// user setting.
     pub fn cache_layout(&self) -> Option<bool> {
         pair(self.cache_layout, self.no_cache_layout)
+    }
+
+    /// The plan-streaming answer from its flag pair; `None` leaves it to the
+    /// user setting.
+    pub fn plan_streaming(&self) -> Option<bool> {
+        pair(self.plan_streaming, self.no_plan_streaming)
     }
 
     /// The local-priority answer from its flag pair; `None` is off.
@@ -194,6 +210,23 @@ mod tests {
         let off = parse(&["--no-concurrent-planner"]).expect("off");
         assert_eq!(off.concurrent_planner(), Some(false));
         assert!(parse(&["--concurrent-planner", "--no-concurrent-planner"]).is_err());
+    }
+
+    /// The plan-streaming pair: unset by default, each side read, both refused.
+    #[test]
+    fn the_plan_streaming_pair_parses() {
+        assert_eq!(parse(&[]).expect("none").plan_streaming(), None);
+        assert_eq!(
+            parse(&["--plan-streaming"]).expect("on").plan_streaming(),
+            Some(true)
+        );
+        assert_eq!(
+            parse(&["--no-plan-streaming"])
+                .expect("off")
+                .plan_streaming(),
+            Some(false)
+        );
+        assert!(parse(&["--plan-streaming", "--no-plan-streaming"]).is_err());
     }
 
     /// The local-priority pair: unset (off) by default, each side read, both

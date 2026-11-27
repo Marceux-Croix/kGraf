@@ -101,6 +101,25 @@ Notes on single rows:
   own tools for this. A tool from an MCP server keeps the server's schema, so such a tool
   fails the call with a message that names the refusal.
 
+## Streamed calls
+
+The orchestrator streams its first plan call (so the first contract can start while the plan
+arrives) only on a route with a recorded live streamed exchange. On any other route the plan
+call is a complete call, and the run's trace says so. A route joins this table only with its
+recorded exchange. The test `the_code_list_and_the_document_table_agree` in `kgraf-provider`
+fails if this table and `streamed_routes.rs` disagree.
+
+| Route id | Streamed exchange |
+|---|---|
+| `anthropic` | Streamed call, recorded live exchange, 2026-09-28 |
+| `ollama` | Streamed calls with `qwen3.6:35b`, recorded in `crates/kgraf-provider-openai/tests/fixtures/` |
+
+The table names a route id at its catalog endpoint, not any server. The recorded exchange is with
+Ollama itself, and a server that does not send the usage chunk at the end of a stream is not covered
+by it. So when `KGRAF_OLLAMA_BASE_URL` (or a local endpoint set in the app) moves the `ollama` route
+to another server, the plan call does not stream: it is one complete call, as for a route with no
+record.
+
 ## What the statuses mean
 
 ### VERIFIED

@@ -5641,6 +5641,36 @@ fn a_local_endpoint_moves_the_readiness_dial_and_refuses_what_is_not_local() {
     assert!(refused("ollama", "unix:///tmp/s").is_some(), "not http");
 }
 
+/// The run's plan streaming reads the planner's stream only on a route with a
+/// recorded streamed exchange: the host names the planner route and says
+/// whether one is recorded.
+#[test]
+fn the_host_marks_a_planner_route_streamable_only_with_a_recorded_exchange() {
+    let (_dir, config) = project();
+    let host = Host::open(config).expect("open");
+    assert_eq!(
+        host.plan_stream_route_recorded(),
+        ("ollama".to_owned(), true)
+    );
+    let (_dir, mut config) = project();
+    config.routes = vec!["mine:llama3".into()];
+    let host = Host::open(config).expect("open");
+    assert_eq!(
+        host.plan_stream_route_recorded(),
+        ("mine".to_owned(), false)
+    );
+    // A route moved to another server is not covered by the record.
+    let (_dir, config) = project();
+    let host = Host::open(config)
+        .expect("open")
+        .with_local_endpoint("ollama", "http://127.0.0.1:9/v1")
+        .expect("endpoint");
+    assert_eq!(
+        host.plan_stream_route_recorded(),
+        ("ollama".to_owned(), false)
+    );
+}
+
 fn spec(s: &str) -> RouteSpec {
     RouteSpec::parse(s).expect("spec")
 }

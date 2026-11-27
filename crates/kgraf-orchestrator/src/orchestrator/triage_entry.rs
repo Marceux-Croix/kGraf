@@ -695,16 +695,22 @@ impl RunLoop {
         Ok(())
     }
 
-    /// Stop the early worker, release its worktree and leases, record what it
-    /// used, then close its contract: in that order, so nothing it holds is
-    /// left when the plan is made.
-    async fn cancel_early(&mut self, id: &str) -> Result<(), OrchestratorError> {
+    /// Stops the worker of contract `id`, releases its worktrees, slot and
+    /// holds, drops the contract from the open set and releases its leases,
+    /// in that order, so nothing it holds is left. `held` is its finished
+    /// flight when the caller kept it; else the loop's own is taken. Returns
+    /// the contract as it was, `None` when there is none.
+    pub(super) async fn cancel_contract_worker(
+        &mut self,
+        id: &str,
+        held: Option<InFlight>,
+    ) -> Result<Option<OpenContract>, OrchestratorError> {
         let Some(contract) = self.record.contract(id).cloned() else {
-            return Ok(());
+            return Ok(None);
         };
         let holder = self.holder(&contract);
-        let flight = match self.triage_rt.held.take() {
-            Some((_, f)) => Some(f),
+        let flight = match held {
+            Some(f) => Some(f),
             None => self.in_flight.remove(id),
         };
         let mut workers: Vec<AgentId> = contract.workers.clone();
@@ -754,6 +760,17 @@ impl RunLoop {
                 );
             }
         }
+        Ok(Some(contract))
+    }
+
+    /// Stop the early worker, release its worktree and leases, record what it
+    /// used, then close its contract: in that order, so nothing it holds is
+    /// left when the plan is made.
+    async fn cancel_early(&mut self, id: &str) -> Result<(), OrchestratorError> {
+        let held = self.triage_rt.held.take().map(|(_, f)| f);
+        let Some(contract) = self.cancel_contract_worker(id, held).await? else {
+            return Ok(());
+        };
         // What it used, from the ledger: a cut call settled cancelled with
         // its partial usage.
         let rows = self

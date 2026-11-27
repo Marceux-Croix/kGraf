@@ -153,6 +153,7 @@ pub mod reasoning;
 pub mod rule_conflicts;
 mod run_start_notices;
 mod scoped_check;
+mod stream_route;
 pub mod user_routes;
 mod vacuous_verify;
 mod verifier;

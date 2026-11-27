@@ -32,6 +32,7 @@ pub mod priority;
 pub mod provider;
 pub mod ratelimit;
 pub mod reasoning;
+pub mod streamed_routes;
 pub mod streaming;
 
 pub use accounting::{
@@ -69,4 +70,5 @@ pub use reasoning::{
     ReasoningAssignment, ReasoningGroup, ReasoningLevel, ReasoningLevels, ReasoningProcess,
     ReasoningScope,
 };
+pub use streamed_routes::streamed_exchange_recorded;
 pub use streaming::{SseDecoder, StreamGuard};

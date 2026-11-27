@@ -449,6 +449,7 @@ impl RunLimitSliders {
             zero_test_plans: None,
             concurrent_planner: None,
             cache_layout: None,
+            plan_streaming: None,
         }
     }
 
@@ -644,6 +645,10 @@ pub struct Settings {
     /// The delta call's prompt-cache layout (decision 0100): plan block in
     /// id order, marked for a provider that takes marks. Off by default.
     pub cache_layout: bool,
+    /// Start the first contract of a streaming plan as soon as its object is
+    /// complete (decision 0100). On by default; the file always records the
+    /// choice so the command line agrees with the app.
+    pub plan_streaming: bool,
     /// The routes declared in Settings > Providers: provider, model and model
     /// kind, never a key. A project with no `.kgraf/run.json` runs on them; a
     /// run file outranks them. Each provider's key is read from its
@@ -674,6 +679,9 @@ impl Settings {
             zero_test_plans: self.zero_test_plans.then_some(true),
             concurrent_planner: self.concurrent_planner.then_some(true),
             cache_layout: self.cache_layout.then_some(true),
+            // Always set: on is the app's default, and an off choice must
+            // reach the run as an off, not as an unset.
+            plan_streaming: Some(self.plan_streaming),
             ..self.limits.user_limits()
         }
     }
@@ -706,6 +714,7 @@ impl Default for Settings {
             zero_test_plans: false,
             concurrent_planner: false,
             cache_layout: false,
+            plan_streaming: true,
             routes: Vec::new(),
         }
     }
@@ -804,6 +813,8 @@ struct SettingsFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     concurrent_planner: Option<bool>,
     cache_layout: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_streaming: Option<bool>,
     /// `[[routes]]`: provider, model and kind per route. No key field exists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     routes: Vec<kgraf_host::user_routes::UserRoute>,
@@ -876,6 +887,7 @@ impl Settings {
         settings.zero_test_plans = user.zero_test_plans.unwrap_or(false);
         settings.concurrent_planner = user.concurrent_planner.unwrap_or(false);
         settings.cache_layout = user.cache_layout.unwrap_or(false);
+        settings.plan_streaming = user.plan_streaming.unwrap_or(true);
         settings.limits = RunLimitSliders::from_user_limits(user);
         if let Some(a) = file.appearance {
             settings.appearance = a;
@@ -971,6 +983,7 @@ impl Settings {
             zero_test_plans: self.zero_test_plans.then_some(true),
             concurrent_planner: self.concurrent_planner.then_some(true),
             cache_layout: self.cache_layout.then_some(true),
+            plan_streaming: Some(self.plan_streaming),
             routes: self.routes.clone(),
         };
         toml::to_string(&file).map_err(|e| ShellError::Config(e.to_string()))
@@ -1561,6 +1574,33 @@ mod tests {
         assert!(!Settings::default().cache_layout, "off by default");
     }
 
+    /// Plan streaming: on by default; the choice round-trips through the
+    /// file the command line reads and reaches every run the app starts,
+    /// off included.
+    #[test]
+    fn the_plan_streaming_toggle_defaults_on_round_trips_and_reaches_the_run_limits() {
+        let fresh = Settings::from_toml_str("").expect("valid");
+        assert!(fresh.plan_streaming, "on by default");
+        assert_eq!(fresh.run_limits().plan_streaming, Some(true));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.toml");
+        let off = Settings {
+            plan_streaming: false,
+            ..Settings::default()
+        };
+        off.save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let user = kgraf_host::limits::UserLimits::from_toml_str(&text).expect("host reads it");
+        assert_eq!(user.plan_streaming, Some(false));
+        let loaded = Settings::load(&path).expect("load");
+        assert!(!loaded.plan_streaming);
+        assert_eq!(loaded.run_limits().plan_streaming, Some(false));
+        Settings::default().save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let user = kgraf_host::limits::UserLimits::from_toml_str(&text).expect("host reads it");
+        assert_eq!(user.plan_streaming, Some(true), "the command line agrees");
+    }
+
     /// The concurrent-planner toggle: off and absent from a saved file by
     /// default; on, it round-trips through the file the command line reads
     /// and reaches every run the app starts.
@@ -1669,7 +1709,14 @@ mod tests {
         assert!(back.limits.worker_max_tokens.follows_default());
         // The command line reads the same file with the host's reader.
         let user = kgraf_host::limits::UserLimits::load(&path).expect("cli read");
-        assert_eq!(user, back.limits.user_limits());
+        // The file also records plan streaming, which the sliders do not carry.
+        assert_eq!(
+            user,
+            kgraf_host::limits::UserLimits {
+                plan_streaming: Some(true),
+                ..back.limits.user_limits()
+            }
+        );
         assert_eq!(user.rounds, Some(60));
         assert_eq!(user.max_checkpoints, Some(3));
         assert_eq!(user.planner_max_tokens, Some(65_536));

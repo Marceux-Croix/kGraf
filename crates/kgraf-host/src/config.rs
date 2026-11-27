@@ -262,6 +262,11 @@ pub struct RunConfig {
     /// setting, then off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_layout: Option<bool>,
+    /// The first contract of a streaming plan starts before the plan ends
+    /// (decision 0100, `--plan-streaming` / `--no-plan-streaming`). Unset
+    /// takes the user's `plan_streaming` setting, then off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_streaming: Option<bool>,
     /// Interactive priority on a shared local server (decision 0100, section
     /// 3; `--local-priority` / `--no-local-priority`): while a user's call
     /// runs, new worker rounds on the local server wait, and with 5 or more
@@ -492,6 +497,7 @@ impl RunConfig {
             zero_test_plans: None,
             concurrent_planner: None,
             cache_layout: None,
+            plan_streaming: None,
             local_priority: None,
             local_slots: None,
             prompt_cache_key_routes: Vec::new(),
@@ -665,6 +671,9 @@ impl RunConfig {
         }
         if unset("cache_layout") {
             self.cache_layout = self.cache_layout.or(user.cache_layout);
+        }
+        if unset("plan_streaming") {
+            self.plan_streaming = self.plan_streaming.or(user.plan_streaming);
         }
         // Scope by scope: a scope the file sets wins, one it leaves out takes
         // the user's setting (decision 0098).
@@ -1677,6 +1686,7 @@ mod tests {
             zero_test_plans: Some(true),
             concurrent_planner: Some(true),
             cache_layout: None,
+            plan_streaming: None,
             ..Default::default()
         };
         let c = RunConfig::load_with(dir.path(), &path, &opt_in).expect("load");
@@ -1719,6 +1729,23 @@ mod tests {
         .expect("write");
         let c = RunConfig::load_with(dir.path(), &path, &layout).expect("load");
         assert_eq!(c.cache_layout, Some(false), "the run file wins");
+        // Plan streaming: same order.
+        std::fs::write(&path, r#"{"routes": ["kimi:model"], "prices": "p.json"}"#).expect("write");
+        let streaming = crate::limits::UserLimits {
+            plan_streaming: Some(true),
+            ..Default::default()
+        };
+        let c = RunConfig::load(dir.path(), &path).expect("load");
+        assert_eq!(c.plan_streaming, None);
+        let c = RunConfig::load_with(dir.path(), &path, &streaming).expect("load");
+        assert_eq!(c.plan_streaming, Some(true));
+        std::fs::write(
+            &path,
+            r#"{"routes": ["kimi:model"], "prices": "p.json", "plan_streaming": false}"#,
+        )
+        .expect("write");
+        let c = RunConfig::load_with(dir.path(), &path, &streaming).expect("load");
+        assert_eq!(c.plan_streaming, Some(false), "the run file wins");
         std::fs::write(
             &path,
             r#"{"routes": ["kimi:model"], "prices": "p.json", "plan": "small"}"#,
@@ -1752,6 +1779,7 @@ mod tests {
             zero_test_plans: None,
             concurrent_planner: None,
             cache_layout: None,
+            plan_streaming: None,
         };
         std::fs::write(
             &path,

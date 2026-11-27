@@ -135,6 +135,9 @@ pub struct OrchestrateArgs {
     pub concurrent_planner: bool,
     /// `--cache-layout` over the `cache_layout` user setting (decision 0100).
     pub cache_layout: bool,
+    /// `--plan-streaming` over the `plan_streaming` user setting (decision
+    /// 0100): the first contract starts while the plan streams.
+    pub plan_streaming: bool,
     /// `--local-priority`: hold worker rounds on a shared local server while
     /// the user's call runs. Off unless the flag is given.
     pub local_priority: bool,
@@ -184,6 +187,7 @@ fn run_config(root: &Path, args: &OrchestrateArgs) -> RunConfig {
         zero_test_plans: args.zero_test_plans.then_some(true),
         concurrent_planner: args.concurrent_planner.then_some(true),
         cache_layout: args.cache_layout.then_some(true),
+        plan_streaming: args.plan_streaming.then_some(true),
         local_priority: args.local_priority.then_some(true),
         local_slots: args.local_slots,
         prompt_cache_key_routes: Vec::new(),
@@ -2001,6 +2005,7 @@ mod tests {
             zero_test_plans: false,
             concurrent_planner: false,
             cache_layout: false,
+            plan_streaming: false,
             local_priority: false,
             local_slots: None,
             edits: Default::default(),

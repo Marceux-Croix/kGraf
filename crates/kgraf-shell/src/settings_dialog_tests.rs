@@ -393,7 +393,14 @@ type ReadLimit = fn(&kgraf_host::limits::UserLimits) -> Option<u64>;
 #[test]
 fn each_run_limit_slider_reaches_the_shared_value() {
     let mut f = open(SettingsTab::Runs, None);
-    assert_eq!(f.shared.get(), kgraf_host::limits::UserLimits::default());
+    // Untouched settings set only what is on by default: plan streaming.
+    assert_eq!(
+        f.shared.get(),
+        kgraf_host::limits::UserLimits {
+            plan_streaming: Some(true),
+            ..kgraf_host::limits::UserLimits::default()
+        }
+    );
     let read: [(&str, ReadLimit); 6] = [
         ("rounds", |u| u.rounds.map(u64::from)),
         ("max_checkpoints", |u| u.max_checkpoints.map(u64::from)),

@@ -104,6 +104,10 @@ mod plan;
 mod plan_chain;
 mod plan_repo;
 mod plan_shapes;
+mod plan_stream;
+#[cfg(test)]
+mod plan_stream_tests;
+mod plan_tap;
 mod planner_budget;
 pub mod planner_context;
 mod port;
@@ -127,6 +131,9 @@ mod spawn_failure;
 mod speculation;
 mod starter;
 mod store;
+mod stream_start;
+#[cfg(test)]
+mod stream_start_tests;
 mod stub_land;
 mod subagent_tool;
 pub mod templates;
@@ -221,6 +228,7 @@ pub use plan::{
     parse_grounding, parse_plan, parse_verdicts, sanitize_id, sanitize_interfaces, sanitize_plan,
     valid_write_path, validate_plan, validate_plan_with,
 };
+pub use plan_tap::{PlanTap, TapEvent};
 pub use port::{InboundKind, InboundMessage, MessagePort, OutboundReply, PortError, UntrustedText};
 pub use question_route::{
     DecisionMethod, ModelQuestionClassifier, ModelRouteAnswerer, OfferResolution,

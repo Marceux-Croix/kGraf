@@ -2060,7 +2060,14 @@ mod tests {
         );
         let shared = kgraf_host::limits::SharedLimits::default();
         app.use_run_limits(shared.clone());
-        assert_eq!(shared.get(), kgraf_host::limits::UserLimits::default());
+        // Untouched settings set only what is on by default: plan streaming.
+        assert_eq!(
+            shared.get(),
+            kgraf_host::limits::UserLimits {
+                plan_streaming: Some(true),
+                ..kgraf_host::limits::UserLimits::default()
+            }
+        );
         app.settings.limits.rounds.set_by_user(77);
         app.settings.limits.window.set_by_user(64_000);
         app.settings.limits.max_checkpoints.set_by_user(1);

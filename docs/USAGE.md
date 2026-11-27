@@ -171,6 +171,7 @@ overwrites a node you changed.
 | `--zero-test-plans`, `--no-zero-test-plans` | off | Apply the zero-test rule of [Small requests](#small-requests) to every contract. Also the run file key `zero_test_plans` and the `zero_test_plans` user setting. |
 | `--concurrent-planner`, `--no-concurrent-planner` | off | Run the planner calls a contract waits on before it starts (an interface's handshake, its stub land, its consumers' tests, a re-grounding) beside the run: other contracts keep verifying, merging and starting meanwhile, and the contract that needs the answer waits for it. Off, the run waits for each such call, as before. The first plan is made the same way either way. Also the run file key `concurrent_planner`, the `concurrent_planner` user setting (Settings > General > "Keep work moving during planner calls" in the app). |
 | `--cache-layout`, `--no-cache-layout` | off | A change to a finished run sends its plan block in contract id order and marks it for the provider's prompt cache where the route takes marks and a read can still come, with the run's cache key. See [Change a run](#change-a-run). Also the run file key `cache_layout` and the `cache_layout` user setting (Settings > General). |
+| `--plan-streaming`, `--no-plan-streaming` | off (on in the app) | While the first plan streams, start its first contract that depends on nothing as soon as the planner has written it. See [Start work while the plan streams](#start-work-while-the-plan-streams). Also the run file key `plan_streaming` and the `plan_streaming` user setting (Settings > General > "Start work while the plan streams", on by default). |
 | `--check-timeout SECS`, `--check-compile-timeout SECS` | 600, 600 | Limits for one contract-check test run and compile. |
 | `--keep-worktrees` | off | Keep every worker's worktree and build output. |
 | `--interactive` | off | Read notes and `?` status questions from stdin during the run, and answer a change's ask with y or n. A note is acknowledged as soon as it is saved, and a status question answered, even while the run waits on a planner call. |
@@ -485,6 +486,55 @@ The trace records each step as a `triage` event (`decision` with the time from t
 `asked`, `answer`, `early_start`, `merge_held`, `early_cancelled`, `fallback`, `lost`). The
 dispatch of a small request is measured from the request's receipt (`small_request_dispatch`,
 or `triage_dispatch` when the triage call decided it).
+
+### Start work while the plan streams
+
+The first plan is the longest planner call of a run. With `--plan-streaming` (on by default in the
+app), kGraf reads the plan while it arrives and starts the first contract that is ready, before the
+rest of the plan has been written. The contract is the first one that:
+
+- has no `depends_on`,
+- is not projected to need a split,
+- writes no file that a contract before it writes,
+- has a worker slot free, and
+- is written while the call is predicted to last longer than kGraf's dispatch (1.5 s). The prediction
+  is the route's measured `decompose` time, else 25 s for a hosted route and 90 s for a local one.
+
+Only one contract starts this way. Each condition that is not met is in the trace as a notice that
+starts with `plan streaming:`, with its reason.
+
+What the early contract can and cannot do:
+
+- It merges only after the whole plan is accepted. It may finish its work meanwhile.
+- A later contract that writes the same file waits for its lease, as any contract does.
+- When the finished plan holds the contract exactly as it was written, it stays. When the plan
+  changes it, merges it with another contract (two contracts that write one file and are checked by
+  one test), or drops it, the worker is stopped, its worktree and leases are released, and the cut
+  is counted. A plan that is refused and asked again is judged the same way when the new plan
+  arrives, so the contract keeps running meanwhile.
+- Merging a chain of contracts that wait on each other leaves it out: the contracts after it merge
+  among themselves.
+- The contract must pass the rules the finished plan passes at intake (valid write paths, known
+  route and tools, a check that can fail). A contract that fails them does not start early.
+- Only one contract starts per plan, also after a re-ask and after a run is stopped and resumed.
+- If you turn plan review on while the plan streams, the early contract is stopped when the plan
+  arrives (not counted as a cut) and the whole plan is shown for review.
+- It is off when plan review is on, when the planner may call model tools, and for a plan that is
+  not the run's first (a split, a re-plan, a change).
+- It is off for a planner route with no recorded streamed exchange with the real service. Today
+  those are `anthropic` and `ollama` (table "Streamed calls" in
+  [MODEL-SUPPORT.md](MODEL-SUPPORT.md)). On any other route the plan is one complete call, and a
+  notice that starts with `plan streaming:` says why.
+- Past one cut in four starts on a planner route (at least four starts), the route plans as before.
+
+It is off for benchmarks: every benchmark driver passes `--no-plan-streaming`. Precedence is the
+same as for [early start](#small-requests): the flag, then the run file (`plan_streaming` in
+`.kgraf/run.json`), then the user setting (`plan_streaming` in `settings.toml`), then off.
+
+The app and the command line share `settings.toml`. Each time the app saves its settings it writes
+`plan_streaming` (true unless you switched it off), so after one save in the app, command-line
+runs and scheduled runs read the setting as on. Pass `--no-plan-streaming`, or set the key to
+`false` in `settings.toml`, for a run that must not start work early.
 
 ### Resume and stop
 

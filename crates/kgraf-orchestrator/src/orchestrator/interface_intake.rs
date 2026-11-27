@@ -125,6 +125,11 @@ impl RunLoop {
             let refusal = match self.decompose_once(&request, note_ids).await {
                 Ok(None) => return Ok(None),
                 Ok(Some(mut specs)) => {
+                    // A contract started while the plan streamed is judged
+                    // against the plan only once the plan is accepted (after
+                    // this loop): an answer that is asked again must not cut
+                    // it. A split's children are not the plan: their local ids
+                    // can repeat its.
                     // The plan against the repository as it is now (an
                     // unwritten scaffold file, a workspace its acceptance
                     // builds before its members exist). A split's children
@@ -151,6 +156,16 @@ impl RunLoop {
                             break specs;
                         }
                         let reason = crate::plan::single_test_reason(&groups);
+                        // A started contract in a group is merged into it:
+                        // it is cut, and the merge follows with no re-ask.
+                        if outer.is_empty()
+                            && let Some(id) = self.streamed_id().map(str::to_owned)
+                            && groups.iter().any(|g| g.ids.contains(&id))
+                        {
+                            self.cut_streamed("it shares its files and test with another contract")
+                                .await?;
+                            shared_refused = true;
+                        }
                         if shared_refused || last_ask {
                             let (merged, notices) = crate::plan::merge_groups(specs, &groups);
                             // A merge can join a dependency cycle through a contract
@@ -210,8 +225,22 @@ impl RunLoop {
         };
         self.note_shape_changes(&specs).await?;
         // A straight chain is one contract before any interface is derived
-        // (`chain_collapse.rs`).
-        let specs = self.collapse_chains(specs, outer).await?;
+        // (`chain_collapse.rs`). A contract started while the plan streamed
+        // is never absorbed: its successors collapse among themselves.
+        if outer.is_empty() {
+            self.reconcile_streamed(&specs).await?;
+        }
+        let specs = match self.streamed_id().map(str::to_owned) {
+            Some(id) if outer.is_empty() && specs.iter().any(|s| s.id == id) => {
+                let (head, rest): (Vec<_>, Vec<_>) = specs.into_iter().partition(|s| s.id == id);
+                let external: BTreeSet<String> = BTreeSet::from([id]);
+                let mut rest = self.collapse_chains_with(rest, outer, &external).await?;
+                let mut specs = head;
+                specs.append(&mut rest);
+                specs
+            }
+            _ => self.collapse_chains(specs, outer).await?,
+        };
         // One contract binds nothing, unless it is a split's, whose interface
         // may bind the plan's other contracts.
         if !request.interfaces || (specs.len() < 2 && outer.is_empty()) {
@@ -377,6 +406,41 @@ impl RunLoop {
         })
     }
 
+    /// The rules an accepted contracts answer meets at intake: the plan's own
+    /// validation, a plan that writes nothing, and each contract's own check
+    /// (decision 0100: one that checks nothing, or that the user's permissions
+    /// would not run, is refused and asked again). One place, so a contract
+    /// started while the plan streams is judged by the same rules as the plan
+    /// it is part of.
+    pub(super) fn intake_rules(&self, specs: &[ContractSpec]) -> Result<(), PlanError> {
+        validate_plan_with(
+            specs,
+            &BTreeSet::new(),
+            &self.roster(),
+            &self.tools(),
+            self.config.max_contracts_per_plan,
+            self.bypass_git_files(),
+        )?;
+        if let Some(refusal) = crate::plan::writeless_refusal(specs) {
+            return Err(refusal);
+        }
+        if self.config.own_checks {
+            let settings = self.perms.control.settings();
+            if let Some(why) = specs
+                .iter()
+                .filter_map(|s| s.check.as_deref().map(|c| (s, c)))
+                .find_map(|(s, c)| {
+                    let writes: Vec<String> = s.writes.iter().map(|w| w.path.clone()).collect();
+                    crate::shortfall::check_refusal(c, &writes, &settings)
+                        .map(|why| format!("contract `{}`: {why}", s.id))
+                })
+            {
+                return Err(PlanError::Invalid(why));
+            }
+        }
+        Ok(())
+    }
+
     /// One ask of the contracts call, checked against the plan rules.
     async fn decompose_once(
         &mut self,
@@ -415,13 +479,24 @@ impl RunLoop {
         // A stop ends the ask: dropping the call leaves its ledger row
         // unreconciled (it may have billed), the hold is settled whole, and
         // the loop ends as stopped. Nothing of the answer is used.
-        let stop = self.stop_token.clone();
         let asked_at = self.now();
         let asked = std::time::Instant::now();
         self.publish_planning(Some("decompose"));
-        let out =
-            super::planner_tasks::cut_by_stop(&stop, self.s.decomposer.decompose(request)).await;
+        // Streamed for a fresh plan when the gate allows: a contract that
+        // closes while the call is out may start (`plan_stream_hooks.rs`).
+        let out = self.ask_decompose(request).await;
         self.publish_planning(None);
+        // An error here comes before the request is sent (the route's record,
+        // a trace write): the call billed nothing, so its hold settles at
+        // zero, here, never left to the run's end.
+        let out = match out {
+            Ok(out) => out,
+            Err(e) => {
+                self.settle_model_tool_calls()?;
+                self.settle_call(reservation, Some(&[]))?;
+                return Err(e);
+            }
+        };
         self.planner_budget
             .record(u64::try_from(self.now() - asked_at).unwrap_or(0));
         let Some(out) = out else {
@@ -476,35 +551,7 @@ impl RunLoop {
                 for r in repairs {
                     self.intake_notice(kgraf_secrets::scrub_persist_owned(r));
                 }
-                validate_plan_with(
-                    &specs,
-                    &BTreeSet::new(),
-                    &self.roster(),
-                    &self.tools(),
-                    self.config.max_contracts_per_plan,
-                    self.bypass_git_files(),
-                )?;
-                if let Some(refusal) = crate::plan::writeless_refusal(&specs) {
-                    return Err(refusal.into());
-                }
-                // A contract's own check is judged at intake (decision
-                // 0100): one that checks nothing, or that the user's
-                // permissions would not run, is refused and asked again.
-                if self.config.own_checks {
-                    let settings = self.perms.control.settings();
-                    if let Some(why) = specs
-                        .iter()
-                        .filter_map(|s| s.check.as_deref().map(|c| (s, c)))
-                        .find_map(|(s, c)| {
-                            let writes: Vec<String> =
-                                s.writes.iter().map(|w| w.path.clone()).collect();
-                            crate::shortfall::check_refusal(c, &writes, &settings)
-                                .map(|why| format!("contract `{}`: {why}", s.id))
-                        })
-                    {
-                        return Err(PlanError::Invalid(why).into());
-                    }
-                }
+                self.intake_rules(&specs)?;
                 Ok(Some(specs))
             }
             Err(e) => {

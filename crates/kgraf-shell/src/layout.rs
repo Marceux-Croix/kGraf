@@ -3238,6 +3238,18 @@ impl ShellApp {
              the write cost paid.",
             &mut self.settings.cache_layout,
         );
+        ui.add_space(8.0);
+        settings_rows::toggle(
+            ui,
+            p,
+            "Start work while the plan streams",
+            "On by default. On: the first contract that depends on nothing starts as soon as \
+             the planner has written it, before the rest of the plan arrives; its work merges \
+             only after the whole plan is accepted, and kGraf cuts it if the plan turns out \
+             to conflict with it. Off: no worker starts until the whole plan has arrived. \
+             It has no effect when plan review is on.",
+            &mut self.settings.plan_streaming,
+        );
     }
 
     /// Runs: everything a run the app starts takes from Settings. A change

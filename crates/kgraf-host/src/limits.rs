@@ -66,6 +66,9 @@ pub const KEY_CONCURRENT_PLANNER: &str = "concurrent_planner";
 /// block in id order, marked for the provider's prompt cache (decision
 /// 0100). Unset is off.
 pub const KEY_CACHE_LAYOUT: &str = "cache_layout";
+/// `settings.toml` key: whether the first contract of a streaming plan
+/// starts before the plan ends (decision 0100). Unset is off.
+pub const KEY_PLAN_STREAMING: &str = "plan_streaming";
 
 /// Slider bounds (inclusive).
 pub const ROUNDS_BOUNDS: (u32, u32) = (4, 200);
@@ -127,6 +130,9 @@ pub struct UserLimits {
     pub concurrent_planner: Option<bool>,
     /// Not a limit: the delta call's prompt-cache layout (decision 0100).
     pub cache_layout: Option<bool>,
+    /// Not a limit: start the first contract while the plan streams
+    /// (decision 0100).
+    pub plan_streaming: Option<bool>,
 }
 
 /// `settings.toml` table: the reasoning level of each model call (decision
@@ -209,6 +215,7 @@ impl UserLimits {
             zero_test_plans: read_bool_key(&table, KEY_ZERO_TEST_PLANS)?,
             concurrent_planner: read_bool_key(&table, KEY_CONCURRENT_PLANNER)?,
             cache_layout: read_bool_key(&table, KEY_CACHE_LAYOUT)?,
+            plan_streaming: read_bool_key(&table, KEY_PLAN_STREAMING)?,
         })
     }
 
@@ -301,6 +308,8 @@ pub struct ResolvedLimits {
     /// Off by default.
     pub concurrent_planner: (bool, Source),
     pub cache_layout: (bool, Source),
+    /// Off by default.
+    pub plan_streaming: (bool, Source),
 }
 
 impl ResolvedLimits {
@@ -343,6 +352,7 @@ impl ResolvedLimits {
             zero_test_plans: pick(flags.zero_test_plans, user.zero_test_plans, false),
             concurrent_planner: pick(flags.concurrent_planner, user.concurrent_planner, false),
             cache_layout: pick(flags.cache_layout, user.cache_layout, false),
+            plan_streaming: pick(flags.plan_streaming, user.plan_streaming, false),
         }
     }
 
@@ -814,5 +824,28 @@ mod tests {
         let flag = ResolvedLimits::resolve(&flags, &user, 30);
         assert_eq!(flag.small(), SmallRequestConfig::default());
         assert_eq!(flag.plan_mode.1, Source::Flag);
+    }
+
+    /// Plan streaming resolves as early start does: the flag, then the user
+    /// setting, then off; the settings file reads it and refuses a non-boolean.
+    #[test]
+    fn plan_streaming_resolves_flag_then_setting_then_default() {
+        let user = UserLimits::from_toml_str("plan_streaming = true\n").expect("read");
+        assert_eq!(user.plan_streaming, Some(true));
+        assert!(UserLimits::from_toml_str("plan_streaming = \"yes\"").is_err());
+        let none = ResolvedLimits::resolve(&UserLimits::default(), &UserLimits::default(), 30);
+        assert_eq!(none.plan_streaming, (false, Source::Default));
+        let setting = ResolvedLimits::resolve(&UserLimits::default(), &user, 30);
+        assert_eq!(setting.plan_streaming, (true, Source::Setting));
+        let off = UserLimits {
+            plan_streaming: Some(false),
+            ..UserLimits::default()
+        };
+        let flag = ResolvedLimits::resolve(&off, &user, 30);
+        assert_eq!(
+            flag.plan_streaming,
+            (false, Source::Flag),
+            "the flag outranks the user setting"
+        );
     }
 }

@@ -596,6 +596,12 @@ impl Host {
             zero_test_plans: config.zero_test_plans.unwrap_or(false),
             concurrent_planner: config.concurrent_planner.unwrap_or(false),
             cache_layout: config.cache_layout.unwrap_or(false),
+            plan_streaming: config.plan_streaming.unwrap_or(false),
+            // Streamed only where a live streamed exchange is recorded.
+            plan_stream_route: planner.route.clone(),
+            plan_stream_route_recorded: crate::stream_route::streamable(&planner.route, |k| {
+                std::env::var(k).ok()
+            }),
             ..OrchestratorConfig::default()
         };
         // Decision 0075: loaded once here, so a malformed store fails loud at
@@ -1058,6 +1064,16 @@ impl Host {
         self
     }
 
+    /// Whether plan streaming may read the planner's stream on this host's
+    /// planner route, for a test.
+    #[cfg(test)]
+    pub(crate) fn plan_stream_route_recorded(&self) -> (String, bool) {
+        (
+            self.orchestrator_config.plan_stream_route.clone(),
+            self.orchestrator_config.plan_stream_route_recorded,
+        )
+    }
+
     /// Retries a contract gets after its first failed attempt, for a test
     /// that needs more than the default one.
     #[cfg(test)]
@@ -1118,6 +1134,10 @@ impl Host {
         }
         self.local_endpoints
             .insert(route.to_owned(), base_url.to_owned());
+        // The recorded streamed exchange covers the catalog endpoint only.
+        if self.orchestrator_config.plan_stream_route == route {
+            self.orchestrator_config.plan_stream_route_recorded = false;
+        }
         Ok(self)
     }
 
