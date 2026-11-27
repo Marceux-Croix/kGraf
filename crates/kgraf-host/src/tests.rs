@@ -2633,13 +2633,19 @@ async fn an_escaped_cpu_spinning_gate_command_is_stopped_by_the_cpu_limit() {
     let marker = live.root().join("escaped.pid");
     // The real interpreter, resolved outside the sandbox: the macOS
     // `/usr/bin/python3` shim runs `xcrun` on every start.
-    let python = std::process::Command::new("python3")
+    // The lookup starts nothing when only the shim is present, so the test
+    // never opens the developer-tools install dialog; it skips instead.
+    let Some(probe) = crate::python_probe::resolve("python3") else {
+        eprintln!("skipped: no python3 interpreter that starts without the tools dialog");
+        return;
+    };
+    let python = std::process::Command::new(&probe)
         .args(["-c", "import sys; print(sys.executable)"])
         .output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
         .filter(|p| !p.is_empty() && !p.contains('\''))
-        .unwrap_or_else(|| "python3".to_owned());
+        .unwrap_or_else(|| probe.display().to_string());
     // The child renames its pid file into place, so the parent (and the test)
     // never read a partial one.
     let script = format!(
@@ -7682,6 +7688,10 @@ mod check_inputs;
 #[cfg(unix)]
 #[path = "check_network_tests.rs"]
 mod check_network;
+
+#[cfg(unix)]
+#[path = "gate_surface_tests.rs"]
+mod gate_surface;
 
 #[cfg(unix)]
 #[path = "dependents_tests.rs"]

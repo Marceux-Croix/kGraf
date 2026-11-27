@@ -126,7 +126,13 @@ impl Reducible for Block<'_> {
 
     fn as_observation(&self) -> Option<&str> {
         match self.content.as_ref() {
-            Content::ToolResult { content, .. } => Some(content),
+            // A skill's instructions are never masked: the skill restricts the
+            // worker for the rest of the run, and the worker needs to read why.
+            Content::ToolResult { content, .. }
+                if !kgraf_session::skills::is_skill_activation(content) =>
+            {
+                Some(content)
+            }
             _ => None,
         }
     }
@@ -168,6 +174,9 @@ impl ObservationMasker for SessionMasker {
     }
 
     fn hides_result(&self, output: &str, is_error: bool) -> bool {
+        if kgraf_session::skills::is_skill_activation(output) {
+            return false;
+        }
         // The library's rule (`reduce`): masked only where the placeholder
         // costs fewer tokens than the result. An error keeps an `ERROR: `
         // prefix on its placeholder (`Block::masked`).
@@ -342,6 +351,29 @@ mod tests {
         let b = bodies(&masked);
         assert!(b[..8].iter().all(|body| body == masker.placeholder()));
         assert!(b[8..].iter().all(|body| body.starts_with("a line")));
+    }
+
+    #[test]
+    fn a_skill_activation_result_is_never_masked_but_old_results_around_it_are() {
+        let body = format!(
+            "Skill `review` (version abc) is active. It does not restrict your tools.\n\
+             <skill_instructions skill=\"review\" hash=\"abc123\">\n{}\n</skill_instructions>",
+            "step\n".repeat(50)
+        );
+        let mut messages = transcript(9, 3);
+        messages[2] = Message {
+            role: Role::User,
+            content: vec![Content::ToolResult {
+                tool_use_id: "t0".into(),
+                content: body.clone(),
+                is_error: false,
+            }],
+        };
+        let masker = SessionMasker::default();
+        assert!(!masker.hides_result(&body, false));
+        let b = bodies(&masker.mask(&messages));
+        assert_eq!(b[0], body, "the skill body stays readable");
+        assert!(b[1..4].iter().all(|x| x == masker.placeholder()));
     }
 
     #[test]

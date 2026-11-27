@@ -29,6 +29,11 @@
 //! - `Name(prefix*)`: calls whose subject starts with `prefix`.
 //! - `Name(exact)`: calls whose subject equals `exact`.
 //!
+//! The shell tool's subject is its argv as a JSON array; a scope compares against
+//! the arguments, never the raw JSON text (`scope_admits`). A Claude Code tool
+//! name (`Bash`) is not a tool name here: activation refuses it and names the
+//! real tool (`shell`), per decision 0053.
+//!
 //! A scoped pattern against a tool that reports no subject refuses. A shell tool
 //! must therefore report a subject only for a command it has parsed as simple; for
 //! a compound command (`git status && rm -rf x`) it must report `None`, or a
@@ -318,10 +323,45 @@ impl ToolPattern {
         match (&self.scope, subject) {
             (Scope::Any, _) => true,
             (_, None) => false,
-            (Scope::Exact(e), Some(s)) => s == e,
-            (Scope::Prefix(p), Some(s)) => s.starts_with(p.as_str()),
-            (Scope::WordPrefix(p), Some(s)) => word_boundary_prefix(s, p),
+            (scope, Some(s)) => scope_admits(scope, s),
         }
+    }
+}
+
+/// A tool subject as an argument vector, when the tool reports one: the shell
+/// tool's subject is the JSON array of its argv, not a command line.
+fn argv_subject(subject: &str) -> Option<Vec<String>> {
+    if !subject.starts_with('[') {
+        return None;
+    }
+    serde_json::from_str::<Vec<String>>(subject).ok()
+}
+
+/// Whether a non-`Any` `scope` admits `subject`. A shell subject is an argv
+/// array: a word-prefix scope compares whole leading arguments, so `git status`
+/// admits `["git","status"]` and not `["git status"]` (a program of that odd
+/// name). The other scopes compare against the arguments joined by single
+/// spaces, and refuse when the program name holds whitespace.
+fn scope_admits(scope: &Scope, subject: &str) -> bool {
+    let Some(argv) = argv_subject(subject) else {
+        return match scope {
+            Scope::Any => true,
+            Scope::Exact(e) => subject == e,
+            Scope::Prefix(p) => subject.starts_with(p.as_str()),
+            Scope::WordPrefix(p) => word_boundary_prefix(subject, p),
+        };
+    };
+    match scope {
+        Scope::Any => true,
+        Scope::WordPrefix(p) => {
+            let words: Vec<&str> = p.split_whitespace().collect();
+            !words.is_empty()
+                && argv.len() >= words.len()
+                && argv.iter().zip(&words).all(|(a, w)| a == w)
+        }
+        _ if argv.first().is_none_or(|a| a.contains(char::is_whitespace)) => false,
+        Scope::Exact(e) => argv.join(" ") == *e,
+        Scope::Prefix(p) => argv.join(" ").starts_with(p.as_str()),
     }
 }
 
@@ -817,6 +857,13 @@ restricts you to those tools for the rest of the run: a call to any other tool i
 /// ([`recorded_hash`]).
 const INSTRUCTIONS_TAG: &str = "<skill_instructions skill=\"";
 
+/// Whether `output` is the result of activating a skill. The worker's observation
+/// masking never hides one: the skill's instructions must stay readable for as
+/// long as the skill restricts the worker.
+pub fn is_skill_activation(output: &str) -> bool {
+    output.starts_with("Skill `") && output.contains(INSTRUCTIONS_TAG)
+}
+
 /// The content hash an activation result of the `skill` tool names: the
 /// version of the skill that was activated. `None` when `output` is not such
 /// a result, or the value is not a hash (a transcript scrub replaced it).
@@ -1232,6 +1279,47 @@ mod tests {
             Err(SessionError::ToolRefused { ref skill, .. }) if skill == "b"
         ));
         assert!(policy.check(&edit, None).is_ok());
+    }
+
+    /// The shell tool reports its argv as a JSON array. A scoped pattern must
+    /// compare against the arguments, not the raw JSON text.
+    #[test]
+    fn a_scoped_pattern_matches_the_shell_tools_argv_subject() {
+        let shell = QualifiedName::builtin("shell").expect("name");
+        let git = ToolPattern::parse("shell(git:*)").expect("parse");
+        for ok in [r#"["git"]"#, r#"["git","status"]"#, r#"["git","log","-1"]"#] {
+            assert!(git.permits(&shell, Some(ok)), "{ok}");
+        }
+        for refused in [
+            r#"["gitk"]"#,
+            r#"["git status"]"#,
+            r#"["rm","-rf","git"]"#,
+            r#"[]"#,
+        ] {
+            assert!(!git.permits(&shell, Some(refused)), "{refused}");
+        }
+        let two_words = ToolPattern::parse("shell(git status:*)").expect("parse");
+        assert!(two_words.permits(&shell, Some(r#"["git","status","-s"]"#)));
+        assert!(!two_words.permits(&shell, Some(r#"["git","push"]"#)));
+        let exact = ToolPattern::parse("shell(cargo test)").expect("parse");
+        assert!(exact.permits(&shell, Some(r#"["cargo","test"]"#)));
+        assert!(!exact.permits(&shell, Some(r#"["cargo","test","--all"]"#)));
+        let prefix = ToolPattern::parse("shell(cargo t*)").expect("parse");
+        assert!(prefix.permits(&shell, Some(r#"["cargo","test"]"#)));
+        assert!(!prefix.permits(&shell, Some(r#"["cargo","build"]"#)));
+    }
+
+    #[test]
+    fn a_skill_activation_result_is_recognized_and_other_output_is_not() {
+        let catalog = SkillCatalog::from_skills([skill("review", None, false)]).expect("catalog");
+        let active = catalog
+            .activate("review", Invoker::Model)
+            .expect("activate");
+        assert!(is_skill_activation(&SkillTool::render(&active)));
+        assert!(!is_skill_activation("plain output"));
+        assert!(!is_skill_activation(
+            "a file quoting <skill_instructions skill=\"x\""
+        ));
     }
 
     #[test]

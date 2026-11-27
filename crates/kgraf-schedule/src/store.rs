@@ -271,16 +271,6 @@ impl ScheduleStore {
         if !has_column(&conn, "schedules", "last_seen_millis")? {
             conn.execute_batch("ALTER TABLE schedules ADD COLUMN last_seen_millis INTEGER")?;
         }
-        // Separate from `last_seen_millis` (a separate column): `last_seen` only ever advances
-        // to an occurrence that was actually decided on and claimed, so a schedule
-        // that has never yet fired (or whose policy just dropped an old occurrence)
-        // would otherwise measure its on-time gap from its own creation time forever.
-        // `last_evaluated_millis` advances on every tick regardless of outcome, purely
-        // as the "was this schedule looked at recently" heartbeat the on-time check
-        // needs; it is not used to decide which occurrence is due.
-        if !has_column(&conn, "schedules", "last_evaluated_millis")? {
-            conn.execute_batch("ALTER TABLE schedules ADD COLUMN last_evaluated_millis INTEGER")?;
-        }
         // the run a claimed occurrence actually
         // started under, so a caller (the CLI's `schedule list`) can sum its spend by
         // asking the ledger about that exact run id, instead of guessing one from
@@ -844,24 +834,6 @@ impl ScheduleStore {
         Ok(())
     }
 
-    /// When this schedule was last ticked at all, regardless of outcome - the
-    /// on-time heartbeat, distinct from [`last_seen`](Self::last_seen). `None` before
-    /// the first tick ever.
-    pub fn last_evaluated_at(
-        &self,
-        schedule_id: &str,
-    ) -> Result<Option<DateTime<Utc>>, ScheduleError> {
-        self.register_schedule(schedule_id)?;
-        let millis: Option<i64> = self.conn.query_row(
-            "SELECT last_evaluated_millis FROM schedules WHERE schedule_id = ?1",
-            params![schedule_id],
-            |row| row.get(0),
-        )?;
-        millis
-            .map(|m| from_millis(m, "schedules.last_evaluated_millis"))
-            .transpose()
-    }
-
     /// Reads `last_seen`, lets `decide` turn it into an occurrence to claim (or
     /// `Ok(None)` to do nothing this tick), and - only if it decided to act -
     /// advances `last_seen` to exactly that occurrence and claims it, all inside one
@@ -1414,6 +1386,15 @@ mod tests {
 
     fn t(h: u32, m: u32, s: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 1, 1, h, m, s).unwrap()
+    }
+
+    /// On-time is judged from an occurrence's own due time, so the schema keeps no
+    /// per-tick heartbeat column that nothing writes.
+    #[test]
+    fn schedules_table_has_no_unwritten_heartbeat_column() {
+        let store = ScheduleStore::open_in_memory().unwrap();
+        assert!(!has_column(&store.conn, "schedules", "last_evaluated_millis").unwrap());
+        assert!(has_column(&store.conn, "schedules", "last_seen_millis").unwrap());
     }
 
     fn occurrence_claimant(

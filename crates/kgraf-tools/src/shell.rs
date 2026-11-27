@@ -1258,8 +1258,9 @@ impl Tool for ShellTool {
     /// repeat of this exact command:
     /// `kgraf_session::approval_store::PersistedAllowStore` refuses to
     /// construct a `Scope::Prefix` rule for this tool at all, requiring
-    /// `Scope::Exact` instead, and a skill's `Bash(git:*)`-style
-    /// `allowed-tools` pattern stops matching too. `None` means no rule can
+    /// `Scope::Exact` instead. A skill's `allowed-tools` scope such as
+    /// `shell(git:*)` still matches this argv by whole leading arguments; it
+    /// only narrows what the approval chain then decides. `None` means no rule can
     /// name the call, so it is asked about each time: an exact repeat of
     /// `python3 -c <code>` is safe only while nothing else changes, and a
     /// program that runs a script or a recipe file runs whatever that file

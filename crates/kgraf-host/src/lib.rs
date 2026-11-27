@@ -148,6 +148,7 @@ pub mod land;
 pub mod limits;
 mod local_version;
 pub mod migrate;
+mod python_probe;
 pub mod reasoning;
 pub mod rule_conflicts;
 mod scoped_check;

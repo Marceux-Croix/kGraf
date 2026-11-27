@@ -43,7 +43,13 @@ fn python_program() -> &'static str {
 
 /// Whether the interpreter can import pytest.
 pub fn pytest_importable() -> bool {
-    let mut cmd = std::process::Command::new(python_program());
+    // Resolved by lookup first: on macOS the system's `python3` is a shim
+    // that opens the developer-tools install dialog when the tools are
+    // absent, so it is never started then (`python_probe`).
+    let Some(program) = crate::python_probe::resolve(python_program()) else {
+        return false;
+    };
+    let mut cmd = std::process::Command::new(program);
     cmd.args(["-c", "import pytest"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -55,32 +61,8 @@ pub fn pytest_importable() -> bool {
 /// Whether `program` is an executable file in a folder of `PATH`. The gate
 /// runs with the host's `PATH`, so a tool that is not there fails the gate.
 pub(crate) fn on_path(program: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    let names: Vec<String> = if cfg!(windows) {
-        ["exe", "cmd", "bat"]
-            .iter()
-            .map(|ext| format!("{program}.{ext}"))
-            .collect()
-    } else {
-        vec![program.to_owned()]
-    };
-    std::env::split_paths(&path).any(|dir| {
-        names.iter().any(|n| {
-            let file = dir.join(n);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::metadata(&file)
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            }
-            #[cfg(not(unix))]
-            {
-                file.is_file()
-            }
-        })
-    })
+    std::env::var_os("PATH")
+        .is_some_and(|path| crate::python_probe::find_on_path(program, &path).is_some())
 }
 
 /// What gate discovery asks of the machine, injected so tests decide it.
