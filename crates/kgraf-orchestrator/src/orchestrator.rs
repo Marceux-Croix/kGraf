@@ -177,6 +177,8 @@ mod local_priority_hooks;
 // Spare-worktree claims written to the trace as they happen.
 mod spare_claims;
 pub use spare_claims::ClaimNotice;
+// Slice names that matched several nodes, noticed to the trace and the worker.
+mod slice_ambiguity;
 // Input taken in outside the loop and the snapshot the loop publishes
 // (decision 0100, section 4; `run_intake.rs`).
 mod intake_hooks;
@@ -214,7 +216,8 @@ struct SliceLookup {
     tokens: u64,
     /// Names that found none.
     missing: Vec<String>,
-    /// Notices for names that matched several nodes, which listed the candidates.
+    /// Notices for names that matched several nodes, none of which was given;
+    /// each lists the candidates.
     ambiguous: Vec<String>,
 }
 
@@ -4091,7 +4094,14 @@ impl RunLoop {
                 let node = match g.node(name)? {
                     Some(n) => Some(n),
                     None => match g.resolve_symbol_from(name, from.as_deref()) {
-                        Ok(found) => found.into_iter().next(),
+                        // One match is the symbol; several are a guess, so
+                        // none is given and the candidates are reported.
+                        Ok(mut found) if found.len() == 1 => found.pop(),
+                        Ok(found) if found.is_empty() => None,
+                        Ok(found) => {
+                            ambiguous.push(crate::slice_notice::ambiguity(name, &found));
+                            None
+                        }
                         // An unknown symbol is an empty lookup, traced below;
                         // so is a crate-relative name found in several crates
                         // with none chosen by `from`: giving one of them would
@@ -4103,19 +4113,7 @@ impl RunLoop {
                             match g.resolve_file_form(name) {
                                 Ok(mut found) if found.len() == 1 => found.pop(),
                                 Ok(found) => {
-                                    ambiguous.push(format!(
-                                        "graph lookup `{name}` matches {} nodes and none was \
-                                         given: {}",
-                                        found.len(),
-                                        found
-                                            .iter()
-                                            .map(|n| format!(
-                                                "{} ({}:{})",
-                                                n.qualified_name, n.path, n.start_line
-                                            ))
-                                            .collect::<Vec<_>>()
-                                            .join(", ")
-                                    ));
+                                    ambiguous.push(crate::slice_notice::ambiguity(name, &found));
                                     None
                                 }
                                 Err(kgraf_graph::GraphError::UnknownSymbol { .. }) => None,
@@ -4262,8 +4260,10 @@ impl RunLoop {
         &mut self,
         contract: OpenContract,
     ) -> Result<OpenContract, OrchestratorError> {
+        let mut ambiguous: Vec<String> = Vec::new();
         let (named_nodes, missing) = if !contract.slice_names.is_empty() {
             let found = self.lookup_slices(&contract.slice_names, contract.slice_from.clone())?;
+            ambiguous = found.ambiguous;
             (found.nodes, found.missing)
         } else if contract.slices.is_empty() || contract.slices_from_writes {
             (Vec::new(), Vec::new())
@@ -4282,6 +4282,7 @@ impl RunLoop {
                 gone.into_iter().map(|(n, _)| n.to_string()).collect(),
             )
         };
+        let contract = self.note_slice_ambiguities(contract, ambiguous).await?;
         // A hand-back's child holds to its cap whichever way the slices resolve.
         let named_nodes = self.cap_slices(&contract, named_nodes)?;
         // What the named slices resolved to last time: none when the recorded
@@ -7405,6 +7406,7 @@ impl RunLoop {
             + &self.interface_brief(&contract.contract)
             + &self.producer_rationale_brief(contract)
             + &refusal_brief(contract)
+            + &crate::slice_notice::slice_notice_brief(contract)
             + &self
                 .s
                 .verifier

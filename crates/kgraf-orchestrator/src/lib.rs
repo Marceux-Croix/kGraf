@@ -134,6 +134,7 @@ mod session_tools;
 mod shell_paths;
 mod shortfall;
 mod sizing;
+mod slice_notice;
 mod spawn_failure;
 mod speculation;
 mod starter;

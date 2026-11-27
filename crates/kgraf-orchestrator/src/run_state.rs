@@ -102,6 +102,10 @@ pub struct OpenContract {
     /// plan named. Counted apart in the run report.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slices_from_writes: bool,
+    /// Slice names that matched several nodes at the last dispatch, each with
+    /// its candidates. None of them was given; the worker's brief says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slice_ambiguities: Vec<String>,
     /// The most tokens of slices this contract is given, at every dispatch.
     /// Set on a hand-back's child, whose brief must start with room under the
     /// stop point (`handback_fit`); `None` for a planned contract.
@@ -405,6 +409,7 @@ impl OpenContract {
             slice_names: Vec::new(),
             slice_from: None,
             slices_from_writes: false,
+            slice_ambiguities: Vec::new(),
             slice_cap_tokens: None,
             tools: Vec::new(),
             route: None,

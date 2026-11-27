@@ -16,7 +16,8 @@ use support::*;
 
 const WINDOW: u64 = 200_000;
 const BUDGET: &str = "pub fn estimate_tokens(text: &str) -> u64 {\n    \
-                      if text.is_empty() { 0 } else { text.len().div_ceil(3) as u64 + 1 }\n}\n";
+                      if text.is_empty() { 0 } else { text.len().div_ceil(3) as u64 + 1 }\n}\n\
+                      pub fn twin() {}\n";
 
 fn plan(slices: serde_json::Value) -> String {
     json!({"contracts": [{
@@ -46,7 +47,7 @@ async fn run(
     std::fs::create_dir_all(dir.path().join("other")).expect("mkdir");
     std::fs::write(
         dir.path().join("other/budget.rs"),
-        "pub fn other_thing() {}\n",
+        "pub fn other_thing() {}\npub fn twin() {}\n",
     )
     .expect("write");
     {
@@ -188,6 +189,28 @@ async fn a_stem_shared_by_two_files_is_a_miss_that_names_both() {
             && n.contains("src/budget.rs")
             && n.contains("other/budget.rs")),
         "the candidates are traced: {names:?}"
+    );
+    assert_eq!(report.counters.slices_from_writes, 1);
+}
+
+/// A bare name defined in two files is not given to the worker as the first
+/// one: the candidates are traced, the worker's brief carries a notice, and the
+/// declared files' symbols stand in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bare_name_with_several_matches_is_noticed_to_the_trace_and_the_worker() {
+    let (report, events, opening, _dir) = run(json!(["twin"])).await;
+    let names = notices(&events);
+    assert!(
+        names.iter().any(|n| n.contains("`twin` matches 2 nodes")
+            && n.contains("src/budget.rs")
+            && n.contains("other/budget.rs")),
+        "the candidates are traced: {names:?}"
+    );
+    assert!(
+        opening.contains("matched several symbols")
+            && opening.contains("other/budget.rs")
+            && opening.contains("graph_slice"),
+        "the worker is told: {opening}"
     );
     assert_eq!(report.counters.slices_from_writes, 1);
 }

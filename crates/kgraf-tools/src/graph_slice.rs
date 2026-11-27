@@ -73,6 +73,18 @@ fn symbol_arg(input: &Value) -> Result<&str, ToolError> {
         .ok_or_else(|| invalid("`symbol` is required"))
 }
 
+/// The refusal for a name that matched several nodes, listing each.
+fn ambiguous(symbol: &str, found: &[NodeRecord]) -> ToolError {
+    let list: Vec<String> = found
+        .iter()
+        .map(|n| format!("{} ({}:{})", n.qualified_name, n.path, n.start_line))
+        .collect();
+    invalid(format!(
+        "`{symbol}` is ambiguous; name one of: {}",
+        list.join(", ")
+    ))
+}
+
 fn resolve(store: &Mutex<GraphStore>, symbol: &str) -> Result<NodeRecord, ToolError> {
     // A poisoned lock means another query panicked; the store itself is a
     // read-only SQLite handle here, so its state is still usable.
@@ -80,6 +92,9 @@ fn resolve(store: &Mutex<GraphStore>, symbol: &str) -> Result<NodeRecord, ToolEr
     // No requesting file: a crate-relative path found in several crates is
     // refused with its candidates rather than resolved to the first.
     let found = match store.resolve_symbol_from(symbol, None) {
+        // Several matches for one name are a guess; the model is told the
+        // candidates and asks again with one of them.
+        Ok(found) if found.len() > 1 => return Err(ambiguous(symbol, &found)),
         Ok(found) => found,
         // `path::Name` and a bare file stem: one node, or the candidates.
         Err(kgraf_graph::GraphError::UnknownSymbol { name }) => {
@@ -90,14 +105,7 @@ fn resolve(store: &Mutex<GraphStore>, symbol: &str) -> Result<NodeRecord, ToolEr
                 other => internal(other),
             })?;
             if found.len() > 1 {
-                let list: Vec<String> = found
-                    .iter()
-                    .map(|n| format!("{} ({}:{})", n.qualified_name, n.path, n.start_line))
-                    .collect();
-                return Err(invalid(format!(
-                    "`{symbol}` is ambiguous; name one of: {}",
-                    list.join(", ")
-                )));
+                return Err(ambiguous(symbol, &found));
             }
             found.truncate(1);
             found
@@ -146,8 +154,10 @@ impl Tool for GraphSliceTool {
             name: TOOL.into(),
             description: "Read a symbol and its neighborhood (enclosing element, callees, \
                 callers, siblings) from the code graph. Names that work: `name`, `Type.method` or \
-                `Type::method`, `crate::name`, `path/to/file.rs::name`. The graph is indexed \
-                before the run; slices of files you have changed may be stale."
+                `Type::method`, `crate::name`, `path/to/file.rs::name`. A name that matches \
+                several symbols is refused with the candidates: ask again with a qualified \
+                name. The graph is indexed before the run; slices of files you have changed \
+                may be stale."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -294,6 +304,40 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(tool.access(&json!({"symbol": "a::alpha"})).is_ok());
+    }
+
+    /// A bare name defined in two files names neither: `access` and `call`
+    /// both refuse it with both candidates, and a qualified name still works.
+    #[tokio::test]
+    async fn a_bare_name_with_several_matches_is_refused_listing_them() {
+        let (dir, tool) = indexed(&[
+            ("a/src/lib.rs", "pub fn alpha() {}\n"),
+            ("b/src/lib.rs", "pub fn alpha() {}\n"),
+        ]);
+        let input = json!({"symbol": "alpha"});
+        let check = |reason: &str| {
+            assert!(
+                reason.contains("ambiguous")
+                    && reason.contains("a/src/lib.rs")
+                    && reason.contains("b/src/lib.rs"),
+                "{reason}"
+            );
+        };
+        match tool.access(&input) {
+            Err(ToolError::InvalidInput { reason, .. }) => check(&reason),
+            other => panic!("{other:?}"),
+        }
+        match tool
+            .call(input, &ctx(dir.path()), &crate::CallPermit::new())
+            .await
+        {
+            Err(ToolError::InvalidInput { reason, .. }) => check(&reason),
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            tool.access(&json!({"symbol": "a/src/lib.rs::alpha"}))
+                .is_ok()
+        );
     }
 
     /// `path::name` resolves to the one symbol in that file; a bare stem held
