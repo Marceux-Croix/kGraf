@@ -48,6 +48,9 @@ use crate::error::WorkspaceError;
 use crate::git::{Git, WorktreeEntry};
 use kgraf_core::flock::HeldLock;
 
+mod spare;
+pub use spare::{FreshReason, SpareClaim, SpareStatus};
+
 /// Prefix of every lock reason this crate writes. Orphan cleanup only touches
 /// entries carrying it.
 pub const LOCK_TAG: &str = "kgraf:v1";
@@ -381,6 +384,8 @@ pub struct WorkspaceManager {
     /// and remove of the same path never interleave.
     busy: Mutex<HashSet<PathBuf>>,
     freed: Condvar,
+    /// The one prepared spare worktree ([`Self::prepare_spare`]).
+    spare: spare::SpareSlot,
 }
 
 struct PathGuard<'a> {
@@ -609,6 +614,7 @@ impl WorkspaceManager {
             lock_wait: SCAN_LOCK_WAIT,
             busy: Mutex::new(HashSet::new()),
             freed: Condvar::new(),
+            spare: spare::SpareSlot::default(),
         })
     }
 
@@ -953,7 +959,12 @@ impl WorkspaceManager {
         }
 
         let reason = lock_reason(spec.name)?;
+        // Parallel checkout: measured about 2 times faster on a repository of
+        // thousands of files, no effect under 100. Git older than 2.32 ignores
+        // the unknown key.
         let mut args: Vec<&std::ffi::OsStr> = vec![
+            "-c".as_ref(),
+            "checkout.workers=0".as_ref(),
             "worktree".as_ref(),
             "add".as_ref(),
             "--lock".as_ref(),
@@ -993,25 +1004,41 @@ impl WorkspaceManager {
             return Err(WorkspaceError::MissingAfterCreate(path));
         }
 
+        self.finish_created(spec.name, path, None)
+    }
+
+    /// The [`Workspace`] of a worktree git has just made (or moved) at
+    /// `path` under `name`: its gitlink and head read back, its scratch
+    /// directory made fresh, its hold forgotten. `head` is the commit when the
+    /// caller has just verified it, which saves one git process.
+    fn finish_created(
+        &self,
+        name: &str,
+        path: PathBuf,
+        head: Option<&str>,
+    ) -> Result<Workspace, WorkspaceError> {
         let gitlink_path = path.join(".git");
         let gitlink = std::fs::read_to_string(&gitlink_path)
             .map_err(|e| WorkspaceError::io(&gitlink_path, e))?
             .trim()
             .to_string();
-        let head = self.git.run_str(&path, ["rev-parse", "HEAD"])?;
-        let scratch = self.base.join(SCRATCH).join(spec.name);
+        let head = match head {
+            Some(head) => head.to_string(),
+            None => self.git.run_str(&path, ["rev-parse", "HEAD"])?,
+        };
+        let scratch = self.base.join(SCRATCH).join(name);
         remove_dir_if_exists(&scratch)?;
         std::fs::create_dir_all(&scratch).map_err(|e| WorkspaceError::io(&scratch, e))?;
 
         Ok(Workspace {
-            name: spec.name.to_string(),
+            name: name.to_string(),
             root: path,
             scratch,
             git_common_dir: self.common_dir.clone(),
             gitlink,
             head,
             hold: {
-                let hold = self.hold_path(spec.name);
+                let hold = self.hold_path(name);
                 // A new worktree: sessions logged under an earlier one of this
                 // name are not its own.
                 remove_file_if_exists(&session_log(&hold))?;
