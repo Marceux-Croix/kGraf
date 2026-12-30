@@ -25,11 +25,12 @@ Your branch does not move until you say so.
 
 kGraf runs on your machine with your own API keys. It has no account, no server and no telemetry.
 
-<img alt="The kGraf window during a run. In the center, a dark map shows clusters of dots, one for each part of the project. Circles with letters are the agents, each labeled with its task and the file it edits. The top bar says 4 of 4 workers. A list at the right shows which agent claimed which file." src="docs/images/app-run.png">
+<img alt="The kGraf map during a run. Clusters of dots at the edges are folders of code, such as shop/orders and shop/reports, with thin lines for the calls between them. Four circles with letters are agents: the orchestrator, and the workers cart-banner, sales-report and receipt-line. A line joins each worker to a card for its task, and a label says what it does now, such as: cart-banner edits shop/cart/banner.py." src="docs/images/app-run.png">
 
-*A run in progress. Each cluster of dots is a folder of code. Each circle is an agent, and each small
-card is a task in the plan. At the right, each agent takes a lease (a lock) on the files it will write. This is the real
-app on a made-up shop project, with a scripted stand-in for the AI model.*
+*The map during a run. Each cluster of dots is a folder of code, and the thin lines are calls between
+its parts. Each circle is an agent, labeled with what it is doing now, and each small card is a task
+in the plan. This is the real app, zoomed in and slightly brightened, on a made-up shop project with a
+scripted stand-in for the AI model.*
 
 ## How it works
 
