@@ -10,6 +10,9 @@ authors.workspace = true
 
 # Explicit versions for third-party entries; versions are hoisted to the workspace later.
 [dependencies]
+# Per-variant error codes for the local diagnostics file (decision 0069). No cycle: kgraf-diag
+# depends on neither this crate nor anything above it.
+kgraf-diag.workspace = true
 kgraf-core = { path = "../kgraf-core" }
 kgraf-secrets = { path = "../kgraf-secrets" }
 kgraf-tools = { path = "../kgraf-tools" }
@@ -35,15 +38,21 @@ rmcp = { version = "3.4.1", default-features = false, features = [
     "client",
     "transport-child-process",
     "transport-streamable-http-client-reqwest",
-    "reqwest",
+    # No crypto provider from rmcp: every client is built on kgraf-tls's
+    # post-quantum configuration (decision 0103).
+    "reqwest-tls-no-provider",
     "auth",
 ] }
 # `rt-multi-thread` for `block_in_place`: the ledger sink's SQLite write runs off
 # the executor thread that recorded the event.
 tokio = { version = "1.53", features = ["process", "time", "rt-multi-thread"] }
-# Backs the Streamable HTTP transport and OAuth HTTP calls. `rustls-tls` matches
-# the `reqwest` feature we enable on `rmcp` above (rustls, no OpenSSL dependency).
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream"] }
+# Backs the Streamable HTTP transport and OAuth HTTP calls. `rustls-no-provider`
+# matches the `rmcp` feature above (rustls, no OpenSSL dependency): reqwest
+# selects no crypto provider, and each client takes kgraf-tls's configuration
+# through `use_preconfigured_tls` (decision 0103). A client built without it
+# panics with "No provider set" instead of connecting with classical key exchange.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "stream"] }
+kgraf-tls.workspace = true
 # `RedactingClient` implements `rmcp`'s `StreamableHttpClient`, whose signatures
 # name `sse_stream::Sse` and `BoxStream`. Both crates are already in the tree through
 # `rmcp` (sse-stream MIT OR Apache-2.0, futures-util MIT OR Apache-2.0); listed here
@@ -83,6 +92,11 @@ directories = "6.0.0"
 process-wrap = { version = "10.0", features = ["tokio1"] }
 
 [dev-dependencies]
+kgraf-tls = { workspace = true, features = ["test-support"] }
+# Installs a process-wide crypto provider for the one test that builds `rmcp`'s
+# default OAuth client as a control (tests/http_proxy_env.rs). Already in the
+# lock file.
+rustls = { version = "0.23.46", default-features = false }
 # The keychain-lock test's lock directory.
 tempfile.workspace = true
 tokio = { version = "1.53", features = ["macros", "rt-multi-thread", "sync", "time", "process"] }
@@ -94,15 +108,14 @@ oauth2 = { version = "5.0", default-features = false }
 # Builds and locates `mcp-echo-server`, the real MCP server over stdio
 # `tests/stdio_live.rs` and the bench spawn (verified against a real server). It lives in its own crate,
 # `kgraf-mcp-test-server` (`publish = false`, `[package.metadata.dist] dist =
-# false`), so `dist` never packages it (release-blocker fix: a `[[bin]]` on this
-# crate itself made `dist plan` include an archive for it on every release target,
-# alongside the real product binary). `CARGO_BIN_EXE_<name>` only reaches a bin in
-# the *same* package being tested, not a workspace-sibling's dependency (confirmed
-# empirically this session: it stayed unset even with the sibling listed as a
-# dev-dependency), so `escargot` (MIT OR Apache-2.0) runs `cargo build` for that
-# crate's manifest directly and returns the resulting executable's path -- the
-# standard solution for exactly this "helper binary lives in another workspace
-# crate" test setup.
+# false`), so `dist` never packages it (a `[[bin]]` on this crate itself would make `dist plan`
+# include an archive for it on every release target, alongside the real product binary).
+# `CARGO_BIN_EXE_<name>` only reaches a bin in the *same* package being tested, not a
+# workspace-sibling's dependency (confirmed by experiment: it stays unset even with the sibling
+# listed as a dev-dependency), so `escargot` (MIT OR Apache-2.0) runs `cargo build` for that crate's
+# manifest directly and returns the resulting executable's path
+# -- the standard solution for exactly this "helper binary lives in another workspace crate" test
+# setup.
 escargot = "0.5"
 
 [[bench]]

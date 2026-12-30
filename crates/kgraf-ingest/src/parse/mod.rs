@@ -122,7 +122,7 @@ pub fn parse_file(
 
     // Stat before reading: a file over the limit is never loaded into
     // memory, regardless of format (a huge "PDF" or "DOCX" is still read as
-    // whole-file bytes by `docx-rs`/`pdf-extract`, and plain text/code are
+    // whole-file bytes by the DOCX reader and `pdf-extract`, and plain text/code are
     // read directly by this crate).
     let metadata = std::fs::metadata(path).map_err(|source| IngestError::Stat {
         path: path.to_path_buf(),

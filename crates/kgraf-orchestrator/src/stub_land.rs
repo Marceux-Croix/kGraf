@@ -481,7 +481,7 @@ impl StubLander for GitStubLander {
 
 /// The paths of `ic.stub` whose delivered content (`delivered`, keyed by the
 /// same repository-relative path) is still byte-identical to the stub's own
-/// content: the producer's verification names these (requirement 3, 0081).
+/// content: the producer's verification names these (decision 0081).
 ///
 /// **Detection chosen, and why not a marker comment.** A marker comment would
 /// have to be valid syntax in whatever language each stub file is (the
@@ -496,7 +496,7 @@ impl StubLander for GitStubLander {
 /// A compile-only interface's stub is the repository's own text, not one a
 /// planner wrote: a scaffold file left as it was is work not done, and a file
 /// of current code left as it was is a file the producer did not need to
-/// change (decision 0030, amendment of 2026-10-06). Only its scaffold files
+/// change (decision 0030). Only its scaffold files
 /// count here.
 pub fn stub_left_in_place<'a>(
     ic: &'a InterfaceContract,
@@ -1160,9 +1160,8 @@ mod tests {
             .await
             .expect("land");
         // The consumer's worktree, branched *after* landing, already has the
-        // stub file -- requirement 6's first test, phrased against the real
-        // branch tip rather than a second worktree, since both read the same
-        // ref.
+        // stub file, phrased against the real branch tip rather than a second worktree, since both
+        // read the same ref.
         let tip = git_out(&f.root, &["rev-parse", "kgraf/r-1"]);
         assert_eq!(
             tip, commit,

@@ -18,7 +18,7 @@
 //! browser at the authorization URL and running a redirect-callback listener is the
 //! shell's job, not this crate's: a backend library cannot pop a window.
 //! Nothing here is exercised against a hosted authorization server in this crate's
-//! tests (the real-speaker rule restricts live tests to local speakers); [`KeyringCredentialStore`]
+//! tests (live tests use local servers only); [`KeyringCredentialStore`]
 //! is instead tested against the real OS keychain, which is the actual claim this
 //! module makes ("tokens stored via the OS keychain, never in plain files").
 //!
@@ -28,7 +28,9 @@
 //! cannot enforce a filter on another crate's `tracing` output; [`RECOMMENDED_LOG_FILTER`]
 //! is the directive whoever does own subscriber setup must add.
 
-pub use crate::oauth_http::{BoundedOAuthHttpClient, MAX_OAUTH_BODY_BYTES, MAX_OAUTH_REDIRECTS};
+pub use crate::oauth_http::{
+    BoundedOAuthHttpClient, MAX_OAUTH_BODY_BYTES, MAX_OAUTH_REDIRECTS, OAuthClientBuildError,
+};
 use kgraf_core::flock::HeldLock;
 use rmcp::transport::auth::{
     AuthClient, AuthError, AuthorizationManager, CredentialStore, StoredCredentials,
@@ -78,8 +80,29 @@ pub enum McpOAuthError {
     Auth {
         server: String,
         #[source]
-        source: AuthError,
+        source: Box<AuthError>,
     },
+}
+
+kgraf_diag::impl_diag_code!(McpOAuthError, "kgraf-mcp", {
+    Keychain => "KG-0802",
+    Corrupt => "KG-0803",
+    BadUrl => "KG-0804",
+    Auth => "KG-0801",
+});
+
+#[cfg(test)]
+mod diag_code_tests_mcp_o_auth_error {
+    use super::*;
+
+    /// Every code the enum names is a glossary entry of this crate.
+    #[test]
+    fn every_mcp_o_auth_error_code_is_a_glossary_entry_of_kgraf_mcp() {
+        assert_eq!(
+            kgraf_diag::unlisted_codes(McpOAuthError::DIAG_CODES, "kgraf-mcp"),
+            Vec::<String>::new()
+        );
+    }
 }
 
 /// The keychain payload: credentials plus the origin they were issued for.
@@ -433,14 +456,14 @@ impl OAuthConnector {
         })?;
         let http = BoundedOAuthHttpClient::new(proxy).map_err(|e| McpOAuthError::BadUrl {
             server: server.to_owned(),
-            reason: format!("cannot build the OAuth HTTP client: {}", e.without_url()),
+            reason: format!("cannot build the OAuth HTTP client: {e}"),
         })?;
         let mut manager =
             AuthorizationManager::new_with_oauth_http_client(base_url, std::sync::Arc::new(http))
                 .await
                 .map_err(|source| McpOAuthError::Auth {
                     server: server.to_owned(),
-                    source,
+                    source: Box::new(source),
                 })?;
         manager.set_credential_store(KeyringCredentialStore::new(server, origin));
         Ok(Self {
@@ -480,7 +503,7 @@ impl OAuthConnector {
         self.record(started, result.is_ok());
         result.map_err(|source| McpOAuthError::Auth {
             server: self.server.clone(),
-            source,
+            source: Box::new(source),
         })
     }
 
@@ -505,7 +528,7 @@ impl OAuthConnector {
         self.record(started, outcome.is_ok());
         outcome.map_err(|source| McpOAuthError::Auth {
             server: self.server.clone(),
-            source,
+            source: Box::new(source),
         })
     }
 
@@ -522,7 +545,7 @@ impl OAuthConnector {
         self.record(started, result.is_ok());
         result.map_err(|source| McpOAuthError::Auth {
             server: self.server.clone(),
-            source,
+            source: Box::new(source),
         })
     }
 
@@ -549,10 +572,10 @@ fn keychain_tests_enabled() -> bool {
     kgraf_core::legacy::env_var("KGRAF_KEYCHAIN_TESTS").as_deref() == Some("1")
 }
 
-/// Deletes a test's keychain entry on drop, including on panic (an assertion failure between `save` and `clear` used to leave a real
-/// keychain entry behind on the machine running the test). `Drop` cannot be async,
-/// so this reaches the OS keychain directly through a blocking `keyring::Entry`
-/// call rather than through the `CredentialStore` trait.
+/// Deletes a test's keychain entry on drop, including on panic (an assertion failure between `save`
+/// and `clear` would otherwise leave a real keychain entry behind on the machine running the test).
+/// `Drop` cannot be async, so this reaches the OS keychain directly through a blocking
+/// `keyring::Entry` call rather than through the `CredentialStore` trait.
 #[cfg(test)]
 struct KeychainTestGuard {
     server: String,

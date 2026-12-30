@@ -474,7 +474,7 @@ fn two() -> Vec<Value> {
     ]
 }
 
-/// Acceptance 1: with the conditions met, the first contract's worker request
+/// With the conditions met, the first contract's worker request
 /// leaves before the plan's last byte, and the plan then runs to its end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_first_contracts_worker_request_precedes_the_plans_last_byte() {
@@ -512,7 +512,7 @@ async fn with_plan_streaming_off_no_worker_starts_before_the_plan_ends() {
     assert!(stream_notes(&o.events).is_empty());
 }
 
-/// Acceptance 1, the unmet side: each unmet condition keeps the worker back
+/// Each unmet condition keeps the worker back
 /// and the trace says why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unmet_condition_keeps_that_contract_back_and_is_logged() {
@@ -561,7 +561,7 @@ async fn a_contract_whose_files_an_earlier_one_writes_does_not_start_early() {
     );
 }
 
-/// Acceptance 3: with plan review on, no worker starts before the plan is
+/// With plan review on, no worker starts before the plan is
 /// shown, and the reason is logged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn plan_review_turns_streaming_off() {
@@ -605,7 +605,7 @@ async fn plan_review_turns_streaming_off() {
     );
 }
 
-/// Acceptance 2, re-asked plan: the plan is refused (an unknown dependency),
+/// The plan is refused (an unknown dependency),
 /// asked again, and the new plan holds the started contract unchanged: it
 /// stays, and nothing is cut.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -640,7 +640,7 @@ async fn a_reasked_plan_that_holds_the_started_contract_unchanged_keeps_it() {
     assert_rows_settled(&o, "c1");
 }
 
-/// Acceptance 2, re-asked plan: the new plan changes the started contract, so
+/// The new plan changes the started contract, so
 /// it is cut and counted, and the changed contract runs from the plan.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reasked_plan_that_changes_the_started_contract_cuts_and_counts_it() {
@@ -691,7 +691,7 @@ async fn a_reasked_plan_that_changes_the_started_contract_cuts_and_counts_it() {
     assert!(workers.join("r1-c1-r0n1-a0.jsonl").exists());
 }
 
-/// Acceptance 2, overlap: two contracts that write one file and are checked by
+/// Two contracts that write one file and are checked by
 /// one test are merged, not re-asked; the started one is cut when they merge.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_overlap_the_plan_refuses_cuts_the_started_contract_without_a_reask() {
@@ -720,7 +720,7 @@ async fn an_overlap_the_plan_refuses_cuts_the_started_contract_without_a_reask()
     assert_rows_settled(&o, "c1");
 }
 
-/// Acceptance 2, lease: a later contract that claims the started contract's
+/// A later contract that claims the started contract's
 /// file waits for its lease: their worker requests never overlap.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_later_contract_claiming_the_started_files_waits_on_the_lease() {
@@ -741,7 +741,7 @@ async fn a_later_contract_claiming_the_started_files_waits_on_the_lease() {
     );
 }
 
-/// Acceptance 2, merge: nothing of the started contract is verified or merged
+/// Nothing of the started contract is verified or merged
 /// before the whole plan is accepted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_started_contract_merges_only_after_the_plan_is_accepted() {
@@ -760,7 +760,7 @@ async fn the_started_contract_merges_only_after_the_plan_is_accepted() {
     assert!(o.planner.worker_before_end.lock().expect("lock")[0]);
 }
 
-/// Acceptance 2, collapse: a chain whose head is the started contract is never
+/// A chain whose head is the started contract is never
 /// absorbed: the head runs as it started and its successors collapse among
 /// themselves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -825,7 +825,7 @@ async fn a_route_whose_cut_rate_passes_one_in_four_does_not_stream() {
     );
 }
 
-/// Acceptance 2, sizing: the started contract is not pre-split, and the split
+/// The started contract is not pre-split, and the split
 /// of another contract (whose children carry local ids that can repeat the
 /// started contract's) does not cut it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

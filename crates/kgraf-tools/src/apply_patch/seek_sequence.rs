@@ -137,12 +137,10 @@ pub(crate) fn clip(line: &str) -> String {
 /// *is* at that location, only what the caller tried. A caller that cannot
 /// see the file has no way to correct a near-miss (a `@@` anchor that names
 /// only part of a line, or a context block shifted by one line) without
-/// guessing again from scratch, which is exactly what burned a model's whole
-/// step budget in the 2026-09-28 Haiku bench failures this function was
-/// written to fix. This is diagnostic text only: it changes nothing about
-/// whether or where a patch matches (`seek_sequence` above is untouched), so
-/// it cannot make a patch apply somewhere the reference implementation would
-/// have refused.
+/// guessing again from scratch, which is exactly what burns a model's whole step budget, which this
+/// function exists to prevent. This is diagnostic text only: it changes nothing about whether or
+/// where a patch matches (`seek_sequence` above is untouched), so it cannot make a patch apply
+/// somewhere the reference implementation would have refused.
 pub(crate) fn describe_mismatch(lines: &[String], pattern: &[String], start: usize) -> String {
     if pattern.is_empty() || lines.is_empty() {
         return String::new();

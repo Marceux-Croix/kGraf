@@ -322,14 +322,14 @@ impl GalaxyView {
         match self.texture {
             Some(id) => renderer.update_egui_texture_from_wgpu_texture(
                 &render_state.device,
-                &target.view,
+                &target.sample_view,
                 wgpu::FilterMode::Linear,
                 id,
             ),
             None => {
                 self.texture = Some(renderer.register_native_texture(
                     &render_state.device,
-                    &target.view,
+                    &target.sample_view,
                     wgpu::FilterMode::Linear,
                 ));
             }

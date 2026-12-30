@@ -1,4 +1,4 @@
-//! The earlier behavior signal (decision 0018, amended 2026-10-12): when an
+//! The earlier behavior signal (decision 0018): when an
 //! attempt passes its narrowed check, the packages that depend on its
 //! packages and can build now run their checks too, at most
 //! `DEPENDENTS_CAP` of them. A failure there fails the attempt only when it

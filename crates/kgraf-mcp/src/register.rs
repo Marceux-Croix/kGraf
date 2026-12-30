@@ -157,6 +157,26 @@ pub enum McpRegistrationError {
     },
 }
 
+kgraf_diag::impl_diag_code!(McpRegistrationError, "kgraf-mcp", {
+    Registry => "KG-0805",
+    BadSchema => "KG-0806",
+    SchemaTooLarge => "KG-0807",
+});
+
+#[cfg(test)]
+mod diag_code_tests_mcp_registration_error {
+    use super::*;
+
+    /// Every code the enum names is a glossary entry of this crate.
+    #[test]
+    fn every_mcp_registration_error_code_is_a_glossary_entry_of_kgraf_mcp() {
+        assert_eq!(
+            kgraf_diag::unlisted_codes(McpRegistrationError::DIAG_CODES, "kgraf-mcp"),
+            Vec::<String>::new()
+        );
+    }
+}
+
 /// The outcome of registering one server's tools.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RegistrationReport {

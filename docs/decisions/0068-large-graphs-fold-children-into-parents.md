@@ -1,59 +1,30 @@
-# Decision 0068: Large graphs fold children into their parents under a visible-node budget
+# Decision 0068: Large graphs fold detail into parent items to stay readable
 
 **Status:** Accepted
-**Related:** decisions 0014, 0015, 0032, 0054, 0058, 0063
+**Related:** [decision 0014](0014-work-node-hierarchy-and-execution-control.md), [decision 0015](0015-dynamic-graph-and-local-perturbation.md), [decision 0032](0032-search-is-primary-navigation.md), [decision 0058](0058-the-galaxy-layout-stays-solver-free.md), [decision 0101](0101-folded-parents-draw-their-edges-and-answer-the-keyboard.md)
+
+## In short
+
+A large codebase has far too many items to draw at once. kGraf folds smaller items into the larger item that holds them, such as functions into their file. At most 1,000 are drawn unless you open more. Click a folded item to open it. Search still finds anything inside.
 
 ## Context
 
-On a large codebase, drawing every node in the graph at once loses its value as a visual
-map: with tens of thousands of nodes on screen, structure disappears into clutter. A code
-graph reference kGraf drew inspiration from stays legible only because it never scales past a
-much smaller codebase.
+With tens of thousands of points, a graph view stops showing structure.
 
 ## Decision
 
-**Nodes fold into their structural parent.** A code chunk sits under the file or symbol that
-contains it; a file sits under its directory; a directory sits under its parent directory,
-and an empty directory holding only one subdirectory is merged into it. Work items fold the
-same way: a task folds into its section or phase, and a phase or contract folds into a larger
-unit above it, until the user expands it.
+- **Nodes fold into their structural parent:** a code chunk into its file or symbol, a file into its directory, a directory into its parent. A directory holding only one subdirectory is merged into it. A task folds into its phase or section, and larger units above them.
+- **At most 64 visible children per node.** Longer lists are split into labeled groups.
+- **At most 1,000 nodes drawn.** Above that, the deepest and largest branches fold first, and the drawn set is kept stable as the graph changes. A view you expanded past the budget by hand is allowed to, and says so.
+- **A folded node shows a count.** A click expands it and a second click folds it. A search result is always drawn.
+- **Only things that need you are badged:** a failure or an item waiting for you, counted once on the item. A folded parent shows one running count. Quiet activity and file reads do not count.
 
-**No node may have more than a fixed number of visible children** (64). A longer list of
-children is split into labeled groups of a bounded size, so expanding any one node never draws
-more than that many new nodes at once.
+## Options rejected
 
-**At most a fixed number of nodes are drawn at all** (1,000), chosen to keep the view legible
-and fast. When the graph would exceed that budget, the deepest and largest branches fold first,
-and the previously drawn set is kept stable as the graph changes, so a small edit does not
-suddenly redraw hundreds of unrelated nodes. A view that already exceeds the budget because
-the user expanded something by hand is allowed to, and says so plainly.
+- **Folding whole levels:** one new item flips everything at that level.
+- **No memory of earlier folding:** a small edit at the budget edge could flip unrelated parts.
+- **Counting all activity:** routine work would hide what needs you.
 
-**A folded node shows a count, and searching still reaches inside it.** Clicking a folded node
-expands it; clicking an already-expanded node folds it back. A search result is always drawn,
-even if its containing node is folded, and a folded parent shows a single running count of
-things needing the user's attention (a failure, or something waiting on approval) rather than
-one badge per hidden child.
+## Consequences and limits
 
-**Only things that need the user count toward that badge.** An agent quietly working, or a
-file simply being read, does not add to the count; only a failure or an item genuinely waiting
-on the user does, and each counts once, on the item itself.
-
-## Consequences
-
-- A directory with fifty thousand files, or a plan with thousands of tasks, draws a bounded,
-  navigable scene rather than an unusable wall of dots.
-- The view's exact folded state depends on the history of edits made to it, not only on the
-  graph's current shape; a fresh reload can draw a different (but equally valid) folded state
-  than a long-running session of the same graph.
-- Folding a node changes only what is drawn; nothing about the underlying graph, or a node's
-  identity, changes.
-
-## Alternatives considered
-
-- **Fold whole levels of the hierarchy at once.** Rejected: a single new item at a level
-  boundary would flip the visibility of everything else at that level.
-- **A folded state with no memory of prior edits.** Rejected: a change right at the visible
-  budget's edge could otherwise flip a large, unrelated part of the view on every small edit.
-- **Count every kind of activity, not only what needs the user.** Rejected: routine, ongoing
-  work would then dominate the badge and drown out the few things that actually need
-  attention.
+The folded state depends on edit history, so a fresh reload can draw a different, equally valid view. Folding changes only what is drawn. How a folded node draws its edges and answers the keyboard is covered in [decision 0101](0101-folded-parents-draw-their-edges-and-answer-the-keyboard.md).

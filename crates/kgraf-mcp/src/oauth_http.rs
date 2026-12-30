@@ -45,6 +45,24 @@ enum OAuthBodyError {
     TooLarge(usize),
 }
 
+/// Why [`BoundedOAuthHttpClient::new`] could not build its clients.
+#[derive(Debug, thiserror::Error)]
+pub enum OAuthClientBuildError {
+    /// The post-quantum TLS configuration could not be built.
+    #[error(transparent)]
+    Tls(#[from] kgraf_tls::TlsError),
+    /// reqwest refused the proxy or the client settings. The URL is removed,
+    /// since a proxy URL can carry credentials.
+    #[error("{0}")]
+    Http(reqwest::Error),
+}
+
+impl From<reqwest::Error> for OAuthClientBuildError {
+    fn from(e: reqwest::Error) -> Self {
+        Self::Http(e.without_url())
+    }
+}
+
 /// The OAuth HTTP client for one server. See the module docs.
 pub struct BoundedOAuthHttpClient {
     follow_redirects: reqwest::Client,
@@ -53,11 +71,13 @@ pub struct BoundedOAuthHttpClient {
 
 impl BoundedOAuthHttpClient {
     /// A client that never uses a proxy from the environment, and uses `proxy`
-    /// (the server's configured proxy URL) when one is given.
-    pub fn new(proxy: Option<&str>) -> Result<Self, reqwest::Error> {
-        let builder =
-            |redirect: reqwest::redirect::Policy| -> Result<reqwest::Client, reqwest::Error> {
+    /// (the server's configured proxy URL) when one is given. Both inner
+    /// clients use kgraf-tls's post-quantum configuration (decision 0103).
+    pub fn new(proxy: Option<&str>) -> Result<Self, OAuthClientBuildError> {
+        let builder = |redirect: reqwest::redirect::Policy| -> Result<reqwest::Client, OAuthClientBuildError> {
+                let tls = kgraf_tls::client_config(kgraf_tls::Trust::Platform)?;
                 let mut builder = reqwest::Client::builder()
+                    .use_preconfigured_tls(tls)
                     .no_proxy()
                     .timeout(OAUTH_TIMEOUT)
                     .connect_timeout(OAUTH_TIMEOUT)
@@ -65,7 +85,7 @@ impl BoundedOAuthHttpClient {
                 if let Some(proxy) = proxy {
                     builder = builder.proxy(reqwest::Proxy::all(proxy)?);
                 }
-                builder.build()
+                Ok(builder.build()?)
             };
         let same_origin = reqwest::redirect::Policy::custom(|attempt| {
             let first = attempt.previous().first().cloned();

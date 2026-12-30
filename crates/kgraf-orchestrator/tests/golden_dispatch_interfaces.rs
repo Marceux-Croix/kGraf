@@ -4,10 +4,9 @@
 //! The scenario: two parties of one interface (`prod`, `cons`), a contract no
 //! interface binds (`free`), and one that depends on it (`after`). The
 //! handshake is held while `free`'s worker finishes; then it is released.
-//! Before the change, the loop made the handshake itself, so `free`'s finish
-//! waited behind it and `after` was dispatched last. With the gate off the
-//! loop still waits for the handshake, so the order is the same; with the
-//! gate on, `after` would go before the parties.
+//! If the loop made the handshake itself, `free`'s finish would wait behind it and `after` would be
+//! dispatched last. With the gate off the loop still waits for the handshake, so the order is the
+//! same; with the gate on, `after` would go before the parties.
 //!
 //! The no-flag test body (with a consumer test and a re-grounding in the
 //! run) was run on `main` before planner calls could run as tasks

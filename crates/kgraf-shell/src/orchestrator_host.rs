@@ -320,8 +320,7 @@ pub struct HostFailure {
 
 impl HostFailure {
     /// The failure card's key: one per attempt (`run:<id>@<started_ms>`), so a
-    /// dismissed failure never hides the failure of a resumed run (final check
-    /// item 1).
+    /// dismissed failure never hides the failure of a resumed run.
     pub fn key(&self) -> String {
         format!("run:{}@{}", self.run, self.started_ms)
     }
@@ -1031,9 +1030,8 @@ impl BoxBackend for OrchestratorHost {
                     method,
                 }) => {
                     self.routing = None;
-                    // route 2 used to leave no trace
-                    // on the graph. Filed as a closed item under "Questions",
-                    // with no agent dispatched.
+                    // route 2 must leave a trace on the graph too. Filed as a closed item under
+                    // "Questions", with no agent dispatched.
                     if let Some(host) = self.project_host() {
                         let now = now_ms();
                         let _ = host
@@ -1048,9 +1046,8 @@ impl BoxBackend for OrchestratorHost {
                     self.routing = None;
                     let id = self.next_offer_id;
                     self.next_offer_id += 1;
-                    // the offer used to go unrecorded
-                    // on the origin project's graph. `graph_id` is updated in
-                    // place once the user resolves it (accept or decline).
+                    // the offer must be recorded on the origin project's graph. `graph_id` is
+                    // updated in place once the user resolves it (accept or decline).
                     let graph_id = self.project_host().and_then(|host| {
                         let now = now_ms();
                         host.with_graph(|g| record_offer_made(g, now, &question, method))
@@ -1106,7 +1103,7 @@ impl BoxBackend for OrchestratorHost {
                     .housekeeping
                     .take_notices()
                     .into_iter()
-                    .map(|n| BackendEvent::Notice(format!("host: {n}"))),
+                    .map(BackendEvent::Notice),
             );
         }
         out
@@ -1257,7 +1254,7 @@ impl BoxBackend for OrchestratorHost {
         }
     }
 
-    /// Real pending questions (design 0067, point 4) while a run is hosted;
+    /// Real pending questions (decision 0067, point 4) while a run is hosted;
     /// empty otherwise, like `pending_asks`. Read from the snapshot the run
     /// loop publishes (decision 0100), so a frame never waits for the loop.
     fn pending_questions(&self) -> Vec<crate::orchestrator_box::PendingQuestion> {
@@ -1339,8 +1336,8 @@ impl BoxBackend for OrchestratorHost {
 
     /// Files the question under the standalone "Questions" node (created
     /// once, reused after) and dispatches under it through `start`, the same
-    /// path `/run` uses. Also records the offer's resolution (fix,
-    /// 2026-09-28) on the same node the offer itself was recorded on.
+    /// path `/run` uses. Also records the offer's resolution on the same node the offer itself was
+    /// recorded on.
     fn permissions(&self) -> Option<crate::permission_bar::PermissionUi> {
         self.parts
             .as_ref()
@@ -1617,7 +1614,7 @@ mod tests {
         }
 
         /// No host to apply the answer to: the answer fails and the question
-        /// stays open, where it used to be lost.
+        /// stays open rather than being lost.
         #[test]
         fn an_answer_that_cannot_be_applied_keeps_the_question() {
             let mut w = OrchestratorHost::idle(Arc::new(|| {}));

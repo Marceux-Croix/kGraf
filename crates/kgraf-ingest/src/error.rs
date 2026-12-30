@@ -11,6 +11,25 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+/// Why a DOCX could not be read.
+#[derive(Debug, Error)]
+pub enum DocxError {
+    #[error("not a readable zip container: {0}")]
+    Zip(#[from] zip::result::ZipError),
+
+    #[error("the archive has no word/document.xml")]
+    MissingDocumentXml,
+
+    #[error("word/document.xml is over the {limit} byte limit")]
+    DocumentTooLarge { limit: u64 },
+
+    #[error("reading word/document.xml: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("word/document.xml is not well-formed XML: {0}")]
+    Xml(#[from] quick_xml::Error),
+}
+
 #[derive(Debug, Error)]
 pub enum IngestError {
     #[error("root directory is not readable: {path}")]
@@ -56,7 +75,7 @@ pub enum IngestError {
     Docx {
         path: PathBuf,
         #[source]
-        source: docx_rs::ReaderError,
+        source: DocxError,
     },
 
     #[error("{path} is {size} bytes, over the {limit} byte ingest limit")]
@@ -114,7 +133,7 @@ mod diag_code_tests {
     use kgraf_diag::DiagCode;
 
     /// Every `diag_code` branch resolves to a real glossary entry. `PdfPanicked` alone (no `pdf-extract`
-    /// or `docx-rs` error value needed) exercises the branch it shares with
+    /// or DOCX error value needed) exercises the branch it shares with
     /// `Pdf` and `Docx`.
     #[test]
     fn every_diag_code_branch_names_a_real_glossary_entry() {

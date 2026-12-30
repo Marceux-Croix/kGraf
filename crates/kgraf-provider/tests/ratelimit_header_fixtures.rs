@@ -1,6 +1,6 @@
 //! Rate-limit header parsing, checked against the recorded live headers
 //! (decision 0067): the fixtures under `tests/fixtures` are the recorded response headers a real
-//! call to each vendor actually returned on 2026-09-28, with account-identifying
+//! call to each vendor actually returned, with account-identifying
 //! headers removed. This test is offline and always runs: it is not the live
 //! check itself (that is each adapter crate's own `#[ignore]`d
 //! `live_rate_limit_headers.rs`), only a permanent regression test that the

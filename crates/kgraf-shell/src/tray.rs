@@ -47,8 +47,8 @@ pub struct Tray {
     commands: Receiver<TrayCommand>,
     show: MenuItem,
     quit: MenuItem,
-    /// The last summary line the menu was built with (LOW finding: rebuild the menu
-    /// only on an actual change, not every call).
+    /// The last summary line the menu was built with (rebuild the menu only on an actual change,
+    /// not every call).
     last_summary: String,
 }
 
@@ -66,10 +66,15 @@ impl Tray {
         let (tx, rx) = channel();
         install_handlers(tx, wake, show.id().clone(), quit.id().clone());
 
-        let icon = TrayIconBuilder::new()
+        let builder = TrayIconBuilder::new()
             .with_tooltip("kGraf is running")
-            .with_icon(icon)
-            .with_menu(Box::new(menu))
+            .with_menu(Box::new(menu));
+        // A template image: macOS tints it to fit the menu bar.
+        #[cfg(target_os = "macos")]
+        let builder = builder.with_icon_templated(icon);
+        #[cfg(not(target_os = "macos"))]
+        let builder = builder.with_icon(icon);
+        let icon = builder
             .build()
             .map_err(|e| ShellError::Tray(e.to_string()))?;
 

@@ -55,6 +55,8 @@ pub(super) struct TriageRuntime {
 /// The triage task's result, back on the loop.
 pub(super) struct TriageDone {
     answer: Result<crate::plan::TriageOutput, crate::plan::PlanError>,
+    /// The configured decider's answer, asked beside the call (0102).
+    consult: Option<crate::consult::ConsultOutcome>,
 }
 
 /// What a settled answer leads to.
@@ -89,7 +91,7 @@ impl RunLoop {
         self.small_path_run() && !triage::small_card_shown(self.perms.control.mode())
     }
 
-    async fn trace_triage(
+    pub(super) async fn trace_triage(
         &mut self,
         step: &str,
         size: Size,
@@ -463,6 +465,15 @@ impl RunLoop {
                 .sum::<u64>()
             + 200;
         self.triage_rt.reservation = Some(self.reserve_rounds(&basis, input, 0));
+        // A configured decider is asked beside the call, on its own task and
+        // deadline (0102); none configured starts nothing.
+        let consult = request.deadline.and_then(|d| {
+            let ms = u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+            let pending = self.triage_consult(ms)?;
+            let route = pending.route().to_owned();
+            let (text, named) = (request.request.clone(), request.named.clone());
+            Some((route, tokio::spawn(pending.run(text, named))))
+        });
         let decomposer = self.s.decomposer.clone();
         let tx = self.tx.clone();
         let task = tokio::spawn(async move { decomposer.triage(&request).await });
@@ -473,8 +484,24 @@ impl RunLoop {
                     "the triage task ended abnormally: {e}"
                 ))),
             };
+            let consult = match consult {
+                Some((route, c)) => {
+                    Some(
+                        c.await
+                            .unwrap_or_else(|e| crate::consult::ConsultOutcome::Failed {
+                                route,
+                                why: format!("the consult task ended abnormally: {e}"),
+                                ms: 0,
+                            }),
+                    )
+                }
+                None => None,
+            };
             let _ = tx
-                .send(LoopMsg::TriageAnswered(Box::new(TriageDone { answer })))
+                .send(LoopMsg::TriageAnswered(Box::new(TriageDone {
+                    answer,
+                    consult,
+                })))
                 .await;
         });
         Ok(())
@@ -521,6 +548,9 @@ impl RunLoop {
         };
         if let Some(a) = answer {
             self.count_answer(a)?;
+        }
+        if let Some(outcome) = done.consult {
+            self.record_consult(outcome, answer).await?;
         }
         if let Some(t) = self.record.triage.as_mut() {
             t.settled = Some(settled);

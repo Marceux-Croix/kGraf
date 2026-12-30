@@ -16,7 +16,7 @@
 //!   through the Chat Completions adapter against a local server that accepts the
 //!   request and never answers; `stream_*` cancel a streaming fake mid-response.
 //!
-//! Budgets are the medians measured on 2026-09-26 (Apple silicon, release profile)
+//! Budgets are the medians measured (Apple silicon, release profile)
 //! with headroom of about 2.5x, so machine noise passes and a real regression does
 //! not. The on-disk ledger figures are dominated by SQLite's synced writes and
 //! vary run to run by about 2x; the in-memory figures are the loop's own cost. Run: `cargo bench -p kgraf-runtime --bench worker_loop`.

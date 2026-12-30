@@ -20,9 +20,9 @@
 //! (decision 0006). Cost is not a column: it is derived at read time from a price
 //! table, so a pricing change re-derives history instead of invalidating it.
 //!
-//! **Decision 0059: the ledger is hash-chained, event by event.** The first version of this file had eight ways to defeat a
-//! single-digest-per-row chain (the `atk_*` fixtures below are regression tests
-//! for them). The design here answers each of them directly:
+//! **Decision 0059: the ledger is hash-chained, event by event.** A single-digest-per-row chain can
+//! be defeated in eight ways (the `atk_*` fixtures below are regression tests for them). The design
+//! here answers each of them directly:
 //!
 //! - Every **mutation** (`begin`, `settle` (used for settle/fail/cancel/leave
 //!   unreconciled alike), `reconcile`, `redact`, and `mcp` (one recorded MCP
@@ -39,10 +39,9 @@
 //!   (`atk_redact_then_edit`).
 //! - The digest is computed from the **raw stored bytes** of every text and
 //!   integer column, never from a value already parsed into `Settlement`,
-//!   `Protocol` or JSON. The old code hashed the *parsed* enum, so an unparsable
-//!   settlement string and a garbage `raw_usage` blob both collapsed onto the
-//!   same fallback value as a legitimate row and left the digest unchanged
-//!   (`atk_garbage_raw_and_settlement`).
+//!   `Protocol` or JSON. Hashing the *parsed* enum would collapse an unparsable settlement string
+//!   and a garbage `raw_usage` blob onto the same fallback value as a legitimate row and leave the
+//!   digest unchanged (`atk_garbage_raw_and_settlement`).
 //! - Because SQLite's raw usage blob is what redaction exists to delete, the
 //!   digest never hashes it directly; it hashes `raw_hash`, a `blake3` digest of
 //!   the blob stored the moment usage is recorded and left untouched by
@@ -72,10 +71,10 @@
 //!   **off the settle path**. `verify` compares the chain against that anchor
 //!   independently of anything stored in the database itself.
 //!
-//! **The anchor write moved off the settle path (after this file's first version), because it fsynced inline and measured at
-//! ~5 ms per settled call on disk, enough to break the per-turn loop budget.** [`AnchorWriter`] runs on its own thread, coalescing
-//! (`publish` only ever keeps the latest tip; a burst of settles under load
-//! costs one write, not one per settle) and never blocking the caller.
+//! **The anchor write is off the settle path: an inline fsync measures about 5 ms per settled call
+//! on disk, enough to break the per-turn loop budget.** [`AnchorWriter`] runs on its own thread,
+//! coalescing (`publish` only ever keeps the latest tip; a burst of settles under load costs one
+//! write, not one per settle) and never blocking the caller.
 //! **This narrows what `verify` can prove, and the narrowing is exact, not
 //! approximate: an event chained after the anchor writer's last completed
 //! write is not yet covered by the anchor, until the next write lands or
@@ -105,7 +104,7 @@
 //! truncated. `verify`'s logic is unchanged for this; decision 0059 records the
 //! limit.
 //!
-//! **Who writes (2026-09-26).** One writer thread owns every mutation and
+//! **Who writes.** One writer thread owns every mutation and
 //! group-commits whatever is queued; reads run on separate read-only WAL
 //! connections. [`Ledger`]'s doc comment states what that preserves; the chain,
 //! redaction, the anchor, back-fill gating and `verify` above are unchanged by it.
@@ -237,8 +236,7 @@ impl Settlement {
 
 /// Below this many recorded calls on a route, [`Ledger::route_round_stats`]
 /// reports `None` for both figures rather than a median of one or two
-/// samples (design, "The per-machine maximum": "20 s is the default until
-/// then", i.e. until the route has 20 rounds).
+/// samples (decision 0067: 20 s is the default until the route has 20 rounds).
 pub const ROUTE_STATS_MIN_ROUNDS: usize = 20;
 
 /// [`Ledger::route_round_stats`]'s result: `kgraf-capacity::RouteInputs`'s
@@ -518,6 +516,24 @@ pub struct CallToken<'ledger> {
 
 /// Reports whether a caller has stopped a call on purpose.
 type StopProbe = Box<dyn Fn() -> bool + Send + Sync>;
+
+/// A stop scope's probe, shared by everything minted inside the scope.
+type ScopeStop = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The stop probe of the scope the current task runs in, if any.
+fn current_scope_stop() -> Option<ScopeStop> {
+    STOP_SCOPE.try_with(Arc::clone).ok()
+}
+
+/// How a row whose begin was abandoned settles: cancelled when its scope's
+/// caller stopped it on purpose, else unreconciled.
+fn orphan_settlement(stop: Option<&ScopeStop>) -> Settlement {
+    if stop.is_some_and(|stopped| stopped()) {
+        Settlement::Cancelled
+    } else {
+        Settlement::Unreconciled
+    }
+}
 
 tokio::task_local! {
     /// The stop of the caller whose future is running: see [`within_stop_scope`].
@@ -950,14 +966,18 @@ impl<T> LedgerAck<T> {
 ///
 /// Dropped before that (its caller was cancelled: a stopped worker, a steer,
 /// a time limit), it settles the row unreconciled, as a dropped
-/// [`CallToken`] does, so a reserved call never stays in flight for good. The
+/// [`CallToken`] does, so a reserved call never stays in flight for good; or
+/// cancelled, when the stop scope it was made in (`within_stop_scope`) says
+/// its caller stopped it on purpose, as a token minted there would. The
 /// guard has two halves, and together they leave no gap: a row whose id
 /// already reached this side is settled here; a row whose reply had not yet
 /// been sent when this side closed it is settled by the writer, whose send
-/// then fails.
+/// then fails. Both read the same stop probe.
 struct PendingBegin<'a> {
     ledger: &'a Ledger,
     adapter: &'static str,
+    /// The stop scope's probe when the begin was made in one.
+    stop: Option<ScopeStop>,
     /// `None` once the token has been handed out.
     ack: Option<LedgerAck<CallId>>,
 }
@@ -992,7 +1012,7 @@ impl Drop for PendingBegin<'_> {
             // block on an fsync.
             self.ledger.submit_detached(Op::Settle {
                 id,
-                settlement: Settlement::Unreconciled,
+                settlement: orphan_settlement(self.stop.as_ref()),
                 usage: None,
                 request_id: None,
             });
@@ -1047,16 +1067,14 @@ impl Tip {
 
 /// The anchor file's writer, off the settle path entirely.
 ///
-/// **Why.** The first version of this fsynced `.tip` on every settle, inline,
-/// under the same lock a settling call waits on: ~5 ms per settled call on
-/// disk, measured, which broke the per-turn loop budget. Performance wins over having
-/// every settle wait for a durable anchor. What it must not do instead is drop
-/// the anchor's guarantee silently, the fail-loud rule forbids trading a security property
-/// away without saying so, so the guarantee is narrowed and stated precisely
-/// in [`Ledger::verify`]'s doc comment rather than quietly weakened: the anchor
-/// may lag the chain by whatever the writer has not yet flushed, and
-/// [`Ledger::flush_anchor`] (and `Drop`) exist so a caller that needs the
-/// stronger guarantee at a specific point (before shutdown, before a backup)
+/// **Why.** Fsyncing `.tip` on every settle, inline, under the same lock a settling call waits on,
+/// costs about 5 ms per settled call on disk (measured), which breaks the per-turn loop budget.
+/// Performance wins over having every settle wait for a durable anchor. What it must not do instead
+/// is drop the anchor's guarantee silently, the fail-loud rule forbids trading a security property
+/// away without saying so, so the guarantee is narrowed and stated precisely in
+/// [`Ledger::verify`]'s doc comment rather than quietly weakened: the anchor may lag the chain by
+/// whatever the writer has not yet flushed, and [`Ledger::flush_anchor`] (and `Drop`) exist so a
+/// caller that needs the stronger guarantee at a specific point (before shutdown, before a backup)
 /// can wait for it explicitly.
 ///
 /// **How.** `publish` never blocks: it swaps in the latest tip and notifies the
@@ -1216,6 +1234,9 @@ enum Op {
         agent_id: String,
         task_id: String,
         trace: CallTrace,
+        /// The caller's stop scope, read if its caller is gone when the row
+        /// is written (the writer's half of `PendingBegin`'s guard).
+        stop: Option<ScopeStop>,
     },
     Settle {
         id: CallId,
@@ -1421,7 +1442,7 @@ pub(crate) struct WriterFaults {
 /// operation over a channel and wait for its acknowledgement; the writer drains
 /// whatever is queued into one `BEGIN IMMEDIATE ... COMMIT`, one fsync, and
 /// acknowledges each caller only after that commit returns. Measured before this
-/// design (2026-09-26): the fsync itself is about 0.04 ms per WAL
+/// design: the fsync itself is about 0.04 ms per WAL
 /// commit, and the contention was elsewhere, adapters settling synchronously on
 /// async worker threads, full `calls()` scans holding the one connection lock,
 /// and per-id lookups taking that lock once each. So:
@@ -1444,7 +1465,7 @@ pub(crate) struct WriterFaults {
 ///   it has been processed ([`Ledger::read_barrier`]), so a caller that
 ///   submitted a write without waiting (a dropped token) still reads it back.
 ///
-/// **Reuse (reuse existing code), searched 2026-09-26 on crates.io.** `tokio-rusqlite` 0.8
+/// **Reuse, searched on crates.io.** `tokio-rusqlite` 0.8
 /// (MIT) runs one closure per call on a background thread: no group commit, so
 /// one fsync per operation, and async-only. `sqlite-kit` 0.2 (MIT) splits a read
 /// pool from a write connection but serializes writers, again one transaction
@@ -1902,7 +1923,8 @@ impl Ledger {
     /// The `begin` is submitted when this is called. If the returned future is
     /// dropped before it resolves, the row is still written and, with no token
     /// to settle it, stays in flight, which [`Self::unreconciled`] reports, the
-    /// same state a process that died mid-call leaves.
+    /// same state a process that died mid-call leaves; made inside a stop scope
+    /// whose caller has stopped (`within_stop_scope`), it settles cancelled.
     pub fn begin_traced_async(
         &self,
         adapter: &'static str,
@@ -1915,6 +1937,7 @@ impl Ledger {
         PendingBegin {
             ledger: self,
             adapter,
+            stop: current_scope_stop(),
             ack: Some(self.begin_ack(adapter, protocol, model, agent_id, task_id, trace)),
         }
     }
@@ -1936,6 +1959,7 @@ impl Ledger {
                 agent_id: agent_id.to_owned(),
                 task_id: task_id.to_owned(),
                 trace,
+                stop: current_scope_stop(),
             },
             Done::call,
         )
@@ -2105,7 +2129,7 @@ impl Ledger {
     /// `tok_r` is the median of `usage.uncached_input + usage.cache_read +
     /// usage.cache_write + usage.total_output()` across every counted call on
     /// the route. Both are
-    /// `None` (design: "20 s is the default until then") until the route has
+    /// `None` (decision 0067: "20 s is the default until then") until the route has
     /// at least [`ROUTE_STATS_MIN_ROUNDS`] calls.
     pub fn route_round_stats(&self, route: &str) -> Result<RouteRoundStats, LedgerError> {
         let calls = self.read(|conn| {
@@ -2733,11 +2757,10 @@ impl Ledger {
     ///
     /// Gated, not idempotent-by-inspection: the `atk_inserted_row_
     /// laundered_by_backfill` fixture inserts a forged row by hand between two
-    /// opens specifically to see whether a reopen quietly re-chains it. The old
-    /// code ran this unconditionally on every `open` and did exactly that; this
-    /// version runs it once, ever, and after that a settled row with no chain
-    /// event is something [`Self::verify`] reports as forged, not something a
-    /// later `open` heals.
+    /// opens specifically to see whether a reopen quietly re-chains it. Running this
+    /// unconditionally on every `open` would do exactly that, so it runs once, ever, and after that
+    /// a settled row with no chain event is something [`Self::verify`] reports as forged, not
+    /// something a later `open` heals.
     fn migrate_chain_once(conn: &Connection) -> Result<(), LedgerError> {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version >= 1 {
@@ -2885,7 +2908,8 @@ fn run_writer(
         progress.batches.fetch_add(1, Ordering::SeqCst);
         // A `begin` whose caller is gone (its future was dropped while this
         // batch committed: a cancel, a stopped worker, a time limit) minted a
-        // row no token will ever settle. It is settled here, unreconciled, as
+        // row no token will ever settle. It is settled here, unreconciled (or
+        // cancelled, when its stop scope says it was stopped on purpose), as
         // a dropped token settles its own (`CallToken::drop`), so no reserved
         // call stays in flight for good. This is the writer's half of
         // `PendingBegin`'s guard: a reply sent before the caller closed it is
@@ -2894,11 +2918,11 @@ fn run_writer(
         for (request, result) in batch.into_iter().zip(results) {
             if let Some(reply) = request.reply
                 && let Err(Ok(Done::Call(id))) = reply.send(result)
-                && matches!(request.op, Op::Begin { .. })
+                && let Op::Begin { stop, .. } = &request.op
             {
                 orphaned.push(Op::Settle {
                     id,
-                    settlement: Settlement::Unreconciled,
+                    settlement: orphan_settlement(stop.as_ref()),
                     usage: None,
                     request_id: None,
                 });
@@ -3084,6 +3108,7 @@ fn apply_op(conn: &Connection, tip: &mut Tip, op: &Op) -> Result<Done, LedgerErr
             agent_id,
             task_id,
             trace,
+            stop: _,
         } => apply_begin(
             conn, tip, adapter, *protocol, model, agent_id, task_id, trace,
         )
@@ -4486,7 +4511,7 @@ fn write_tip_file(path: &Path, tip: &Tip) -> Result<(), LedgerError> {
 /// On Apple platforms `File::sync_all` issues `F_FULLFSYNC`, a drive-cache
 /// flush that stalls other I/O on the device, while the ledger's commits use
 /// plain `fsync(2)` (`synchronous = FULL` with `PRAGMA fullfsync` off, SQLite's
-/// default). Measured 2026-09-26 with 16 tasks settling on disk: the anchor's
+/// default). Measured with 16 tasks settling on disk: the anchor's
 /// `F_FULLFSYNC` every coalescing window stalled the writer's commits and set the
 /// p99 settle latency near 5.5 ms; with the anchor writer idle it was under
 /// 2 ms. Using the database's own flush also keeps the anchor exactly as durable
@@ -4521,6 +4546,10 @@ fn sqlite_io_error(err: std::io::Error) -> LedgerError {
         Some(err.to_string()),
     ))
 }
+
+#[cfg(test)]
+#[path = "pending_begin_tests.rs"]
+mod pending_begin_tests;
 
 #[cfg(test)]
 mod tests {
@@ -7051,8 +7080,8 @@ mod tests {
         }
     }
 
-    /// Below `ROUTE_STATS_MIN_ROUNDS` calls, both figures are `None` (design:
-    /// "20 s is the default until then").
+    /// Below `ROUTE_STATS_MIN_ROUNDS` calls, both figures are `None` (decision 0067: 20 s is the
+    /// default until then).
     #[test]
     fn route_round_stats_is_none_below_the_minimum_round_count() {
         let ledger = Ledger::open_in_memory().expect("ledger");
@@ -7431,11 +7460,10 @@ mod tests {
     /// Decision 0067: two catalog routes that speak
     /// the same wire adapter (Kimi's own route and another OpenAI-compatible
     /// vendor both use `"openai-chat-completions"`) must get *separate*
-    /// round statistics, not one conflated set. Before this fix,
-    /// `route_round_stats` filtered by `adapter`, which would have mixed
-    /// these two routes' rounds together (and, in production, matched
-    /// neither: `route_capacity_inputs` calls this with the route id, which
-    /// the `adapter` column never contains at all).
+    /// round statistics, not one conflated set. A `route_round_stats` filtered by `adapter` would
+    /// mix these two routes' rounds together (and, in production, matched neither:
+    /// `route_capacity_inputs` calls this with the route id, which the `adapter` column never
+    /// contains at all).
     #[test]
     fn two_routes_on_one_wire_adapter_get_separate_stats() {
         let ledger = Ledger::open_in_memory().expect("ledger");

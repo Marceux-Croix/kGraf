@@ -371,6 +371,7 @@ pub fn partners_of(
     query: CoChangeQuery,
     now: i64,
 ) -> Result<Vec<CoChangePair>> {
+    store.count_read("partners_of");
     let conn = store.conn();
     let mut stmt = conn.prepare_cached(
         "SELECT path_a, path_b, count, last_commit_ts, min_commit_size
@@ -416,6 +417,7 @@ pub fn pairs_among(
     query: CoChangeQuery,
     now: i64,
 ) -> Result<Vec<CoChangePair>> {
+    store.count_read("pairs_among");
     let wanted: std::collections::HashSet<&str> = paths.iter().copied().collect();
     let conn = store.conn();
     let cutoff = query.max_age_seconds.map(|age| now - age);
@@ -491,6 +493,7 @@ pub fn record_task_writes(
 
 /// Tasks that have a recorded write of `path`, most recently observed first.
 pub fn task_writers(store: &GraphStore, path: &str) -> Result<Vec<String>> {
+    store.count_read("task_writers");
     let conn = store.conn();
     let mut stmt = conn.prepare(
         "SELECT task_id FROM task_writes WHERE path = ?1 ORDER BY observed_at DESC, task_id",
@@ -530,6 +533,7 @@ pub fn record_collision(
 
 /// How many collisions have been observed.
 pub fn collision_count(store: &GraphStore) -> Result<u64> {
+    store.count_read("collision_count");
     Ok(store
         .conn()
         .query_row("SELECT COUNT(*) FROM collisions", [], |row| {

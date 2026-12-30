@@ -441,8 +441,7 @@ async fn complete(
     let request = Request::new(model, prompt, max_tokens);
     // `Provider::complete` settles the token itself before returning (every
     // adapter's implementation ends in `.settle_async(...)`), so the caller
-    // must not settle again -- an earlier version of this harness did, and
-    // every single live call failed with "already settled" as a result. The
+    // must not settle again -- settling twice fails every live call with "already settled". The
     // token is consumed for exactly the reason above: every call is attributed to the ledger.
     let response = provider
         .complete(&request, &token)

@@ -47,8 +47,8 @@
 //! but it still holds the hold file, so the check ends as one that could not
 //! run rather than as a quiet tree.
 //!
-//! **What an escaped descendant can still do**, stated rather than hidden
-//!: it is not killed. It runs on, inside the same sandbox, until it exits
+//! **What an escaped descendant can still do**, stated rather than hidden:
+//! it is not killed. It runs on, inside the same sandbox, until it exits
 //! by itself or `RLIMIT_CPU` stops it, with write access to the run's
 //! directory only. Cleanup removes that directory when the run ends, and the
 //! descendant can race it: files it writes after the removal are left in the
@@ -205,7 +205,7 @@ pub struct SandboxRunner {
     accept_partial: bool,
     /// The network checks run with: denied, except where the backend cannot
     /// deny it (Windows), where it is open and every result says so
-    /// ([`CheckNetwork`], decision 0011 amended 2026-10-06).
+    /// ([`CheckNetwork`], decision 0011).
     network: CheckNetwork,
     timeout: Duration,
     /// The bound on a compile (stub-compile and canary) run, separate from the
@@ -709,7 +709,7 @@ impl SandboxRunner {
         }
         // The checkout's installed dependency trees (`node_modules/`, a
         // `.venv/`, `vendor/`), linked into the tree and readable, never
-        // writable (decision 0084, amended 2026-10-06): a check of a
+        // writable (decision 0084): a check of a
         // TypeScript or Python contract needs the project's compiler and
         // libraries. A tree copied from a directory already holds them.
         if let Resolved::Commit { repo, .. } = &self.base {

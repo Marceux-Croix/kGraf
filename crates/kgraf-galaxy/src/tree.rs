@@ -69,7 +69,7 @@ enum Parent {
 /// A code node as the tree keeps it: no strings. Its key and sort label stay in the
 /// model and are read through [`CodeNames`] only where a parent has more children than
 /// the fan-out and they must be sorted into groups. (Copying three strings per node
-/// cost about 8 ms of a 100,000-node build, 2026-09-27.)
+/// cost about 8 ms of a 100,000-node build.)
 #[derive(Debug, Clone, Copy)]
 struct Item {
     /// The directory of its file, interned.

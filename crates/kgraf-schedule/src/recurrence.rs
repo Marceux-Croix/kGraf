@@ -4,38 +4,32 @@
 //! crates.io 2026-09-26) does the parsing and the calendar search. kGraf takes only
 //! that: no scheduler runtime comes with it.
 //!
-//! **Revision.** The first version
-//! of this module ran every search on a dedicated thread with a channel timeout, to get
-//! a hard wall-clock cutoff on `croner`'s search. That was both wrong and unnecessary:
-//! wrong, because a scan of many occurrences (`Schedule::resolve_wake`) then spawned one
-//! thread per occurrence (3,600 threads for one hour of a per-second schedule);
-//! unnecessary, because `croner`'s search (`src/lib.rs:walk`) is a component-wise
-//! calendar walk, not a brute-force second-by-second scan: it advances by field (year,
-//! then month, then day, then hour/minute/second) and is bounded by `YEAR_UPPER_LIMIT`
-//! (5000) and its own internal iteration cap, so a single call is already fast even for
-//! a pattern that never matches. This version drops the thread entirely.
+//! **No thread per search.** Running every search on a dedicated thread with a channel timeout, to
+//! get a hard wall-clock cutoff on `croner`'s search, is wrong and unnecessary: wrong, because a
+//! scan of many occurrences (`Schedule::resolve_wake`) would spawn one thread per occurrence (3,600
+//! threads for one hour of a per-second schedule); unnecessary, because `croner`'s search
+//! (`src/lib.rs:walk`) is a component-wise calendar walk, not a brute-force second-by-second scan:
+//! it advances by field (year, then month, then day, then hour/minute/second) and is bounded by
+//! `YEAR_UPPER_LIMIT` (5000) and its own internal iteration cap, so a single call is already fast
+//! even for a pattern that never matches.
 //!
-//! **Revision 2: no wall-clock budget at
-//! all, not even a post-hoc safety net.** An intermediate version kept a wall-clock
-//! check as a second-line defense against a successful-but-slow search, gated so it
-//! could never override `croner`'s own deterministic failure (a full-suite-load flake
-//! it once caused, since fixed). That defense still
-//! cost, even after that fix: a genuinely valid, successful pattern could still be
-//! refused on a loaded machine, for no correctness benefit `croner`'s own
-//! iteration-bounded search was not already providing. Dropped entirely -
+//! **No wall-clock budget at all, not even a post-hoc safety net.** A wall-clock check on a
+//! successful search would refuse a valid pattern on a loaded machine, for no correctness benefit
+//! `croner`'s own iteration-bounded search does not already provide -
 //! [`RecurrenceRule::next_after_with_clock`]'s own doc has the full argument.
-//! [`RecurrenceRule::new`] still validates a pattern at construction (both
-//! directions), synchronously, with no thread and no budget of any kind.
+//! [`RecurrenceRule::new`] still validates a pattern at construction (both directions),
+//! synchronously, with no thread and no budget of any kind.
 
 use std::str::FromStr;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
 use croner::Cron;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 use crate::error::ScheduleError;
 use crate::timezone::parse_time_zone;
+use crate::zoned::CronZoned;
 
 /// The wake-scan wall-clock bound (`Schedule::resolve_wake`'s own deadline over
 /// however many occurrences it walks to build a catch-up report) - unrelated to a
@@ -55,7 +49,7 @@ pub const DEFAULT_EXPANSION_BUDGET: Duration = Duration::from_secs(5);
 pub struct RecurrenceRule {
     pattern: String,
     cron: Cron,
-    zone: Tz,
+    zone: TimeZone,
 }
 
 impl RecurrenceRule {
@@ -77,7 +71,7 @@ impl RecurrenceRule {
         // makes this call itself fast even for a never-matching pattern (see
         // `next_after_with_clock`'s own doc for why), so no dedicated thread, and no
         // wall-clock budget, is needed for this check either.
-        let now = Utc::now();
+        let now = Timestamp::now();
         rule.next_after_with_clock(now)?;
         // A pattern can construct fine here (its
         // forward search finds an occurrence, possibly years out - e.g. a year field
@@ -91,8 +85,8 @@ impl RecurrenceRule {
     }
 
     /// The zone this rule evaluates in.
-    pub fn zone(&self) -> Tz {
-        self.zone
+    pub fn zone(&self) -> TimeZone {
+        self.zone.clone()
     }
 
     /// The pattern as given.
@@ -105,7 +99,7 @@ impl RecurrenceRule {
     /// `croner` evaluates the calendar (wall-clock) fields in `self.zone`, so a
     /// "every day at 09:00" rule keeps firing at 09:00 local time across a DST
     /// transition; the returned instant's UTC offset moves, not its local hour.
-    pub fn next_after(&self, after: DateTime<Utc>) -> Result<DateTime<Utc>, ScheduleError> {
+    pub fn next_after(&self, after: Timestamp) -> Result<Timestamp, ScheduleError> {
         self.next_after_with_clock(after)
     }
 
@@ -116,34 +110,27 @@ impl RecurrenceRule {
     /// scan cap, unlike walking forward from a remembered `last_seen` a bounded number
     /// of steps (see `Schedule::resolve_wake`, and note that keying the catch-up run on the
     /// caller's scan cap was an earlier mistake).
-    pub fn previous_at_or_before(
-        &self,
-        before: DateTime<Utc>,
-    ) -> Result<DateTime<Utc>, ScheduleError> {
+    pub fn previous_at_or_before(&self, before: Timestamp) -> Result<Timestamp, ScheduleError> {
         self.previous_at_or_before_with_clock(before)
     }
 
     /// [`RecurrenceRule::next_after`]'s own implementation.
     ///
-    /// **No wall-clock check at all.** An
-    /// earlier version measured elapsed time around this call and refused a
-    /// *successful* search that took longer than a safety-net budget, as a defense
-    /// against some hypothetical future `croner` regression. The actual cost of that
-    /// defense: `croner`'s search (`walk`, in
-    /// its own crate) is already bounded by a fixed iteration count
-    /// (`MAX_SEARCH_ITERATIONS`), not by wall time, so it does a fixed amount of
-    /// *work* regardless of machine speed - the wall-clock *time* that work takes
-    /// does not. A post-hoc wall-clock check on top of an already-deterministic
-    /// bound only ever adds a way for a genuinely valid, successful computation to be
-    /// refused on a loaded machine, for no correctness benefit `croner`'s own bound
-    /// was not already providing. Dropped outright, not softened to a log line: a
-    /// log line on a call this fast (well under a millisecond, always) would be pure
-    /// noise.
-    fn next_after_with_clock(&self, after: DateTime<Utc>) -> Result<DateTime<Utc>, ScheduleError> {
-        let local_after = after.with_timezone(&self.zone);
+    /// **No wall-clock check at all.** Measuring elapsed time around this call and refusing a
+    /// *successful* search that takes longer than a safety-net budget would defend only against a
+    /// hypothetical `croner` regression. The actual cost of that defense: `croner`'s search
+    /// (`walk`, in its own crate) is already bounded by a fixed iteration count
+    /// (`MAX_SEARCH_ITERATIONS`), not by wall time, so it does a fixed amount of *work* regardless
+    /// of machine speed - the wall-clock *time* that work takes does not. A post-hoc wall-clock
+    /// check on top of an already-deterministic bound only ever adds a way for a genuinely valid,
+    /// successful computation to be refused on a loaded machine, for no correctness benefit
+    /// `croner`'s own bound was not already providing. Dropped outright, not softened to a log
+    /// line: a log line on a call this fast (well under a millisecond, always) would be pure noise.
+    fn next_after_with_clock(&self, after: Timestamp) -> Result<Timestamp, ScheduleError> {
+        let local_after = CronZoned(after.to_zoned_datetime(self.zone.clone()));
         self.cron
             .find_next_occurrence(&local_after, false)
-            .map(|dt| dt.with_timezone(&Utc))
+            .map(|dt| dt.0.timestamp())
             .map_err(|source| ScheduleError::InvalidRecurrence {
                 pattern: self.pattern.clone(),
                 source,
@@ -154,12 +141,12 @@ impl RecurrenceRule {
     /// [`RecurrenceRule::next_after_with_clock`]'s doc for the reasoning.
     fn previous_at_or_before_with_clock(
         &self,
-        before: DateTime<Utc>,
-    ) -> Result<DateTime<Utc>, ScheduleError> {
-        let local_before = before.with_timezone(&self.zone);
+        before: Timestamp,
+    ) -> Result<Timestamp, ScheduleError> {
+        let local_before = CronZoned(before.to_zoned_datetime(self.zone.clone()));
         self.cron
             .find_previous_occurrence(&local_before, true)
-            .map(|dt| dt.with_timezone(&Utc))
+            .map(|dt| dt.0.timestamp())
             .map_err(|source| ScheduleError::InvalidRecurrence {
                 pattern: self.pattern.clone(),
                 source,
@@ -170,16 +157,16 @@ impl RecurrenceRule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::instant::utc;
 
     #[test]
     fn parses_and_finds_next_occurrence_in_a_named_zone() {
         // Every day at 09:00:00 America/New_York.
         let rule = RecurrenceRule::new("0 0 9 * * *", "America/New_York").unwrap();
-        let after = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let after = utc(2026, 1, 1, 0, 0, 0).unwrap();
         let next = rule.next_after(after).unwrap();
         // 09:00 EST on 2026-01-01 is 14:00 UTC.
-        assert_eq!(next, Utc.with_ymd_and_hms(2026, 1, 1, 14, 0, 0).unwrap());
+        assert_eq!(next, utc(2026, 1, 1, 14, 0, 0).unwrap());
     }
 
     #[test]
@@ -190,13 +177,13 @@ mod tests {
         // occurrence, on March 8, lands after that morning's transition, under EDT
         // (UTC-4).
         let rule = RecurrenceRule::new("0 0 9 * * *", "America/New_York").unwrap();
-        let before = Utc.with_ymd_and_hms(2026, 3, 6, 15, 0, 0).unwrap();
+        let before = utc(2026, 3, 6, 15, 0, 0).unwrap();
         let first = rule.next_after(before).unwrap();
-        assert_eq!(first, Utc.with_ymd_and_hms(2026, 3, 7, 14, 0, 0).unwrap());
+        assert_eq!(first, utc(2026, 3, 7, 14, 0, 0).unwrap());
         let second = rule.next_after(first).unwrap();
         // The next morning, 09:00 EDT is 13:00 UTC: the local hour held, the
         // offset moved.
-        assert_eq!(second, Utc.with_ymd_and_hms(2026, 3, 8, 13, 0, 0).unwrap());
+        assert_eq!(second, utc(2026, 3, 8, 13, 0, 0).unwrap());
     }
 
     #[test]
@@ -206,9 +193,9 @@ mod tests {
         // the day or throw; it fires at the first valid instant at or after the gap,
         // 03:00 EDT (07:00 UTC).
         let rule = RecurrenceRule::new("0 30 2 * * *", "America/New_York").unwrap();
-        let before = Utc.with_ymd_and_hms(2026, 3, 8, 4, 0, 0).unwrap(); // 2026-03-07 23:00 EST
+        let before = utc(2026, 3, 8, 4, 0, 0).unwrap(); // 2026-03-07 23:00 EST
         let next = rule.next_after(before).unwrap();
-        assert_eq!(next, Utc.with_ymd_and_hms(2026, 3, 8, 7, 0, 0).unwrap());
+        assert_eq!(next, utc(2026, 3, 8, 7, 0, 0).unwrap());
     }
 
     #[test]
@@ -219,14 +206,14 @@ mod tests {
         let rule = RecurrenceRule::new("0 30 1 * * *", "America/New_York").unwrap();
         // Start just after Oct 31's own 01:30 EDT (05:30 UTC), so the next occurrence
         // found is the ambiguous Nov 1 firing, not Oct 31's.
-        let before = Utc.with_ymd_and_hms(2026, 10, 31, 6, 0, 0).unwrap();
+        let before = utc(2026, 10, 31, 6, 0, 0).unwrap();
         let first = rule.next_after(before).unwrap();
         // 01:30 EDT (first instance) is 05:30 UTC.
-        assert_eq!(first, Utc.with_ymd_and_hms(2026, 11, 1, 5, 30, 0).unwrap());
+        assert_eq!(first, utc(2026, 11, 1, 5, 30, 0).unwrap());
         // The next day's 01:30 (now back to a single instance, EST) is 06:30 UTC the
         // following day, not a second visit to the repeated hour.
         let second = rule.next_after(first).unwrap();
-        assert_eq!(second, Utc.with_ymd_and_hms(2026, 11, 2, 6, 30, 0).unwrap());
+        assert_eq!(second, utc(2026, 11, 2, 6, 30, 0).unwrap());
     }
 
     #[test]
@@ -236,13 +223,13 @@ mod tests {
         // step: no repeated UTC instant (a duplicate firing) and no UTC gap wider than
         // 30 minutes (a skipped firing).
         let rule = RecurrenceRule::new("0 0,30 * * * *", "America/New_York").unwrap();
-        let mut cursor = Utc.with_ymd_and_hms(2026, 11, 1, 3, 0, 0).unwrap();
+        let mut cursor = utc(2026, 11, 1, 3, 0, 0).unwrap();
         let mut previous = cursor;
         for _ in 0..12 {
             let next = rule.next_after(cursor).unwrap();
             assert!(next > previous, "occurrences must strictly increase in UTC");
             assert_eq!(
-                (next - previous).num_minutes(),
+                next.duration_since(previous).as_mins(),
                 30,
                 "every step must be exactly 30 UTC minutes across the transition"
             );
@@ -265,10 +252,9 @@ mod tests {
 
     #[test]
     fn refuses_a_never_matching_pattern_at_construction_not_at_first_use() {
-        // 31 February never occurs. The defect this replaces: `RecurrenceRule::new`
-        // used to accept this pattern happily and only fail (or, worse, stall a scan)
-        // the first time someone called `next_after` on it. Construction itself must
-        // reject it.
+        // 31 February never occurs. The defect this guards against: A constructor that accepts this
+        // pattern happily would only fail (or, worse, stall a scan) the first time someone called
+        // `next_after` on it. Construction itself must reject it.
         let err = RecurrenceRule::new("0 0 0 31 2 *", "UTC").unwrap_err();
         assert!(
             matches!(err, ScheduleError::InvalidRecurrence { .. }),
@@ -281,7 +267,7 @@ mod tests {
         // This pattern's forward search succeeds (it finds the
         // 2030 occurrence), but a caller asking "the latest occurrence at or before
         // now" - `Schedule::resolve_wake`'s wake-catch-up primitive, run on every
-        // tick - finds nothing before 2030 and used to fail only then, poisoning a
+        // tick - finds nothing before 2030 and would fail only then, poisoning a
         // scheduler tick that had nothing to do with this schedule's own health.
         let err = RecurrenceRule::new("0 0 0 1 1 * 2030", "UTC").unwrap_err();
         assert!(
@@ -293,13 +279,11 @@ mod tests {
 
     #[test]
     fn a_never_matching_pattern_fails_deterministically_with_no_budget_involved() {
-        // the mechanism the two removed tests
-        // here used to exercise (`next_after_with_clock`'s wall-clock budget) no
-        // longer exists at all - `croner`'s own iteration-bounded search is the only
-        // thing this pattern's failure depends on, so its own deterministic
+        // there is no wall-clock budget to exercise: `croner`'s own iteration-bounded search is the
+        // only thing this pattern's failure depends on, so its own deterministic
         // `InvalidRecurrence` is asserted directly, with nothing to inject or defeat.
         let rule = RecurrenceRule::new("0 0 9 * * *", "UTC").unwrap();
-        let after = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let after = utc(2026, 1, 1, 0, 0, 0).unwrap();
         assert!(rule.next_after_with_clock(after).is_ok());
     }
 }

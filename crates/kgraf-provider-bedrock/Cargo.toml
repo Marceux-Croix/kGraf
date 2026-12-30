@@ -15,6 +15,7 @@ kgraf-secrets.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
+kgraf-tls.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing = "0.1"
@@ -30,6 +31,7 @@ bytes = "1"
 http = "1"
 
 [dev-dependencies]
+kgraf-tls = { workspace = true, features = ["test-support"] }
 wiremock.workspace = true
 tempfile.workspace = true
 # An independent SigV4 verifier for the signing tests: it recomputes the signature a

@@ -7,9 +7,9 @@
 //! each one individually honors it. This module gives every process on one
 //! machine one shared counter per `(route, key)` instead.
 //!
-//! ## Reuse search (requirement 1)
+//! ## Reuse
 //!
-//! Searched crates.io and GitHub (2026-09-27) for a cross-process token
+//! Searched crates.io and GitHub for a cross-process token
 //! bucket or GCRA crate before writing this:
 //!
 //! - `governor` (already in this workspace, `ratelimit.rs`) is explicitly
@@ -34,7 +34,7 @@
 //! convention already used by `kgraf-shell::app_dirs` and
 //! `kgraf-mcp::oauth`'s keychain lock directory.
 //!
-//! ## Design (requirement 2)
+//! ## Design
 //!
 //! One SQLite file per user, at [`default_store_path`], holding one row per
 //! `(route, key hash)`: `tat_micros` (the GCRA "theoretical arrival time" in
@@ -74,30 +74,26 @@
 //! (a later connection inherits it automatically), but `synchronous` is a
 //! per-connection setting with no such persistence, so a route's connection
 //! that never set it explicitly ran at SQLite's own default, `FULL`, paying
-//! a full fsync on every commit regardless of contention. That alone was the
-//! measured cause of a 0.1-0.9 s tail at concurrency 1 (no contention at
-//! all) before this fix; with `NORMAL` set, the concurrency-1 max drops to
-//! well under 1 ms (`benches/crosslimit.rs`). `NORMAL`, not `FULL` as the
-//! ledger uses: losing the last commit to a crash between a WAL write and
-//! its checkpoint makes the bucket look emptier than it should, which only
-//! makes the *next* few checks slightly more permissive (the safe direction
-//! for a rate limit, unlike the ledger, where losing a row hides real
-//! spend).
+//! a full fsync on every commit regardless of contention. That alone was a measured 0.1-0.9 s tail
+//! at concurrency 1 (no contention at all); with `NORMAL` set, the concurrency-1 max drops to well
+//! under 1 ms (`benches/crosslimit.rs`). `NORMAL`, not `FULL` as the ledger uses: losing the last
+//! commit to a crash between a WAL write and its checkpoint makes the bucket look emptier than it
+//! should, which only makes the *next* few checks slightly more permissive (the safe direction for
+//! a rate limit, unlike the ledger, where losing a row hides real spend).
 //!
 //! ## Bounded waiting, in two stages
 //!
-//! A check has two different locks to wait for, and each is now bounded
-//! separately, with the second recomputed from what the first already spent,
-//! so their sum never exceeds the caller's own budget:
+//! A check has two different locks to wait for, and each is bounded separately, with the second
+//! recomputed from what the first already spent, so their sum never exceeds the caller's own
+//! budget:
 //!
 //! 1. **The in-process lock on the route's connection**
 //!    ([`RouteLimiter::acquire`](crate::ratelimit::RouteLimiter::acquire),
-//!    via [`SharedLimiterStore::check_bounded`]). This used to be a
-//!    `std::sync::Mutex` taken unconditionally before any budget applied at
-//!    all: eight callers on one route stalled behind a ninth could each wait
-//!    up to the *sum* of everyone ahead of them (measured: about 8.5 s for
-//!    eight 1 s-budget callers behind one stalled holder), each one parked on
-//!    its own blocking-pool thread the whole time. It is now a
+//!    via [`SharedLimiterStore::check_bounded`]). A `std::sync::Mutex` taken before any budget
+//!    applies would let eight callers on one route, stalled behind a ninth, each wait up to the
+//!    *sum* of everyone ahead of them (measured: about 8.5 s for eight 1 s-budget callers behind
+//!    one stalled holder), each one parked on its own blocking-pool thread the whole time. It is
+//!    instead a
 //!    `tokio::sync::Mutex`, acquired with `tokio::time::timeout(budget, ...)`
 //!    **before** any blocking-pool thread is spent at all: a caller that
 //!    cannot get the connection within its own budget returns
@@ -139,14 +135,11 @@
 //! filesystem that silently refuses WAL (common on network shares) would
 //! otherwise pass `open` and only fail on the first real check. **Both
 //! probes together share one bounded deadline** (`OPEN_DEADLINE`, five
-//! seconds): the previous version paired a fixed five-second `busy_timeout`
-//! with its own outer, 200-attempt retry loop for *each* probe separately,
-//! which could compound to roughly 1,000 seconds worst case and then
-//! misreport the result as [`CrossLimitError::ReadOnly`] once the retries
-//! ran out, when the real cause was contention, not a genuinely read-only
-//! file. A busy failure within the deadline is now reported as
-//! [`CrossLimitError::LockTimeout`], distinct from a genuine, non-busy
-//! failure on either probe.
+//! seconds): a fixed five-second `busy_timeout` under an outer, 200-attempt retry loop for *each*
+//! probe separately could compound to roughly 1,000 seconds worst case and then misreport the
+//! result as [`CrossLimitError::ReadOnly`] once the retries ran out, when the real cause was
+//! contention, not a genuinely read-only file. A busy failure within the deadline is now reported
+//! as [`CrossLimitError::LockTimeout`], distinct from a genuine, non-busy failure on either probe.
 //!
 //! **Known platform limits, stated rather than silently hit later:** WAL
 //! mode needs a shared-memory (`-shm`) file with `mmap`-style sharing between
@@ -185,7 +178,7 @@
 //! `stderr` per process per route, only when its own registration lost to a
 //! newer one already there, never per check.
 //!
-//! ## Fail loud (requirement 3)
+//! ## Fail loud
 //!
 //! [`SharedLimiterStore::open`], [`SharedLimiterStore::check`] and
 //! [`SharedLimiterStore::check_bounded`] return `Err` on any I/O or SQLite
@@ -288,7 +281,7 @@ pub enum Admission {
 }
 
 /// Hash a credential into the key id half of a shared limiter's row key.
-/// Never store or log the credential itself (requirement 2). A 64-bit
+/// Never store or log the credential itself. A 64-bit
 /// (16 hex characters) `blake3` prefix: not a security boundary, only enough
 /// to keep two different keys on one route from sharing a bucket by accident.
 pub fn key_id(credential: &str) -> String {
@@ -300,17 +293,15 @@ pub fn key_id(credential: &str) -> String {
 /// The per-user file every kGraf process on this machine shares, or `None`
 /// when there is no home directory to place it under.
 ///
-/// **Never callable from a test.** On 2026-09-27 a test run wrote a real
-/// `rate-limits.sqlite3` into the user's actual per-user data directory,
-/// before this guard (and `kgraf-host::config`'s explicit-store-path seams,
-/// `check_configured_with_store` and `limiters`'s `store_path` parameter)
-/// existed. Under `cfg(test)` this panics instead of resolving anything, so
-/// this crate's own tests, and this crate's own bench and
+/// **Never callable from a test.** Without this guard (and `kgraf-host::config`'s
+/// explicit-store-path seams, `check_configured_with_store` and `limiters`'s `store_path`
+/// parameter) a test run can write a real `rate-limits.sqlite3` into the user's actual per-user
+/// data directory. Under `cfg(test)` this panics instead of resolving anything, so this crate's own
+/// tests, and this crate's own bench and
 /// `crosslimit-hammer`, cannot reach it either (all three already pass an
 /// explicit tempdir path to `SharedLimiterStore::open` directly, never this
 /// function, so the panic should never fire). `cfg(test)` only guards this
-/// one crate; `kgraf-host` (the crate with the two real production call
-/// sites, and the one the 2026-09-27 incident came through) carries its own
+/// one crate; `kgraf-host` (the crate with the two real production call sites) carries its own
 /// matching guard around both of them (`config.rs`'s and `host.rs`'s
 /// `production_rate_limit_store_path`).
 pub fn default_store_path() -> Option<PathBuf> {
@@ -356,11 +347,9 @@ enum BusyOrOther {
 /// Retry `f` against transient `SQLITE_BUSY`/`SQLITE_LOCKED` until `deadline`
 /// elapses, resetting `conn`'s own `busy_timeout` to what remains on every
 /// pass so the whole call, across every retry, never waits past `deadline`
-/// (the previous version paired a fixed `busy_timeout`
-/// with a fixed attempt count, which could compound far past either bound
-/// alone). Only used by [`SharedLimiterStore::open`]; a check's own bounded
-/// wait needs no retry loop at all (see the module doc's "Bounded waiting"
-/// section).
+/// (a fixed `busy_timeout` with a fixed attempt count could compound far past either bound alone).
+/// Only used by [`SharedLimiterStore::open`]; a check's own bounded wait needs no retry loop at all
+/// (see the module doc's "Bounded waiting" section).
 fn retry_until_deadline<T>(
     conn: &Connection,
     deadline: Instant,
@@ -935,8 +924,8 @@ impl SharedLimiterStore {
 
 /// A best-effort, poll-based lock acquisition, bounded by `deadline`, safe to
 /// call from any context, sync or async. `tokio::sync::Mutex::blocking_lock`
-/// is not: it panics when called from inside a tokio runtime of any flavor
-///, which [`SharedLimiterStore::check`]
+/// is not: it panics when called from inside a tokio runtime of any flavor,
+/// which [`SharedLimiterStore::check`]
 /// and [`SharedLimiterStore::register_limit`] can both reach in practice
 /// (`register_limit`, via `RouteLimiter::bind_key`, is itself synchronous but
 /// can run inside an async task in production). `try_lock` never makes that
@@ -959,9 +948,9 @@ fn lock_until(
     }
 }
 
-/// `COMMIT` on success, `ROLLBACK` on any failure (a failed
-/// `COMMIT` used to leave the transaction open on the connection). Shared by
-/// every method that opens a `BEGIN IMMEDIATE` above.
+/// `COMMIT` on success, `ROLLBACK` on any failure (a failed `COMMIT` would otherwise leave the
+/// transaction open on the connection). Shared by every method that opens a `BEGIN IMMEDIATE`
+/// above.
 fn finish_transaction<T>(
     conn: &Connection,
     outcome: rusqlite::Result<T>,

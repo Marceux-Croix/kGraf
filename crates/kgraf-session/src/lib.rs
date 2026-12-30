@@ -181,3 +181,42 @@ pub enum SessionError {
         expected: u64,
     },
 }
+
+kgraf_diag::impl_diag_code!(SessionError, "kgraf-session", {
+    Transcript => "KG-1801",
+    UnknownSkill => "KG-1802",
+    DuplicateSkill => "KG-1803",
+    ModelInvocationDisabled => "KG-1804",
+    NotUserInvocable => "KG-1805",
+    BadAllowedTools => "KG-1806",
+    UnknownAllowedTools => "KG-1807",
+    ToolRefused => "KG-1808",
+    Inventory => "KG-1809",
+    NoSkillPolicy => "KG-1810",
+    SkillVersionChanged => "KG-1811",
+    SkillVersionUnrecorded => "KG-1812",
+    Tool => "KG-1813",
+    TornTranscriptLine => "KG-1814",
+    CorruptTranscriptLine => "KG-1815",
+    TranscriptIo => "KG-1816",
+    ApprovalStore => "KG-1817",
+    TranscriptPoisoned => "KG-1818",
+    TranscriptSeqMismatch => "KG-1819",
+    InvalidUtf8 => "KG-1820",
+    TranscriptLocked => "KG-1821",
+    TranscriptPartialWrite => "KG-1822",
+});
+
+#[cfg(test)]
+mod diag_code_tests_session_error {
+    use super::*;
+
+    /// Every code the enum names is a glossary entry of this crate.
+    #[test]
+    fn every_session_error_code_is_a_glossary_entry_of_kgraf_session() {
+        assert_eq!(
+            kgraf_diag::unlisted_codes(SessionError::DIAG_CODES, "kgraf-session"),
+            Vec::<String>::new()
+        );
+    }
+}

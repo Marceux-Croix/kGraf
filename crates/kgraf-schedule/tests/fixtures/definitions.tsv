@@ -1,0 +1,6 @@
+# definition JSON	one-shot secs	nanos	created_at secs	nanos (- for none, MIN for the default)
+{"id":"once-a","instruction":"do it","zone":"America/New_York","kind":{"OneShot":{"at":"2026-03-08T07:30:00.120Z"}},"missed_run_policy":"RunOnceOnWake","enabled":true,"created_at":"2026-01-02T03:04:05.006Z"}	1772955000	120000000	1767323045	6000000
+{"id":"once-b","instruction":"do it","zone":"America/New_York","kind":{"OneShot":{"at":"2027-11-07T06:00:00Z"}},"missed_run_policy":"RunOnceOnWake","enabled":true,"created_at":"2026-01-02T03:04:05Z"}	1825567200	0	1767323045	0
+{"id":"nightly","instruction":"run it","zone":"Australia/Lord_Howe","kind":{"Recurring":{"cron":"0 30 1 * * *"}},"missed_run_policy":"RunOnceOnWake","enabled":true,"created_at":"2026-10-03T15:00:00.123456Z"}	-	-	1791039600	123456000
+{"id":"old","instruction":"do it","zone":"UTC","kind":{"OneShot":{"at":"2026-01-01T00:00:00Z"}},"missed_run_policy":"RunOnceOnWake","enabled":true,"created_at":"-262143-01-01T00:00:00Z"}	1767225600	0	MIN	MIN
+{"id":"old","instruction":"do it","zone":"UTC","kind":{"OneShot":{"at":"2026-01-01T00:00:00Z"}},"missed_run_policy":"RunOnceOnWake","enabled":true}	1767225600	0	MIN	MIN

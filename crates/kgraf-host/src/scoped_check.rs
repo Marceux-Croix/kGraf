@@ -53,15 +53,14 @@
 //! the whole command runs, as before, and the reason is kept. A whole command
 //! may then fail only because other open contracts of the plan are not merged;
 //! the verifier defers it to the root gate when it fails at the dispatch base
-//! too (`verifier.rs`, decision 0018 amended 2026-10-02). The acceptance
+//! too (`verifier.rs`, decision 0018). The acceptance
 //! command is a root gate in every case ([`with_whole_gate`]).
 //!
 //! **Dependents.** A contract's own package often has no tests, so a narrowed
 //! cargo check is often compile-only. Under cargo, [`dependents`] also names
 //! the packages above the contract's that can build now (no open contract
 //! writes them or anything they build with), at most [`DEPENDENTS_CAP`]; the
-//! verifier runs their checks as an earlier behavior signal (decision 0018,
-//! amended 2026-10-12).
+//! verifier runs their checks as an earlier behavior signal (decision 0018).
 //!
 //! **Known limit.** Cargo narrows to the package, not further: two contracts in
 //! one crate still see each other's stubs fail that crate's tests.
@@ -177,7 +176,7 @@ pub(crate) fn narrowable(command: &str, root: &Path) -> bool {
 /// them, and whether it was appended. The whole acceptance command then judges
 /// the merged result: a narrowed per-contract check ran only its own tests,
 /// and a whole one may have been deferred to this gate for a contract whose
-/// tree lacked other contracts' work (decision 0018, amended 2026-10-02).
+/// tree lacked other contracts' work (decision 0018).
 pub(crate) fn with_whole_gate(mut gates: Vec<String>, verify: &str) -> (Vec<String>, bool) {
     let verify = verify.trim();
     let present = gates.iter().any(|g| g.trim() == verify);
@@ -1186,7 +1185,7 @@ fn cargo_packages(root: &Path) -> BTreeSet<String> {
     out
 }
 
-// -- dependents: an earlier behavior signal (decision 0018, amended 2026-10-12) ------------
+// -- dependents: an earlier behavior signal (decision 0018) ------------
 
 /// Dependent packages whose check runs, at most, per attempt. Each costs one
 /// cargo run on the attempt (and one more without it when it fails); the cap

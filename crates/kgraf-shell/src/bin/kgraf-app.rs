@@ -11,9 +11,8 @@
 //! wait for a GUI-subsystem child by default, so a plain `kgraf-app --probe` returns the prompt
 //! immediately, racing the child's own write, and `%ERRORLEVEL%` is never set from it. Get both the
 //! output and the exit code reliably with: `start /wait kgraf-app --probe` (or, in PowerShell,
-//! `Start-Process -Wait -NoNewWindow kgraf-app -ArgumentList --probe`). This is documented here,
-//! `scripts/release-local.md` and `crates/kgraf-sandbox`'s Windows checklist, not silently left for
-//! a user to discover the hard way.
+//! `Start-Process -Wait -NoNewWindow kgraf-app -ArgumentList --probe`). The Windows packaging
+//! script prints the same advice.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::path::PathBuf;
@@ -114,9 +113,9 @@ fn main() -> Result<()> {
     }
     // Held for the rest of `main`: its `Drop` flushes the writer on every
     // return from here (the early `return Ok(())` for `--probe` below
-    // included), and even while a panic unwinds through `main` (2026-09-27
-    // A `static`'s own `Drop` never runs at process exit, so records
-    // made right before a short-lived run's exit could be lost without this).
+    // included), and even while a panic unwinds through `main`. A `static`'s own `Drop` never runs
+    // at process exit, so records made right before a short-lived run's exit could be lost without
+    // this).
     let _diag_shutdown = kgraf_diag::guard(std::time::Duration::from_secs(2));
     kgraf_diag::record(kgraf_diag::DiagEvent::launch());
     // Warnings from wgpu and egui-wgpu (dropped frames, adapter trouble) go to stderr
@@ -207,11 +206,10 @@ fn main() -> Result<()> {
     result
 }
 
-/// The most specific `KG-nnnn` code and component this `anyhow` chain names
-/// (requirement 3): walks every cause looking for a type that implements
-/// [`kgraf_diag::DiagCode`], returning the first (closest to the top) match.
-/// Falls back to this crate's own catch-all when nothing in the chain is a
-/// type this binary knows how to downcast to.
+/// The most specific `KG-nnnn` code and component this `anyhow` chain names: walks every cause
+/// looking for a type that implements [`kgraf_diag::DiagCode`], returning the first (closest to the
+/// top) match. Falls back to this crate's own catch-all when nothing in the chain is a type this
+/// binary knows how to downcast to.
 fn diag_code_for(err: &anyhow::Error) -> (&'static str, &'static str) {
     use kgraf_diag::DiagCode;
     macro_rules! try_downcast {

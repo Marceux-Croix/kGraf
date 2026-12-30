@@ -37,6 +37,7 @@ members = [
     "crates/kgraf-capacity",
     "crates/kgraf-diag",
     "crates/kgraf-secrets",
+    "crates/kgraf-tls",
     # A per-model brief-following bench (item 8 of the coordination-hardening
     # set): feeds kgraf-core's ProfileStore with Source::Bench tallies, per
     # decision 0075's seam.
@@ -62,8 +63,8 @@ exclude = ["third_party/pdf-extract"]
 
 [workspace.package]
 # Every crate inherits this (`version.workspace = true`); the git tags the
-# release scripts and packaging read against are `v<this>` (see
-# scripts/release-local.md's version-alignment rule). Bump here, and only
+# release scripts and packaging read against are `v<this>` (checked
+# by scripts/check-release-version.sh). Bump here, and only
 # here, when cutting a release; the packaging scripts and `--version` follow
 # automatically (Cargo sets `CARGO_PKG_VERSION` from this at build time).
 version = "0.7.8"
@@ -99,6 +100,7 @@ kgraf-galaxy = { path = "crates/kgraf-galaxy" }
 kgraf-capacity = { path = "crates/kgraf-capacity" }
 kgraf-diag = { path = "crates/kgraf-diag" }
 kgraf-secrets = { path = "crates/kgraf-secrets" }
+kgraf-tls = { path = "crates/kgraf-tls" }
 kgraf-tbench-bridge = { path = "crates/kgraf-tbench-bridge" }
 
 # Where kgraf-diag and kgraf-shell's app_dirs.rs each resolve the per-user
@@ -117,7 +119,7 @@ serde_json = "1"
 # Apache-2.0, no dependencies.
 json-event-parser = "0.3"
 blake3 = "1"
-rusqlite = { version = "0.40", features = ["bundled", "functions"] }
+rusqlite = { version = "0.43", features = ["bundled", "functions"] }
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
 tree-sitter-python = "0.25"
@@ -135,7 +137,11 @@ tree-sitter-ruby = "0.23"
 tree-sitter-c-sharp = "0.23"
 tree-sitter-php = "0.24"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+# `rustls-tls-webpki-roots-no-provider`: reqwest compiles no crypto provider of its
+# own. Every client is built with `use_preconfigured_tls(kgraf_tls::client_config(..))`
+# (decision 0103); a client built without it panics with "No provider set" instead of
+# connecting with classical key exchange.
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-webpki-roots-no-provider"] }
 futures-util = "0.3"
 # The ledger writer's acknowledgement: one oneshot that can be awaited by an
 # async caller or waited on by a blocking one (futures-rs, MIT OR Apache-2.0).
@@ -174,12 +180,16 @@ sha2 = "0.11.0"
 # Google OAuth for Vertex AI: Application Default Credentials discovery, service-account
 # key files, the metadata server, token caching and refresh. MIT (crates.io, version
 # 0.12.7, checked 2026-09-29), maintained by the author of the `rustls` bindings; uses
-# `ring` and `hyper-rustls`, both already in the tree. The official
+# `hyper-rustls`, already in the tree. The official
 # `google-cloud-auth` (Apache-2.0) was checked too: its default features pull a native TLS
 # stack and a second `reqwest`, and `yup-oauth2` (MIT OR Apache-2.0) is a device-flow
 # library first. Nothing hand-rolled: JWT signing and token refresh are cost-path and
 # security code.
-gcp_auth = "0.12.7"
+# `aws-lc-rs` instead of the default `ring`: its token connector then uses
+# `aws_lc_rs::default_provider()`, which offers X25519MLKEM768 first because
+# kgraf-tls turns on rustls's `prefer-post-quantum` (decision 0103). Its JWT RSA
+# signing moves to aws-lc-rs too.
+gcp_auth = { version = "0.13.0", default-features = false, features = ["aws-lc-rs"] }
 
 # Dependencies that do the bulk work of a first reading run optimized in the dev and
 # test profiles: SQLite, the content hash, the parsers and the text splitter at

@@ -1,0 +1,24 @@
+# provider calls, in ledger order
+call agent=orchestrator kind=decompose adapter=fake-plan route=- model=plan-model
+call agent=r1 kind=worker_round adapter=fake-worker route=- model=alpha-model
+call agent=r1 kind=worker_round adapter=fake-worker route=- model=alpha-model
+# provider calls, counted
+count 1 agent=orchestrator kind=decompose adapter=fake-plan route=- model=plan-model
+count 2 agent=r1 kind=worker_round adapter=fake-worker route=- model=alpha-model
+# graph reads through the shared store, by kind
+reads 1 file_paths
+reads 6 file_source_root
+reads 4 inbox_undelivered
+reads 2 intake_after
+reads 3 meta
+reads 8 node
+reads 5 open_facts
+reads 1 pairs_among
+reads 4 resolve_symbol
+reads 4 resolve_symbol_from
+reads 1 sessions_of_run
+reads 6 source_of
+reads 6 source_of_in
+# graph reads for worker context (asked, rendered, left out)
+slices asked=2 rendered=2 left_out=0
+slices total=1

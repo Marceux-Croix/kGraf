@@ -75,8 +75,10 @@ impl RunLoop {
     }
 
     /// A worker ended: its round measure seeds the next worker on the route
-    /// and sets the floor; a stop at its deadline is a notice and a trace
-    /// record with the numbers.
+    /// and sets the floor; any end past its deadline, whatever the outcome,
+    /// is kept as an overrun's possible cause (`limit_overrun.rs`); a
+    /// transcript cut short at the limit is a notice (`attempt_drain.rs`); a
+    /// stop at its deadline is a notice and a trace record with the numbers.
     pub(super) async fn note_worker_time(
         &mut self,
         contract: &str,
@@ -91,19 +93,50 @@ impl RunLoop {
         if let Some(ms) = result.recent_round_ms {
             d.record_round(route, ms);
         }
+        let (limit_ms, deadline_ms, elapsed_ms) =
+            (d.limit_ms(), d.deadline_ms(), d.elapsed_ms(now));
+        let late = elapsed_ms > deadline_ms;
+        if late {
+            d.record_late_stop(crate::limit_overrun::LateStop {
+                contract: contract.to_owned(),
+                worker: worker.to_string(),
+                elapsed_ms,
+                deadline_ms,
+            });
+        }
+        for note in &result.trace_failures {
+            if crate::attempt_drain::is_cut_short(note) {
+                self.notices
+                    .insert(kgraf_secrets::scrub_persist_owned(format!(
+                        "contract {contract}: worker {worker}'s {note}"
+                    )));
+            }
+        }
         let Some(stop) = result.out_of_time else {
             return Ok(());
         };
-        let (limit_ms, deadline_ms, elapsed_ms) =
-            (d.limit_ms(), d.deadline_ms(), d.elapsed_ms(now));
-        let mut text = format!(
-            "contract {contract}: worker {worker} stopped at its time limit {} s into the run's \
-             {} s limit, {} s before its deadline at {} s",
-            secs(elapsed_ms),
-            secs(limit_ms),
-            secs(stop.remaining_ms),
-            secs(deadline_ms)
-        );
+        let Some(d) = self.run_deadline.as_ref() else {
+            return Ok(());
+        };
+        let mut text = if late {
+            // Past its deadline: said in milliseconds, since rounded seconds
+            // read as "0 s before its deadline".
+            format!(
+                "contract {contract}: worker {worker} stopped at its time limit {elapsed_ms} ms \
+                 into the run's {} s limit, {} ms past its deadline at {deadline_ms} ms",
+                secs(limit_ms),
+                elapsed_ms - deadline_ms
+            )
+        } else {
+            format!(
+                "contract {contract}: worker {worker} stopped at its time limit {} s into the \
+                 run's {} s limit, {} s before its deadline at {} s",
+                secs(elapsed_ms),
+                secs(limit_ms),
+                secs(stop.remaining_ms),
+                secs(deadline_ms)
+            )
+        };
         if let Some(last) = stop.last_round_ms {
             text.push_str(&format!("; its last round took {} s", secs(last)));
         }
@@ -138,6 +171,63 @@ impl RunLoop {
             last_round_ms: stop.last_round_ms,
             expected_round_ms: stop.expected_round_ms,
             cut: stop.cut,
+        })
+        .await
+    }
+
+    /// [`Self::note_limit_overrun`] for a run that failed: no report carries
+    /// the notice, so it is printed, and the trace record is written as on
+    /// any end. Failures here are printed: the run's own error is the one
+    /// the caller needs.
+    pub(super) async fn note_limit_overrun_on_error(&mut self) {
+        let Some(over) = self
+            .run_deadline
+            .as_ref()
+            .and_then(|d| d.overrun(self.now()))
+        else {
+            return;
+        };
+        eprintln!(
+            "kgraf-orchestrator: {}",
+            kgraf_secrets::scrub_persist_owned(over.describe())
+        );
+        if let Err(e) = self.note_limit_overrun().await {
+            eprintln!("kgraf-orchestrator: a failed run's time-limit overrun was not traced: {e}");
+        }
+    }
+
+    /// The run ends: when it is past its time limit, a notice and a
+    /// `limit_overrun` trace record say by how much and why
+    /// (`limit_overrun.rs`). Nothing without a limit or inside it.
+    pub(super) async fn note_limit_overrun(&mut self) -> Result<(), OrchestratorError> {
+        let now = self.now();
+        let Some(d) = self.run_deadline.as_ref() else {
+            return Ok(());
+        };
+        let Some(over) = d.overrun(now) else {
+            return Ok(());
+        };
+        let deadline_ms = d.deadline_ms();
+        self.notices
+            .insert(kgraf_secrets::scrub_persist_owned(over.describe()));
+        let (contract, worker) = over
+            .late
+            .as_ref()
+            .map_or((String::new(), String::new()), |l| {
+                (l.contract.clone(), l.worker.clone())
+            });
+        self.trace(TraceEvent::TimeLimit {
+            at_ms: now,
+            contract,
+            worker,
+            action: "limit_overrun".to_owned(),
+            limit_ms: over.limit_ms,
+            deadline_ms,
+            elapsed_ms: over.elapsed_ms,
+            remaining_ms: 0,
+            last_round_ms: None,
+            expected_round_ms: None,
+            cut: false,
         })
         .await
     }

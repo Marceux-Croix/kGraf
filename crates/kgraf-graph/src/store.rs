@@ -132,6 +132,9 @@ pub struct GraphStore {
     /// its connection is closed before the store's own (the last close of a
     /// database checkpoints the WAL).
     wal_scrub: std::sync::Mutex<Option<WalScrub>>,
+    /// This handle's reads by kind, in test builds only (`read_count.rs`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) reads: crate::read_count::ReadCounter,
 }
 
 struct WalScrub {
@@ -184,6 +187,8 @@ impl GraphStore {
             conn,
             root: root.to_path_buf(),
             wal_scrub: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            reads: Default::default(),
         })
     }
 
@@ -266,6 +271,8 @@ impl GraphStore {
             conn,
             root: root.to_path_buf(),
             wal_scrub: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            reads: Default::default(),
         };
         store.migrate(rebuild)?;
         Ok(store)
@@ -594,6 +601,7 @@ impl GraphStore {
 
     /// Every project-level fact whose key starts with `prefix`, by key.
     pub fn meta_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        self.count_read("meta_with_prefix");
         let mut stmt = self
             .conn
             .prepare("SELECT key, value FROM meta WHERE substr(key, 1, ?2) = ?1 ORDER BY key")?;
@@ -607,6 +615,7 @@ impl GraphStore {
     /// to the database, and not otherwise. A poller compares it to skip reading
     /// when nothing changed.
     pub fn data_version(&self) -> Result<i64> {
+        self.count_read("data_version");
         Ok(self
             .conn
             .query_row("PRAGMA data_version", [], |row| row.get(0))?)
@@ -618,6 +627,7 @@ impl GraphStore {
     /// changed; two writes in the same millisecond with the same length still
     /// differ by hash (a length and timestamp digest missed them).
     pub fn meta_digests(&self, prefix: &str) -> Result<Vec<(String, i64, i64)>> {
+        self.count_read("meta_digests");
         self.conn.create_scalar_function(
             "kgraf_fnv64",
             1,
@@ -648,6 +658,7 @@ impl GraphStore {
 
     /// Every `meta` key starting with `prefix`, sorted.
     pub fn meta_keys(&self, prefix: &str) -> Result<Vec<String>> {
+        self.count_read("meta_keys");
         let mut stmt = self
             .conn
             .prepare("SELECT key FROM meta WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key")?;
@@ -657,6 +668,7 @@ impl GraphStore {
 
     /// Read a project-level fact.
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
+        self.count_read("meta");
         Ok(self
             .conn
             .query_row(
@@ -671,6 +683,7 @@ impl GraphStore {
 
     /// The recorded state of a file, if it is indexed.
     pub fn file(&self, path: &str) -> Result<Option<FileRecord>> {
+        self.count_read("file");
         Ok(self
             .conn
             .query_row(
@@ -684,6 +697,7 @@ impl GraphStore {
 
     /// Every indexed file path, sorted.
     pub fn file_paths(&self) -> Result<Vec<String>> {
+        self.count_read("file_paths");
         let mut stmt = self.conn.prepare("SELECT path FROM files ORDER BY path")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -691,6 +705,7 @@ impl GraphStore {
 
     /// How many files are indexed.
     pub fn file_count(&self) -> Result<u64> {
+        self.count_read("file_count");
         Ok(self
             .conn
             .query_row("SELECT COUNT(*) FROM files", [], |row| row.get::<_, i64>(0))?
@@ -699,6 +714,7 @@ impl GraphStore {
 
     /// How many nodes are indexed.
     pub fn node_count(&self) -> Result<u64> {
+        self.count_read("node_count");
         Ok(self
             .conn
             .query_row("SELECT COUNT(*) FROM nodes", [], |row| row.get::<_, i64>(0))?
@@ -707,6 +723,7 @@ impl GraphStore {
 
     /// How many edges are indexed.
     pub fn edge_count(&self) -> Result<u64> {
+        self.count_read("edge_count");
         Ok(self
             .conn
             .query_row("SELECT COUNT(*) FROM edges", [], |row| row.get::<_, i64>(0))?
@@ -716,6 +733,7 @@ impl GraphStore {
     /// Total indexed lines, which is the figure the acceptance criterion
     /// is stated in.
     pub fn line_total(&self) -> Result<u64> {
+        self.count_read("line_total");
         Ok(self.conn.query_row(
             "SELECT COALESCE(SUM(line_count), 0) FROM files",
             [],
@@ -787,6 +805,7 @@ impl GraphStore {
     /// The root recorded for the file at `path`, if it was indexed from a tree
     /// other than the store's root.
     pub fn file_source_root(&self, path: &str) -> Result<Option<std::path::PathBuf>> {
+        self.count_read("file_source_root");
         // An index built before the table existed, opened read-only, never ran the
         // schema script: no table means no recorded root. The query runs first and
         // only that one error reads as "none", so a node lookup costs one statement
@@ -1061,6 +1080,7 @@ impl GraphStore {
 
     /// Every node in a file, in emission order.
     pub fn nodes_in_file(&self, path: &str) -> Result<Vec<NodeRecord>> {
+        self.count_read("nodes_in_file");
         let mut stmt = self.conn.prepare(
             "SELECT n.id, n.file_id, f.path, n.kind, n.name, n.qualified_name, n.parent_id,
                     n.start_line, n.end_line, n.start_byte, n.end_byte, n.signature,
@@ -1075,6 +1095,7 @@ impl GraphStore {
 
     /// One node by id.
     pub fn node(&self, id: &str) -> Result<Option<NodeRecord>> {
+        self.count_read("node");
         Ok(self
             .conn
             .query_row(
@@ -1109,6 +1130,7 @@ impl GraphStore {
     /// every crate's `X`, as the bare name does; a caller that must pick one
     /// uses [`GraphStore::resolve_symbol_from`] with the requesting file.
     pub fn resolve_symbol(&self, name: &str) -> Result<Vec<NodeRecord>> {
+        self.count_read("resolve_symbol");
         self.resolve_path(name, |_| true)
     }
 
@@ -1122,6 +1144,7 @@ impl GraphStore {
     /// which lists them, rather than handed back as if the path had chosen
     /// one. Any other name resolves as in [`GraphStore::resolve_symbol`].
     pub fn resolve_symbol_from(&self, name: &str, from: Option<&str>) -> Result<Vec<NodeRecord>> {
+        self.count_read("resolve_symbol_from");
         let crate_relative = name
             .split("::")
             .next()
@@ -1318,6 +1341,7 @@ impl GraphStore {
     /// [`GraphError::UnknownSymbol`] when nothing matches. A path that names a
     /// file other than the symbol's matches nothing.
     pub fn resolve_file_form(&self, name: &str) -> Result<Vec<NodeRecord>> {
+        self.count_read("resolve_file_form");
         let unknown = || GraphError::UnknownSymbol {
             name: name.to_owned(),
         };
@@ -1388,6 +1412,7 @@ impl GraphStore {
     /// The one-hop neighborhood of a node: everything an edge connects it to, in
     /// either direction, with the edge kind and weight that connects them.
     pub fn neighbors(&self, id: &str) -> Result<Vec<(NodeRecord, EdgeKind, i64, bool)>> {
+        self.count_read("neighbors");
         let mut stmt = self.conn.prepare(
             "SELECT n.id, n.file_id, f.path, n.kind, n.name, n.qualified_name, n.parent_id,
                     n.start_line, n.end_line, n.start_byte, n.end_byte, n.signature,
@@ -1416,6 +1441,7 @@ impl GraphStore {
 
     /// The cached position of a node.
     pub fn position(&self, id: &str) -> Result<Option<Position>> {
+        self.count_read("position");
         Ok(self
             .conn
             .query_row(
@@ -1445,6 +1471,7 @@ impl GraphStore {
     /// longer file would return the wrong lines. A span that no longer fits the
     /// file raises [`GraphError::StaleSpan`].
     pub fn source_of(&self, node: &NodeRecord) -> Result<String> {
+        self.count_read("source_of");
         self.source_of_in(node, None)
     }
 
@@ -1459,6 +1486,7 @@ impl GraphStore {
     /// build) says nothing about any file, so the reads of
     /// [`GraphStore::source_of`] apply.
     pub fn source_of_in(&self, node: &NodeRecord, tree: Option<&Path>) -> Result<String> {
+        self.count_read("source_of_in");
         let indexed: Option<String> = self
             .conn
             .query_row(
@@ -1511,6 +1539,7 @@ impl GraphStore {
 
     /// The highest change-log sequence number written so far.
     pub fn change_watermark(&self) -> Result<i64> {
+        self.count_read("change_watermark");
         Ok(self
             .conn
             .query_row("SELECT COALESCE(MAX(seq), 0) FROM change_log", [], |row| {
@@ -2526,6 +2555,7 @@ impl GraphStore {
 
     /// `run`'s intake rows with an id above `after`, oldest first.
     pub fn intake_after(&self, run: &str, after: i64) -> Result<Vec<IntakeRow>> {
+        self.count_read("intake_after");
         intake_after_on(&self.conn, run, after)
     }
 

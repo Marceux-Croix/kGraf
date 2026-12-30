@@ -26,6 +26,9 @@ mod auth;
 mod gemini;
 mod vertex;
 
+#[cfg(test)]
+mod tls_tests;
+
 pub use auth::{
     CLOUD_PLATFORM_SCOPE, CREDENTIALS_VARIABLE, CredentialSource, GoogleAuth, PROJECT_VARIABLE,
     REGION_VARIABLE, SettingError, VertexSettings, credential_file_secrets,

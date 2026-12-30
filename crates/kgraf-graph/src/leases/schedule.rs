@@ -128,10 +128,9 @@ pub fn schedule_layers(footprints: &[WorkFootprint]) -> Vec<Vec<usize>> {
         // index has every dependency already scheduled (each dependency has a
         // strictly smaller index, and everything smaller is done by induction), so
         // it always passes the filter. No fallback branch is needed, and so no
-        // `.expect()` is either -- an earlier version's
-        // defensive-but-dead branch was exactly the kind of panic-shaped code this
-        // project's "no unwrap outside tests" convention exists to catch, even when,
-        // as here, it provably never fires.
+        // `.expect()` is either -- a defensive-but-dead branch would be exactly the kind of
+        // panic-shaped code this project's "no unwrap outside tests" convention exists to catch,
+        // even when, as here, it provably never fires.
         let ready: Vec<usize> = (0..n)
             .filter(|&k| !scheduled[k] && deps[k].is_subset(&done))
             .collect();

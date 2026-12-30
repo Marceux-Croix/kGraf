@@ -1,65 +1,37 @@
 # Decision 0002: Rust core, local only, all platforms
 
-**Status:** Accepted. The original Tauri shell choice is superseded by a
-later decision; the Rust core, local-only, and all-platform parts stand.
-**Superseded by:** 0054 (in part: the shell choice)
-**Related:** decision 0001
+**Status:** Accepted. The choice of desktop shell is superseded by [0054](0054-a-native-rust-shell-that-runs-without-a-gpu.md).
+
+**Superseded by:** [0054](0054-a-native-rust-shell-that-runs-without-a-gpu.md) (in part: the shell)
+
+**Related:** [0001](0001-native-agent-loop.md)
+
+## In short
+
+kGraf is a desktop program for macOS, Windows and Linux, written in Rust. It runs on your machine, and there is no hosted version. It can read your whole project and run your build without uploading the project to a kGraf service.
 
 ## Context
 
-The interface requirement and the engine requirement pointed at the same
-answer. The graph must render on the order of ten thousand nodes at
-interactive framerate with live updates, which is a job for a browser
-rendering stack. Everything else is a job for a systems language: parsing a
-whole repository into a graph, keeping that index fresh on every edit, and
-running many concurrent agents with real cancellation.
-
-A pairing of a Rust process that owns the logic with a webview or native
-render surface for the interface, packaged as a native application on all
-three platforms, answers both requirements together. The choice of Rust and
-the choice of desktop shape are therefore one decision and not two.
-
-Local-only is a product position. The code a person most wants help with is
-usually the code they can least justify uploading, and a local process can
-read the whole tree, run the build, and idle all day at no marginal cost.
+The code graph has to stay responsive with about ten thousand nodes and live updates. The engine has to parse a whole repository and keep the index fresh on every edit. It also has to run many agents at once and stop any of them for real. The code you most want help with is often the code you can least upload. A local program can read the whole tree, run the build and sit idle at no cost.
 
 ## Decision
 
-kGraf is a desktop application shipping on macOS, Windows, and Linux with a
-real application icon. The core is Rust.
+- A desktop application on macOS, Windows and Linux with its own icon.
+- A Rust core. The desktop shell (the program that draws the window) is native Rust too ([0054](0054-a-native-rust-shell-that-runs-without-a-gpu.md)).
+- No website, no browser version, no hosted mode.
 
-It is not a website, it does not run in a user's browser, and there will be
-no hosted version.
+## Why
 
-## Consequences
+Rust gives real parallelism for indexing and a good parsing library (tree-sitter). A local program keeps your code on your machine.
 
-Packaging, signing, and notarization are real work, and must be solved on
-all three platforms.
+## Options rejected
 
-Sandboxing worker execution must be solved from Rust on three platforms,
-which rules out depending on a Node-only sandbox library without shelling
-out to it. See decision 0011.
+- **A local server with a browser tab.** Easy to build, but the product should be a program, not one tab among forty. An easy hosted mode is not a benefit, because none is wanted.
+- **Electron.** A Node core is the wrong engine for repository-scale parsing and many agents, and each install ships a browser.
+- **TypeScript throughout.** Weaker parsing libraries and no real parallel indexing.
 
-No hosted mode means no server-side anything: no account system, no shared
-state, no remote index. Any future proposal requiring a kGraf-operated
-service supersedes this record rather than extending it.
+## Consequences and limits
 
-## Alternatives considered
-
-**Local server plus a browser tab.** Simplest to build and debug, and a
-later hosted mode would be nearly free. Rejected on the product requirement:
-the thing must be a program with an icon, where the work lives, not a tab
-competing with forty other tabs. The "nearly free hosted mode" is not a
-benefit here because a hosted mode is explicitly unwanted.
-
-**Electron.** Mature and well understood. Rejected: it implies a Node core,
-which is the wrong engine for repository-scale parsing and for many
-concurrent agents, and it ships a browser with every install.
-
-**TypeScript end to end.** One language and shared types across the wire.
-Rejected: weak code-parsing ecosystem for the indexer relative to Rust's
-tree-sitter bindings, and no real parallelism for the indexing pass.
-
-**Rust core with a webview front end.** Chosen. Slower to write than the
-alternatives, and the provider client layer is largely hand-rolled, which
-decision 0001 already commits to regardless.
+- Packaging and signing must be solved on three platforms.
+- Sandboxing worker commands must be solved from Rust on three platforms ([0011](0011-sandboxing-per-platform.md)).
+- There is no account system, shared state or remote index. Any proposal that needs a service run by kGraf would have to replace this record.

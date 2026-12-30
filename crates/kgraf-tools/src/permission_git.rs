@@ -1,4 +1,4 @@
-//! What git runs besides itself (decision 0094, amended 2026-10-06): a
+//! What git runs besides itself (decision 0094): a
 //! configuration value that names a command, given with `-c KEY=VALUE`,
 //! `--config-env`, an environment assignment before `git`, or written with
 //! `git config KEY VALUE`; an alias defined with `!`; and the commands some
@@ -345,7 +345,7 @@ const GLOBAL_VALUED: &[&str] = &[
 /// options are written (`git -c a=b push`, `git -C . push`, `git
 /// --no-pager push`). `None` when `words[at]` is not `git` or names no
 /// subcommand. The command still runs as written; this is only the subject
-/// a rule reads (decision 0094, amended 2026-10-06).
+/// a rule reads (decision 0094).
 pub(super) fn normalized(words: &[String], at: usize) -> Option<Vec<String>> {
     if program_key(&words[at]) != "git" {
         return None;

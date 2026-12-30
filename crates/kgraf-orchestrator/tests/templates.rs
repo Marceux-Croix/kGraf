@@ -569,7 +569,7 @@ fn ledger_spend(p: &Parts, run: &str) -> kgraf_core::Money {
 /// task it knows and for one it never saw, is added on a same-process resume,
 /// exactly once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn skeptic_partial_seed() {
+async fn a_resume_adds_spend_the_book_lacks_once() {
     let dir = tempfile::tempdir().expect("dir");
     let plan = parser_plan();
     let p = Parts::open(

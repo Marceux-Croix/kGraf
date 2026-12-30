@@ -251,7 +251,7 @@ impl AttemptAssembler {
         if let Some(session) = &assembled.env.skills {
             self.skill_directory.register(session);
         }
-        // Decision 0043, amended 2026-10-11: the graph tool is listed only
+        // Decision 0043: the graph tool is listed only
         // while an attempt holds a graph, and a graph can appear mid-run (the
         // run indexes its own writes), so a later attempt's tool list, and so
         // its prefix, can differ from an earlier one's. That is a real change

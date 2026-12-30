@@ -1,5 +1,5 @@
 //! Package stores and installed dependency trees against the real macOS
-//! Seatbelt backend (decision 0084, amended 2026-10-06), with a throwaway
+//! Seatbelt backend (decision 0084), with a throwaway
 //! HOME holding fake credentials. One test per binary, because it sets HOME
 //! before any other thread exists.
 //!

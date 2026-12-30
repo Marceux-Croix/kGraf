@@ -90,6 +90,19 @@ pub fn action_of(turns: &[crate::transcripts::Turn]) -> Option<String> {
     if let Some(intent) = args.get("intent").and_then(|v| v.as_str()) {
         return Some(short(intent));
     }
+    // A patch and a command do not read well as their raw argument: name the file the
+    // patch changes, and join the command's words.
+    if tool == "apply_patch"
+        && let Some(path) = args.get("patch").and_then(|v| v.as_str()).and_then(patched)
+    {
+        return Some(short(&format!("edits {path}")));
+    }
+    if tool == "shell"
+        && let Some(words) = args.get("command").and_then(|v| v.as_array())
+    {
+        let words: Vec<&str> = words.iter().filter_map(|w| w.as_str()).collect();
+        return Some(short(&format!("runs {}", words.join(" "))));
+    }
     let first = args
         .as_object()
         .and_then(|o| o.values().find_map(|v| v.as_str()))
@@ -97,6 +110,15 @@ pub fn action_of(turns: &[crate::transcripts::Turn]) -> Option<String> {
     Some(match first {
         Some(arg) => format!("{tool} {arg}"),
         None => tool.clone(),
+    })
+}
+
+/// The first file a patch names, from its `*** Update File: <path>` line.
+fn patched(patch: &str) -> Option<&str> {
+    patch.lines().find_map(|l| {
+        ["*** Update File: ", "*** Add File: ", "*** Delete File: "]
+            .iter()
+            .find_map(|head| l.strip_prefix(head))
     })
 }
 
@@ -1057,6 +1079,22 @@ pub(crate) mod tests {
             ])
             .as_deref(),
             Some("read_file src/lib.rs")
+        );
+        assert_eq!(
+            action_of(&[call(
+                "apply_patch",
+                serde_json::json!({"patch": "*** Begin Patch\n*** Add File: shop/a.py\n+x\n"})
+            )])
+            .as_deref(),
+            Some("edits shop/a.py")
+        );
+        assert_eq!(
+            action_of(&[call(
+                "shell",
+                serde_json::json!({"command": ["cargo", "test"]})
+            )])
+            .as_deref(),
+            Some("runs cargo test")
         );
         assert_eq!(action_of(&[Turn::Assistant("no tools".into())]), None);
 

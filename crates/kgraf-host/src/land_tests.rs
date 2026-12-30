@@ -2323,3 +2323,6 @@ fn the_start_snapshot_is_read_in_the_start_branchs_worktree() {
         Some("cat")
     );
 }
+
+#[path = "land_failpoint_tests.rs"]
+mod failpoints;

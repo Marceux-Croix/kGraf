@@ -4,7 +4,6 @@
 
 mod support;
 
-use chrono::{TimeDelta, TimeZone, Utc};
 use kgraf_orchestrator::{
     Orchestrator, OrchestratorError, OrchestratorFactory, ReadinessFailure, ScheduledRuns,
     SchedulerLoop, TickEvent, TrackedSchedule,
@@ -167,8 +166,9 @@ async fn leases_are_renewed_between_slow_starts() {
         "{second:?}"
     );
     // The tick-start renewal alone would expire `a` at due_b + lease.
-    let just_after =
-        due_b + TimeDelta::from_std(lease).expect("lease") + TimeDelta::milliseconds(200);
+    let just_after = due_b
+        + jiff::SignedDuration::try_from(lease).expect("lease")
+        + jiff::SignedDuration::from_millis(200);
     let expired = store
         .lock()
         .expect("store")
@@ -180,7 +180,7 @@ async fn leases_are_renewed_between_slow_starts() {
     );
 }
 
-fn tracked(schedule: Schedule, created_at: chrono::DateTime<Utc>) -> TrackedSchedule {
+fn tracked(schedule: Schedule, created_at: jiff::Timestamp) -> TrackedSchedule {
     TrackedSchedule {
         schedule,
         enabled: true,
@@ -195,7 +195,7 @@ fn tracked(schedule: Schedule, created_at: chrono::DateTime<Utc>) -> TrackedSche
 async fn drain(
     loop_: &mut SchedulerLoop,
     schedules: &[TrackedSchedule],
-    now: chrono::DateTime<Utc>,
+    now: jiff::Timestamp,
 ) -> Vec<TickEvent> {
     let mut all = Vec::new();
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
@@ -211,30 +211,32 @@ async fn drain(
     panic!("scheduled run never settled: {all:?}");
 }
 
-fn t(h: u32) -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 9, 26, h, 0, 0)
-        .single()
-        .expect("time")
+/// A UTC calendar instant.
+fn utc(y: i16, mo: i8, d: i8, h: i8, mi: i8, s: i8) -> Result<jiff::Timestamp, jiff::Error> {
+    jiff::civil::datetime(y, mo, d, h, mi, s, 0)
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .map(|z| z.timestamp())
 }
 
-fn tm(h: u32, m: u32, s: u32) -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 9, 26, h, m, s)
-        .single()
-        .expect("time")
+fn t(h: i8) -> jiff::Timestamp {
+    utc(2026, 9, 26, h, 0, 0).expect("time")
+}
+
+fn tm(h: i8, m: i8, s: i8) -> jiff::Timestamp {
+    utc(2026, 9, 26, h, m, s).expect("time")
 }
 
 /// A `Skip`-policy schedule, ticked steadily right across its own due time, must
-/// still fire exactly once - the defect this replaces treated every tick as a "wake"
-/// evaluation, under which `Skip` (which only ever catches up on a real gap) never
-/// fired an on-time occurrence at all.
+/// still fire exactly once - treating every tick as a "wake" evaluation would mean `Skip` (which
+/// only ever catches up on a real gap) never fires an on-time occurrence at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_skip_policy_schedule_ticked_across_its_due_time_fires_exactly_once() {
     let dir = tempfile::tempdir().expect("dir");
     let factory = factory(dir.path(), false);
     let starter = scheduled_runs(factory.clone(), &["skip"]);
     let store = Arc::new(Mutex::new(ScheduleStore::open_in_memory().expect("store")));
-    let mut loop_ =
-        SchedulerLoop::new(store, starter, "a").with_on_time_window(TimeDelta::seconds(30));
+    let mut loop_ = SchedulerLoop::new(store, starter, "a")
+        .with_on_time_window(jiff::SignedDuration::from_secs(30));
 
     let schedule = Schedule::recurring("skip", "0 0 * * * *", "UTC")
         .expect("valid")
@@ -253,7 +255,7 @@ async fn a_skip_policy_schedule_ticked_across_its_due_time_fires_exactly_once() 
             .iter()
             .filter(|e| matches!(e, TickEvent::Started { .. }))
             .count();
-        now += chrono::Duration::seconds(20);
+        now += jiff::SignedDuration::from_secs(20);
     }
     assert_eq!(
         started, 1,
@@ -363,7 +365,7 @@ async fn a_capacity_refusal_defers_visibly_and_never_counts_toward_the_pause_thr
     // a full lease later): "second" must be reclaimed and started on this very next
     // tick.
     drain(&mut loop_, &schedules, due).await;
-    let next_tick = due + chrono::TimeDelta::seconds(1);
+    let next_tick = due + jiff::SignedDuration::from_secs(1);
     let events = loop_.tick(&schedules, next_tick).await;
     // A deferral retry that succeeds is reported as a start after
     // deferral, never `Reclaimed` - "second" was never abandoned, only
@@ -433,11 +435,10 @@ async fn a_disabled_in_definition_schedule_never_fires_while_its_enabled_twin_do
 /// Acceptance: "a recurring schedule fires on time" and "a crash between claim and
 /// run does not fire the occurrence twice" - two independent `SchedulerLoop`s (two
 /// app instances) racing for real, concurrently, on the same on-disk claim table.
-/// The previous version of this test ran the two ticks strictly sequentially (A
-/// then B), so B's own tick always saw A's already-advanced `last_seen` and never
-/// even attempted `claim_occurrence` - the test would have passed with fencing
-/// removed entirely. A `tokio::sync::Barrier` now forces both into their claim
-/// attempt at the same instant.
+/// Running the two ticks strictly sequentially (A then B) would mean B's own tick always sees A's
+/// already-advanced `last_seen` and never even attempts `claim_occurrence` - the test would pass
+/// with fencing removed entirely. A `tokio::sync::Barrier` now forces both into their claim attempt
+/// at the same instant.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_schedule_fires_once_across_two_app_instances() {
     let root = tempfile::tempdir().expect("dir");
@@ -445,7 +446,7 @@ async fn a_schedule_fires_once_across_two_app_instances() {
     ScheduleStore::open(&db_path).expect("create the claim table file");
 
     let due = t(3);
-    let created_at = due - chrono::Duration::hours(2);
+    let created_at = due - jiff::SignedDuration::from_hours(2);
     let schedule = Schedule::one_shot("nightly", due, "UTC").expect("valid schedule");
     let schedules = Arc::new([tracked(schedule, created_at)]);
 
@@ -463,7 +464,7 @@ async fn a_schedule_fires_once_across_two_app_instances() {
 
     // Prime both, well before `due`, so the race below is the schedule's on-time
     // firing rather than either instance's own first-ever-evaluation baseline.
-    let prime = due - chrono::Duration::hours(1);
+    let prime = due - jiff::SignedDuration::from_hours(1);
     loop_a.tick(schedules.as_slice(), prime).await;
     loop_b.tick(schedules.as_slice(), prime).await;
 
@@ -532,10 +533,10 @@ async fn a_crashed_claimants_occurrence_is_reclaimed_and_visibly_marked() {
     let store = Arc::new(Mutex::new(store));
     let mut loop_ = SchedulerLoop::new(store, starter, "b");
     let schedule = Schedule::recurring("h", "0 0 * * * *", "UTC").expect("valid");
-    let schedules = [tracked(schedule, due - chrono::Duration::hours(1))];
+    let schedules = [tracked(schedule, due - jiff::SignedDuration::from_hours(1))];
 
     // Fifty minutes later: past the 30s lease.
-    let later = due + chrono::Duration::minutes(50);
+    let later = due + jiff::SignedDuration::from_mins(50);
     let events = drain(&mut loop_, &schedules, later).await;
     assert!(
         events.iter().any(|e| matches!(e, TickEvent::Reclaimed { schedule_id, due_at } if schedule_id == "h" && *due_at == due)),
@@ -565,7 +566,7 @@ async fn a_one_shot_ten_seconds_out_fires_on_a_twenty_second_tick() {
     let mut loop_ = SchedulerLoop::new(store, starter, "a");
 
     let created_at = tm(0, 0, 0);
-    let at = created_at + chrono::Duration::seconds(10);
+    let at = created_at + jiff::SignedDuration::from_secs(10);
     let schedule = Schedule::one_shot("soon", at, "UTC").expect("valid");
     let schedules = [tracked(schedule, created_at)];
 
@@ -573,7 +574,7 @@ async fn a_one_shot_ten_seconds_out_fires_on_a_twenty_second_tick() {
     let events = drain(
         &mut loop_,
         &schedules,
-        created_at + chrono::Duration::seconds(20),
+        created_at + jiff::SignedDuration::from_secs(20),
     )
     .await;
     assert!(
@@ -602,7 +603,7 @@ async fn a_daily_schedule_added_while_closed_fires_when_the_app_opens() {
     let schedule = Schedule::recurring("daily", "0 0 3 * * *", "UTC").expect("valid");
     let schedules = [tracked(schedule, created_at)];
 
-    let opened = created_at + chrono::Duration::hours(24);
+    let opened = created_at + jiff::SignedDuration::from_hours(24);
     let events = drain(&mut loop_, &schedules, opened).await;
     assert!(
         events
@@ -763,8 +764,8 @@ impl OrchestratorFactory for NoCredential {
 /// succeeds (the process as a whole is set up), but `ready(schedule_id)` fails - must
 /// still disable *that* schedule with the reason shown ("a
 /// schedule whose credential is removed disables itself"). This is the behavior the
-/// whole-process pre-check must never swallow: the fix splits `configured` from
-/// `ready` precisely so this path stays reachable.
+/// whole-process pre-check must never swallow: `configured` is separate from `ready` precisely so
+/// this path stays reachable.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_per_schedule_credential_failure_disables_that_schedule() {
     let mut instructions = std::collections::BTreeMap::new();
@@ -778,7 +779,7 @@ async fn a_per_schedule_credential_failure_disables_that_schedule() {
     )];
     for k in 0..5 {
         loop_
-            .tick(&schedules, t(3) + chrono::Duration::seconds(20 * k))
+            .tick(&schedules, t(3) + jiff::SignedDuration::from_secs(20 * k))
             .await;
     }
     let status = store
@@ -870,20 +871,20 @@ async fn a_failed_run_is_visible_and_counted() {
 
 // ---------------- ported adversarial probes ----------------
 
-/// Port of probe P1: a `Skip`-policy schedule after a real gap (the app closed from
+/// A `Skip`-policy schedule after a real gap (the app closed from
 /// 00:50 to 04:30) must drop the missed occurrence and never fire it, on the tick
 /// that first sees it *or* any later one - not "drop on the first tick after wake,
-/// then fire it on the second because last_seen never advanced" (the exact defect a
-/// heartbeat-based on-time measure produced: the fix computes on-time from `now -
-/// due`, so a missed occurrence stays "not on time" no matter how many ticks pass).
+/// then fire it on the second because last_seen never advanced" (the exact defect a heartbeat-based
+/// on-time measure produces: on-time is computed from `now - due`, so a missed occurrence stays
+/// "not on time" no matter how many ticks pass).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn probe_p1_skip_after_wake_never_fires_the_missed_occurrence() {
     let dir = tempfile::tempdir().expect("dir");
     let factory = factory(dir.path(), false);
     let starter = scheduled_runs(factory.clone(), &["skip"]);
     let store = Arc::new(Mutex::new(ScheduleStore::open_in_memory().expect("store")));
-    let mut loop_ =
-        SchedulerLoop::new(store, starter, "a").with_on_time_window(TimeDelta::seconds(40));
+    let mut loop_ = SchedulerLoop::new(store, starter, "a")
+        .with_on_time_window(jiff::SignedDuration::from_secs(40));
     let schedule = Schedule::recurring("skip", "0 0 * * * *", "UTC")
         .expect("valid")
         .with_missed_run_policy(MissedRunPolicy::Skip);
@@ -903,12 +904,12 @@ async fn probe_p1_skip_after_wake_never_fires_the_missed_occurrence() {
     );
 }
 
-/// Port of probe P2: the real crash-after-commit case, driven through
+/// The real crash-after-commit case, driven through
 /// `tick_schedule` itself (not a hand-seeded claim row), so `last_seen` and the claim
 /// really do commit together the way a live loop's first tick would leave them. A
 /// second loop, waking fifty minutes later (the 30s lease long expired), must reclaim
-/// it and report `TickEvent::Reclaimed` - the defect the lease renewal fixes: with the claim table's
-/// old behavior, `last_seen` already named `due`, so nothing ever proposed it again.
+/// it and report `TickEvent::Reclaimed` - the defect lease renewal prevents: `last_seen` already
+/// names `due`, so without it nothing would propose it again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn probe_p2_a_claim_committed_by_tick_schedule_then_crash_is_reclaimed() {
     let dir = tempfile::tempdir().expect("dir");
@@ -925,7 +926,12 @@ async fn probe_p2_a_claim_committed_by_tick_schedule_then_crash_is_reclaimed() {
     let mut loop_ = SchedulerLoop::new(store.clone(), starter, "b");
     let schedule = Schedule::recurring("h", "0 0 * * * *", "UTC").expect("valid");
     let schedules = [tracked(schedule, t(0))];
-    let events = drain(&mut loop_, &schedules, due + chrono::Duration::minutes(50)).await;
+    let events = drain(
+        &mut loop_,
+        &schedules,
+        due + jiff::SignedDuration::from_mins(50),
+    )
+    .await;
     assert!(
         events
             .iter()
@@ -975,12 +981,11 @@ async fn a_long_live_run_is_never_reclaimed_out_from_under_itself() {
 
 /// Releasing pending occurrences (a
 /// graceful shutdown) makes each one reclaimable on the very next tick rather than
-/// waiting out the whole lease. D2 corrected what that release actually does: the
-/// first version set status back to `pending`, which the `expired_claims` scan -
-/// the only scan that ever looks for an abandoned-looking occurrence - never
-/// selects; a released occurrence was findable by no future tick at all. Status now
-/// stays `claimed` with an already-expired lease, so the same scan a crashed
-/// claimant's occurrence goes through picks up a released one too.
+/// waiting out the whole lease. A release must not set status back to `pending`, which the
+/// `expired_claims` scan - the only scan that ever looks for an abandoned-looking occurrence -
+/// never selects, so no future tick would find it. Status stays `claimed` with an already-expired
+/// lease, so the same scan a crashed claimant's occurrence goes through picks up a released one
+/// too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn release_pending_lets_a_new_loop_reclaim_it_on_the_next_tick() {
     let dir = tempfile::tempdir().expect("dir");
@@ -1015,7 +1020,7 @@ async fn release_pending_lets_a_new_loop_reclaim_it_on_the_next_tick() {
 
     let starter2 = scheduled_runs(factory, &["h"]);
     let mut loop2 = SchedulerLoop::new(store.clone(), starter2, "b");
-    let next_tick = due + chrono::TimeDelta::seconds(1);
+    let next_tick = due + jiff::SignedDuration::from_secs(1);
     let events = drain(&mut loop2, &schedules, next_tick).await;
     assert!(
         events
@@ -1026,7 +1031,7 @@ async fn release_pending_lets_a_new_loop_reclaim_it_on_the_next_tick() {
 }
 
 /// Shutdown must not throw away a real,
-/// already-known result. Port of probe P6: a run finishes but is not yet drained
+/// already-known result. A run finishes but is not yet drained
 /// when `release_pending` runs; the finished run's outcome must be recorded, not
 /// released as though it were still abandoned mid-flight.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1071,7 +1076,7 @@ async fn probe_p6_release_after_finish_then_restart() {
 
 /// A claim released this way (status stays
 /// `claimed`, lease already expired) must actually be picked up by a fresh instance
-/// through the normal loop, at the store level directly - port of probe P7.
+/// through the normal loop, at the store level directly.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn probe_p7_released_pending_row_is_picked_up() {
     let store = ScheduleStore::open_in_memory().expect("store");
@@ -1109,7 +1114,7 @@ async fn probe_p7_released_pending_row_is_picked_up() {
 }
 
 /// A suspend longer than the lease must never
-/// make the loop reclaim its own still-live run - port of probe P5.
+/// make the loop reclaim its own still-live run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn probe_p5_self_reclaim_after_suspend() {
     let dir = tempfile::tempdir().expect("dir");
@@ -1144,9 +1149,8 @@ async fn probe_p5_self_reclaim_after_suspend() {
 /// `probe_p5_self_reclaim_after_suspend` alone cannot tell the two apart - a single
 /// instance's own exclusion already hides the symptom from itself - so this test
 /// inspects the claim table directly, the way a *second*, independent instance
-/// sharing the same store would see it. This is exactly the test the coordinator
-/// asked for: it fails if the renewal call (and its self-heal reclaim on failure) is
-/// removed, even though `probe_p5` alone would not catch that regression.
+/// sharing the same store would see it. It fails if the renewal call (and its self-heal reclaim on
+/// failure) is removed, even though `probe_p5` alone would not catch that regression.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lapsed_lease_is_genuinely_refreshed_in_the_claim_table_not_only_excluded_locally() {
     let dir = tempfile::tempdir().expect("dir");
@@ -1247,7 +1251,7 @@ async fn a_skip_policy_deferral_past_the_on_time_window_is_dropped_not_run_late(
     );
 
     // Past the on-time window, still refused: dropped, not run late.
-    let past_window = due + chrono::TimeDelta::minutes(3);
+    let past_window = due + jiff::SignedDuration::from_mins(3);
     let events = loop_.tick(&schedules, past_window).await;
     assert!(
         events.iter().any(
@@ -1306,7 +1310,7 @@ async fn an_occurrence_held_for_a_manual_run_follows_the_missed_run_policy() {
         .with_missed_run_policy(MissedRunPolicy::RunOnceOnWake);
     let schedules = [tracked(skip, t(0)), tracked(wake, t(0))];
 
-    let later = due + chrono::TimeDelta::minutes(30);
+    let later = due + jiff::SignedDuration::from_mins(30);
     let events = drain(&mut loop_, &schedules, later).await;
     assert!(
         !events.iter().any(|e| matches!(
@@ -1342,7 +1346,7 @@ async fn an_occurrence_held_for_a_manual_run_follows_the_missed_run_policy() {
     );
 }
 
-/// Port of probe P4: DST correctness under the new on-time/wake path, both policies,
+/// DST correctness under the new on-time/wake path, both policies,
 /// twenty-second ticks, across both the fall-back and spring-forward transitions and
 /// a plain half-hourly schedule - each combination must fire at most once per real
 /// occurrence (no duplicate `Started` for the same `due_at`).
@@ -1351,18 +1355,18 @@ async fn probe_p4_dst_new_path_fires_each_occurrence_at_most_once() {
     for (pat, start, end) in [
         (
             "0 30 1 * * *",
-            Utc.with_ymd_and_hms(2026, 11, 1, 4, 0, 0).unwrap(),
-            Utc.with_ymd_and_hms(2026, 11, 1, 8, 0, 0).unwrap(),
+            utc(2026, 11, 1, 4, 0, 0).unwrap(),
+            utc(2026, 11, 1, 8, 0, 0).unwrap(),
         ),
         (
             "0 30 2 * * *",
-            Utc.with_ymd_and_hms(2026, 3, 8, 5, 0, 0).unwrap(),
-            Utc.with_ymd_and_hms(2026, 3, 8, 9, 0, 0).unwrap(),
+            utc(2026, 3, 8, 5, 0, 0).unwrap(),
+            utc(2026, 3, 8, 9, 0, 0).unwrap(),
         ),
         (
             "0 */30 * * * *",
-            Utc.with_ymd_and_hms(2026, 11, 1, 4, 0, 0).unwrap(),
-            Utc.with_ymd_and_hms(2026, 11, 1, 8, 0, 0).unwrap(),
+            utc(2026, 11, 1, 4, 0, 0).unwrap(),
+            utc(2026, 11, 1, 8, 0, 0).unwrap(),
         ),
     ] {
         for policy in [MissedRunPolicy::Skip, MissedRunPolicy::RunOnceOnWake] {
@@ -1370,12 +1374,12 @@ async fn probe_p4_dst_new_path_fires_each_occurrence_at_most_once() {
             let factory = factory(dir.path(), false);
             let starter = scheduled_runs(factory.clone(), &["d"]);
             let store = Arc::new(Mutex::new(ScheduleStore::open_in_memory().expect("store")));
-            let mut loop_ =
-                SchedulerLoop::new(store, starter, "a").with_on_time_window(TimeDelta::seconds(40));
+            let mut loop_ = SchedulerLoop::new(store, starter, "a")
+                .with_on_time_window(jiff::SignedDuration::from_secs(40));
             let s = Schedule::recurring("d", pat, "America/New_York")
                 .expect("valid")
                 .with_missed_run_policy(policy);
-            let schedules = [tracked(s, start - chrono::Duration::hours(1))];
+            let schedules = [tracked(s, start - jiff::SignedDuration::from_hours(1))];
             let mut now = start;
             let mut fired = Vec::new();
             while now <= end {
@@ -1384,7 +1388,7 @@ async fn probe_p4_dst_new_path_fires_each_occurrence_at_most_once() {
                         fired.push(due_at);
                     }
                 }
-                now += chrono::Duration::seconds(20);
+                now += jiff::SignedDuration::from_secs(20);
             }
             let mut sorted = fired.clone();
             sorted.sort();
@@ -1399,10 +1403,10 @@ async fn probe_p4_dst_new_path_fires_each_occurrence_at_most_once() {
 }
 
 /// The claim table stores milliseconds, so a deferral retry reads
-/// its occurrence back truncated. A one-shot instant with sub-millisecond digits used
-/// to look later than its own stored occurrence ("a later occurrence is already
-/// due"), and the deferral was given up at once. Instants are now cut to whole
-/// milliseconds at creation and on load, so the occurrence keeps deferring.
+/// its occurrence back truncated. A one-shot instant with sub-millisecond digits must not look
+/// later than its own stored occurrence ("a later occurrence is already due"), which would give the
+/// deferral up at once. Instants are now cut to whole milliseconds at creation and on load, so the
+/// occurrence keeps deferring.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_one_shot_with_sub_millisecond_digits_keeps_deferring() {
     let dir = tempfile::tempdir().expect("dir");
@@ -1411,7 +1415,7 @@ async fn a_one_shot_with_sub_millisecond_digits_keeps_deferring() {
     let starter = scheduled_runs_capped(factory.clone(), &["first", "second"], 1);
     let store = Arc::new(Mutex::new(ScheduleStore::open_in_memory().expect("store")));
     let mut loop_ = SchedulerLoop::new(store.clone(), starter, "a");
-    let due = t(1) + chrono::TimeDelta::microseconds(123_456);
+    let due = t(1) + jiff::SignedDuration::from_micros(123_456);
     let first = Schedule::one_shot("first", due, "UTC").expect("valid");
     let second = Schedule::one_shot("second", due, "UTC").expect("valid");
     let schedules = [tracked(first, t(0)), tracked(second, t(0))];
@@ -1424,7 +1428,7 @@ async fn a_one_shot_with_sub_millisecond_digits_keeps_deferring() {
     );
     for n in 1..=3 {
         let events = loop_
-            .tick(&schedules, due + chrono::TimeDelta::seconds(n))
+            .tick(&schedules, due + jiff::SignedDuration::from_secs(n))
             .await;
         assert!(
             !events.iter().any(

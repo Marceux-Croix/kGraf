@@ -1,6 +1,6 @@
 //! Streamable HTTP against a hostile or careless server (`common::fake`, a raw
-//! HTTP/1.1 listener): replies `rmcp`'s own server never sends. Each test here
-//! failed before the fix it guards.
+//! HTTP/1.1 listener): replies `rmcp`'s own server never sends. Each test here guards one
+//! hostile-server behavior.
 
 mod common;
 

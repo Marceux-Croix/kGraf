@@ -73,6 +73,11 @@ pub const MAX_MATCH_RINGS: usize = 200;
 pub const ACTOR_LETTER_SIZE: f32 = 12.0;
 pub const ACTOR_DOT_FRACTION: f32 = 0.34;
 pub const ACTOR_DOT_MIN: f32 = 8.0;
+/// The smallest radius of an actor's disk, in points (STG-DRAW-7). Far out, the sprite
+/// is smaller than its own state dot, so the disk is painted over it at this size.
+pub const ACTOR_RADIUS: f32 = 12.0;
+/// The disk's border: 1.2 points of white at 60%.
+const ACTOR_BORDER: f32 = 1.2;
 
 /// What a click on a drawn mark does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -472,6 +477,16 @@ pub fn draw_actors(
         } else {
             1.0
         };
+        let r = r.max(ACTOR_RADIUS);
+        painter.circle(
+            c,
+            r,
+            crate::palette::to_color32(palette.agent).gamma_multiply(alpha),
+            Stroke::new(
+                ACTOR_BORDER,
+                Color32::from_white_alpha(153).gamma_multiply(alpha),
+            ),
+        );
         let galley = painter.layout_no_wrap(letter.to_string(), font.clone(), palette.text);
         halo_text(
             &painter,

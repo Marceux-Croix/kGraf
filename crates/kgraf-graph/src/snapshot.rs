@@ -391,6 +391,7 @@ fn index_in_progress(conn: &rusqlite::Connection) -> Result<Option<i64>> {
 /// The start time of a running index pass, if one is marked (one indexed read, for
 /// a poller deciding whether to resolve now or wait for the pass to end).
 pub fn index_pass_running(store: &GraphStore) -> Result<Option<i64>> {
+    store.count_read("index_pass_running");
     index_in_progress(store.conn())
 }
 
@@ -410,6 +411,7 @@ pub fn read_snapshot(store: &GraphStore) -> Result<GraphSnapshot> {
 
 /// [`read_snapshot`] with lease liveness judged at `now` (ms since the epoch).
 pub fn read_snapshot_at(store: &GraphStore, now: i64) -> Result<GraphSnapshot> {
+    store.count_read("read_snapshot_at");
     read_tx(store, |conn| {
         let (activity, next_expiry_ms) = read_activity(conn, now)?;
         Ok(GraphSnapshot {

@@ -27,12 +27,11 @@
 //! on its drawn ancestor. Only failures and needs-input count, and
 //! a failure counts as needs input: the count pill is yellow either way.
 //!
-//! Written for kGraf. Searched first (2026-09-27): crates.io for tree collapse, tree
+//! Written for kGraf. Searched: crates.io for tree collapse, tree
 //! folding, tree aggregation, hierarchical clustering, graph coarsening and degree of
 //! interest. The clustering crates (`kodama`, `linfa-hierarchical`, `metis-rs`) build a
 //! hierarchy from features, and this one is given; `hylic` is a general tree fold
-//! framework, more than a cut needs. The reference galaxy (codebase-memory-mcp,
-//! evidence 2026-09-24) never aggregates.
+//! framework, more than a cut needs. The reference galaxy (codebase-memory-mcp) never aggregates.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};

@@ -4,7 +4,6 @@
 
 mod support;
 
-use chrono::{TimeZone, Utc};
 use kgraf_orchestrator::{
     Orchestrator, OrchestratorError, OrchestratorFactory, ReadinessFailure, RunStatus,
     ScheduledRuns,
@@ -70,10 +69,7 @@ async fn a_transient_build_failure_counts_and_does_not_disable() {
     let mut instructions = BTreeMap::new();
     instructions.insert("nightly".to_owned(), "make a".to_owned());
     let starter = ScheduledRuns::new(factory.clone(), instructions, 1);
-    let due = Utc
-        .with_ymd_and_hms(2026, 9, 26, 3, 0, 0)
-        .single()
-        .expect("time");
+    let due = utc(2026, 9, 26, 3, 0, 0).expect("time");
     *factory.build_fails.lock().expect("lock") = Some(OrchestratorError::Build {
         detail: "MCP server `gone` did not answer".into(),
         transient: true,
@@ -125,10 +121,7 @@ async fn a_panicking_run_still_ends_with_an_outcome_and_frees_its_slot() {
     let mut instructions = BTreeMap::new();
     instructions.insert("boom".to_owned(), "PANIC make a".to_owned());
     let starter = ScheduledRuns::new(factory, instructions, 1);
-    let due = Utc
-        .with_ymd_and_hms(2026, 9, 26, 3, 0, 0)
-        .single()
-        .expect("time");
+    let due = utc(2026, 9, 26, 3, 0, 0).expect("time");
     assert_eq!(
         starter.start_run("boom", due).await.expect("start"),
         RunStartOutcome::Started
@@ -163,10 +156,7 @@ async fn a_scheduled_run_checks_readiness_first_and_then_runs_to_completion() {
     let mut instructions = BTreeMap::new();
     instructions.insert("nightly".to_owned(), "make a".to_owned());
     let starter = ScheduledRuns::new(factory.clone(), instructions, 2);
-    let due = Utc
-        .with_ymd_and_hms(2026, 9, 26, 3, 0, 0)
-        .single()
-        .expect("time");
+    let due = utc(2026, 9, 26, 3, 0, 0).expect("time");
 
     // A missing credential disables the schedule, and no run starts.
     let out = starter.start_run("nightly", due).await.expect("start");
@@ -218,11 +208,7 @@ async fn concurrent_scheduled_runs_are_capped_and_a_failed_run_is_surfaced() {
     instructions.insert("nightly".to_owned(), "make a".to_owned());
     instructions.insert("broken".to_owned(), "BROKEN make a".to_owned());
     let starter = ScheduledRuns::new(factory, instructions, 1);
-    let t = |h| {
-        Utc.with_ymd_and_hms(2026, 9, 26, h, 0, 0)
-            .single()
-            .expect("time")
-    };
+    let t = |h| utc(2026, 9, 26, h, 0, 0).expect("time");
 
     assert_eq!(
         starter.start_run("nightly", t(1)).await.expect("start"),
@@ -251,4 +237,11 @@ async fn concurrent_scheduled_runs_are_capped_and_a_failed_run_is_surfaced() {
     let err = finished[1].1.as_ref().expect_err("the broken run failed");
     assert!(err.contains("decomposition failed"), "{err}");
     assert!(starter.take_finished().is_empty());
+}
+
+/// A UTC calendar instant.
+fn utc(y: i16, mo: i8, d: i8, h: i8, mi: i8, s: i8) -> Result<jiff::Timestamp, jiff::Error> {
+    jiff::civil::datetime(y, mo, d, h, mi, s, 0)
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .map(|z| z.timestamp())
 }

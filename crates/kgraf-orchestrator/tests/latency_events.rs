@@ -243,7 +243,7 @@ async fn measured_interactions_are_written_with_parts_that_sum() {
     }
     // `/status` printed the note's split, one line.
     assert!(
-        out.status_text.contains("latency note_ack (B1):"),
+        out.status_text.contains("latency note_ack:"),
         "{}",
         out.status_text
     );
@@ -251,7 +251,7 @@ async fn measured_interactions_are_written_with_parts_that_sum() {
         out.report
             .latency
             .iter()
-            .any(|l| l.starts_with("latency contract_merged (B10):")),
+            .any(|l| l.starts_with("latency contract_merged:")),
         "{:?}",
         out.report.latency
     );

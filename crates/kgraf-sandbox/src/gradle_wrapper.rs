@@ -1,5 +1,5 @@
 //! The Gradle wrapper's distribution, reachable offline from a Gradle home
-//! of the command's own (decision 0084, amended 2026-10-06).
+//! of the command's own (decision 0084).
 //!
 //! **Why.** A sandboxed command's Gradle home is a folder in its temporary
 //! folder (`GRADLE_USER_HOME`): the user's home holds `gradle.properties`
@@ -21,7 +21,7 @@
 //! `O_NOFOLLOW`: the temporary folder is writable by earlier commands, and a
 //! link left there never makes the host write outside it.
 //!
-//! Measured (macOS, APFS, debug build, 2026-10-06, test
+//! Measured (macOS, APFS, debug build, test
 //! `the_wrapper_distribution_is_reachable_and_the_user_home_is_not_written`):
 //! well under a millisecond per command; nothing is copied (the test counts
 //! the files and bytes made instead of timing the call).

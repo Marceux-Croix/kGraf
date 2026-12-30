@@ -7,12 +7,11 @@
 //! handle contend for); this file is the real thing,
 //! one `diag-smoke` process per participant.
 //!
-//! **Contention.** The first version of this file (2
-//! symmetric processes, a cap of 6,000 bytes) passed 6 of 6 runs even with
-//! `with_locked` entirely removed. Raising process count and lowering the
-//! cap, symmetrically, did not fix that either: measured up to 8 processes
-//! and a 200-byte cap (a trim on nearly every append), still 5 of 5 unlocked
-//! runs passed. Two things were true at once and each explains part of why:
+//! **Contention.** A symmetric design (2 processes, a cap of 6,000 bytes) passes 6 of 6 runs even
+//! with `with_locked` entirely removed. Raising process count and lowering the cap, symmetrically,
+//! did not fix that either: measured up to 8 processes and a 200-byte cap (a trim on nearly every
+//! append), still 5 of 5 unlocked runs passed. Two things were true at once and each explains part
+//! of why:
 //!
 //! - `trim_locked`'s real critical section (read the file, compute a tail,
 //!   write it to a temp file, rename it over the original) is a handful of
@@ -103,13 +102,12 @@ fn spawn_smoke(
 ///
 /// `stop_file`, when given (the trimmer role only): `diag-smoke` breaks out
 /// of its append loop, deterministically, the first time it observes this
-/// path exist, instead of always running all `count` iterations. Root-caused
-/// 2026-09-28: without this, a trimmer that keeps trimming for a fixed
-/// iteration count long after every appender has already exited will, with
-/// perfect correctness, eventually trim an appender's already-durably-written
-/// last record out of the kept window -- ordinary ring-buffer rotation, not
-/// the stale-read race this test exists to catch. `count` remains the loop's
-/// upper bound, so a caller that never creates `stop_file` still terminates.
+/// path exist, instead of always running all `count` iterations. Without this, a trimmer that keeps
+/// trimming for a fixed iteration count long after every appender has already exited will, with
+/// perfect correctness, eventually trim an appender's already-durably-written last record out of
+/// the kept window -- ordinary ring-buffer rotation, not the stale-read race this test exists to
+/// catch. `count` remains the loop's upper bound, so a caller that never creates `stop_file` still
+/// terminates.
 #[allow(clippy::too_many_arguments)]
 fn spawn_smoke_direct(
     path: &std::path::Path,
@@ -177,20 +175,16 @@ fn several_processes_appending_at_once_glue_nothing_and_lose_nothing() {
 /// and a final, unambiguously-last write into the file is never the one a
 /// stale-based trim silently discards.
 ///
-/// **Root-caused 2026-09-28** (a single observed failure under heavy machine
-/// load, not reproduced by 250 runs of the previous version, 100 of them
-/// under added CPU load; 4 more failures in 150 runs of a first attempted fix
-/// below). Not a locking defect in `store.rs`: `with_locked`'s flock already
-/// serializes every append and trim, cross-process, for the whole operation,
-/// so a concurrent append can never interleave with a trim's
-/// read-modify-rename. A scratch in-process repro (a trimmer with a long,
-/// fixed iteration count racing an appender that finishes in only 3 records)
-/// reproduced the *reported symptom* on the first try: the appender's last
-/// record was missing, but it had been trimmed away entirely correctly, by
-/// ordinary keep-the-newest rotation, many trims after the appender had
-/// already exited -- not clobbered by a stale read while racing it.
+/// **The flake this guards against** shows only rarely, under heavy machine load. It is not a
+/// locking defect in `store.rs`: `with_locked`'s flock already serializes every append and trim,
+/// cross-process, for the whole operation, so a concurrent append can never interleave with a
+/// trim's read-modify-rename. A scratch in-process repro (a trimmer with a long, fixed iteration
+/// count racing an appender that finishes in only 3 records) reproduced the *reported symptom* on
+/// the first try: the appender's last record was missing, but it had been trimmed away entirely
+/// correctly, by ordinary keep-the-newest rotation, many trims after the appender had already
+/// exited -- not clobbered by a stale read while racing it.
 ///
-/// Two layers of the same mistake, both now fixed:
+/// Two layers of the same mistake to avoid:
 ///
 /// 1. The trimmer's old fixed `TRIMMER_RECORDS` count let it keep running,
 ///    and keep legitimately trimming its own later writes to the front of

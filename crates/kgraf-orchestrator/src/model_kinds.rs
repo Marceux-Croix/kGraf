@@ -10,7 +10,10 @@
 //! this crate may call them directly through the typed methods below. Nothing
 //! calls one on its own: using them is the orchestrator's choice, and no
 //! default path does. Decision 0045 still holds: no decider supplies the
-//! collision expectation handshake.
+//! collision expectation handshake. A run that names a decider for a
+//! decision point ([`ModelKindCalls::with_consults`]) has it asked there in
+//! shadow, its answer recorded and never acted on (decision 0102, see
+//! `consult.rs`).
 //!
 //! Every call goes through `kgraf_tools::ModelCalls`, the same path a worker's
 //! tool call takes, attributed to `orchestrator:<run>` with the trace role
@@ -53,6 +56,9 @@ pub struct ModelKindCalls {
     log: CallLog,
     cancel: CancellationToken,
     failures: Arc<Mutex<Vec<String>>>,
+    /// The decision points the run consults a decider at (decision 0102).
+    /// Empty unless configured: then no point consults anything.
+    consults: Vec<crate::consult::ConsultSpec>,
 }
 
 impl ModelKindCalls {
@@ -71,7 +77,45 @@ impl ModelKindCalls {
             log,
             cancel: CancellationToken::new(),
             failures: Arc::new(Mutex::new(Vec::new())),
+            consults: Vec::new(),
         }
+    }
+
+    /// Consult a decider at these decision points (decision 0102). Each
+    /// route must be one of the run's typed-decision routes; the host checks
+    /// that when it builds the run.
+    pub fn with_consults(mut self, consults: Vec<crate::consult::ConsultSpec>) -> Self {
+        self.consults = consults;
+        self
+    }
+
+    /// The route to consult at `point`, when the run names one.
+    pub fn consult_route(&self, point: crate::consult::ConsultPoint) -> Option<&str> {
+        self.consults
+            .iter()
+            .find(|c| c.point == point)
+            .map(|c| c.route.as_str())
+    }
+
+    /// A stop signal that fires with the run's stop, or on its own.
+    pub fn stop_child(&self) -> CancellationToken {
+        self.cancel.child_token()
+    }
+
+    /// [`Self::decide`], with `stop` as the row's stop signal: a call dropped
+    /// after `stop` fires settles its row cancelled.
+    pub async fn decide_until(
+        &self,
+        route: Option<&str>,
+        state: &State,
+        questions: &[Question],
+        stop: CancellationToken,
+    ) -> Result<Called<Vec<Answer>>, ModelCallError> {
+        let who = Attribution {
+            stop: Some(stop),
+            ..self.who.clone()
+        };
+        self.logged.decide(route, state, questions, &who).await
     }
 
     /// Cancel every tool call in flight when `cancel` fires: the run's stop.

@@ -49,7 +49,7 @@ use std::sync::{Arc, Mutex};
 pub mod permission_names;
 
 // What programs run from their arguments and from the worktree's files
-// (decision 0094, amended 2026-10-06), one reader per family.
+// (decision 0094), one reader per family.
 #[path = "permission_code.rs"]
 mod code;
 #[path = "permission_git.rs"]
@@ -663,10 +663,9 @@ impl SettingsLoad {
 }
 
 /// A shell construct the strict script reader ([`script_commands`]) refuses
-/// to judge, which the user may let a mode grant (decision 0094, amended
-/// 2026-10-02). Each is off by default. With one on, a `SHELL -c` script that
-/// uses it is granted, in a mode that grants programs, when a grant covers
-/// every program kGraf can see in the script ([`script_commands_with`]).
+/// to judge, which the user may let a mode grant (decision 0094). Each is off by default. With one
+/// on, a `SHELL -c` script that uses it is granted, in a mode that grants programs, when a grant
+/// covers every program kGraf can see in the script ([`script_commands_with`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScriptConstruct {
@@ -1900,7 +1899,7 @@ pub fn unreadable_commands_in(argv: &[String], ctx: &ReadContext) -> Vec<String>
 
 /// Where the files a call's programs read are found: a Makefile, a
 /// `package.json`, a justfile, `.cargo/config.toml`, a script file given to
-/// an interpreter, git's configuration (decision 0094, amended 2026-10-06).
+/// an interpreter, git's configuration (decision 0094).
 /// The default knows no directory, so every command that runs what a file
 /// says is unreadable.
 #[derive(Clone, Debug, Default)]
@@ -2094,8 +2093,7 @@ fn read_call_in(argv: &[String], ctx: &ReadContext) -> CallReading {
 /// Why a command a shell expands is named by an expansion: its program word
 /// holds a variable, a substitution or a placeholder kGraf could not
 /// resolve (`$CMD x`, `"$@"`, `${X}`). Such a command runs whatever the
-/// expansion holds, which no rule or grant can check (decision 0094, amended
-/// 2026-10-06).
+/// expansion holds, which no rule or grant can check (decision 0094).
 fn named_by_expansion(words: &[String]) -> Option<String> {
     command_roles(words)
         .into_iter()
@@ -2114,8 +2112,7 @@ fn named_by_expansion(words: &[String]) -> Option<String> {
 /// Why a command changes where program names are found: it sets `PATH`
 /// for a program (`PATH=./bin ls`, `env PATH=./bin ls`) or for the commands
 /// after it (`export PATH=./bin`, `PATH=./bin` alone). A name such a command
-/// runs may be any file, which no rule on the name checks (decision 0094,
-/// amended 2026-10-06).
+/// runs may be any file, which no rule on the name checks (decision 0094).
 fn changes_path(words: &[String]) -> Option<String> {
     let set = |w: &String| -> Option<&'static str> {
         let name = w.split_once('=')?.0.trim_end_matches('+');
@@ -2144,8 +2141,8 @@ fn changes_path(words: &[String]) -> Option<String> {
 }
 
 /// Environment variables that choose which file a program name runs
-/// (`PATH`) or make a program load code before its own (decision 0094,
-/// amended 2026-10-06): the dynamic loader's preload and search paths, the
+/// (`PATH`) or make a program load code before its own (decision 0094):
+/// the dynamic loader's preload and search paths, the
 /// shell's startup file for scripts, and the interpreters' startup and
 /// module paths.
 const CODE_VARIABLES: &[&str] = &[
@@ -2322,7 +2319,7 @@ fn push_found(
 }
 
 /// What a command runs besides its own program, read from its arguments
-/// (decision 0094, amended 2026-10-06).
+/// (decision 0094).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Embedded {
     /// An argv run as a command: `find -exec PROG ARGS ;`, `script FILE
@@ -2462,8 +2459,7 @@ fn split_at_braces(words: Vec<String>) -> Vec<Vec<String>> {
 /// Why a command of a script names a program the shell expands into
 /// another name: a program word holding a glob (`/usr/bin/cur?`), a brace
 /// list or range (`cu{r,}l`, `{curl,x}`), or zsh's `=NAME` (the path of
-/// NAME). kGraf cannot tell which program such a word names (decision 0094,
-/// amended 2026-10-06).
+/// NAME). kGraf cannot tell which program such a word names (decision 0094).
 fn expanded_program(words: &[String]) -> Option<String> {
     let braces = |w: &str| -> bool {
         w.find('{').is_some_and(|open| {
@@ -2674,8 +2670,8 @@ impl FileVersion {
 }
 
 /// The text of each file the permission check read, by path and version, so
-/// a repeated check stats a file instead of reading it again (decision 0094,
-/// amended 2026-10-06). Process-wide on purpose, as [`ContentCache`]: an
+/// a repeated check stats a file instead of reading it again (decision 0094).
+/// Process-wide on purpose, as [`ContentCache`]: an
 /// entry is used only for the very version it was read from. Bounded:
 /// cleared when full.
 static FILE_TEXTS: std::sync::LazyLock<Mutex<FileTexts>> =
@@ -2802,8 +2798,8 @@ fn locate_names(
 }
 
 /// A memo of what the permission check parsed out of a file or a piece of
-/// code, keyed by a hash of the text it was parsed from (decision 0094,
-/// amended 2026-10-06). Process-wide on purpose: the key is the content,
+/// code, keyed by a hash of the text it was parsed from (decision 0094).
+/// Process-wide on purpose: the key is the content,
 /// so an entry can never go stale and holds no policy state, and the check
 /// runs on every shell call, often on the same `package.json` or script.
 /// Bounded: cleared when full.
@@ -3267,8 +3263,8 @@ fn embedded_at(words: &[String], at: usize, ctx: &ReadContext) -> Vec<Embedded> 
 }
 
 /// Every program a command runs that a program grant must name, in order,
-/// or why no program grant covers the command (decision 0094, amended
-/// 2026-10-06). A grant of a program that runs another (`env`, `xargs`,
+/// or why no program grant covers the command (decision 0094). A grant of a program that runs
+/// another (`env`, `xargs`,
 /// `sudo`, `sh -c`, `su -c`) does not grant what it runs: each wrapper, the
 /// program it runs, every word that may be either (`sudo -u bob curl` names
 /// `bob` too, which errs toward asking) and every command of a script it
@@ -3285,7 +3281,7 @@ pub fn programs_to_grant(words: &[String]) -> Result<Vec<String>, String> {
 /// (a recipe, a script, a configuration value) from `ctx`'s directory: a
 /// grant of `make`, `npm`, `just` or `python3` covers none of what the file
 /// makes them run, which needs its own grants; a file kGraf cannot read
-/// leaves the command to no grant (decision 0094, amended 2026-10-06).
+/// leaves the command to no grant (decision 0094).
 pub fn programs_to_grant_in(words: &[String], ctx: &ReadContext) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut visits = 0;
@@ -3433,7 +3429,7 @@ const SUBSTITUTION_WORD: &str = "$__kgraf_substitution";
 /// [`split_script`], and whether kGraf cannot tell the script's commands:
 /// a command is named by a command substitution (`$(which curl) x`, ``
 /// `echo curl` x ``, `env $(cmd)`), whose output is the program, or a quote
-/// never closes (decision 0094, amended 2026-10-06). A substitution
+/// never closes (decision 0094). A substitution
 /// elsewhere in a command (`echo $(date)`, `x=$(date)`) is split out and
 /// read as a command of its own.
 fn split_script_flagged(script: &str) -> (Vec<String>, bool) {
@@ -3486,8 +3482,8 @@ fn heredoc_delimiter(chars: &[char], at: usize) -> (String, bool, usize) {
 /// Split a script into its commands as a POSIX shell reads it: on `;`,
 /// `&`, `|`, `&&`, `||` and newlines outside quotes, with backslash escapes,
 /// `$'...'`, line continuations, comments, here-doc bodies, and each
-/// command substitution read as a command of its own (decision 0094,
-/// amended 2026-10-06). Every part is read again as words by `shlex`.
+/// command substitution read as a command of its own (decision 0094).
+/// Every part is read again as words by `shlex`.
 fn split_script_parts(script: &str) -> ScriptSplit {
     let mut parts: Vec<(String, bool)> = Vec::new();
     let mut cur = String::new();
@@ -3943,7 +3939,7 @@ pub const SCRIPT_RUNS_LEAD: &str = "script runs `";
 /// How the mode's command policy names the program of a command that still
 /// lacks a grant while a program it runs has one (`env curl x` with `env`
 /// granted): ``the command runs `PROGRAM` (`COMMAND`)``, the innermost
-/// program first (decision 0094, amended 2026-10-06).
+/// program first (decision 0094).
 pub const COMMAND_RUNS_LEAD: &str = "command runs `";
 
 /// What the policy `by` refused when it refused a call of `tool` with
@@ -4049,7 +4045,7 @@ pub enum Script {
 }
 
 /// Read a shell call's argv as a script a mode may grant command by command
-/// (decision 0094, amended 2026-10-02): `["sh", "-c", SCRIPT]` (or `bash`,
+/// (decision 0094): `["sh", "-c", SCRIPT]` (or `bash`,
 /// `zsh`, `dash`, by bare name, with exactly the `-c` option and no
 /// arguments after the script) whose script is only simple commands joined by
 /// `;`, `&&`, `||`, `|` or newlines.
@@ -4071,7 +4067,7 @@ pub fn script_commands(argv: &[String]) -> Script {
 
 /// [`script_commands`], where a script the strict reader refuses is read
 /// again by a reader that also accepts the constructs the user turned on
-/// (decision 0094, amended 2026-10-02). With none on, it is
+/// (decision 0094). With none on, it is
 /// [`script_commands`] exactly.
 ///
 /// The second reader returns the commands whose program it can see, the
@@ -5375,8 +5371,7 @@ pub(crate) fn critical_deletion_in(
     workspace: Option<&Path>,
 ) -> Option<HardLimit> {
     // The commands a file in the workspace makes a program run (a recipe, a
-    // script's literal calls) are read too (decision 0094, amended
-    // 2026-10-06).
+    // script's literal calls) are read too (decision 0094).
     let ctx = workspace
         .map(|ws| ReadContext::in_worktree(ws, home))
         .unwrap_or_default();
@@ -5819,7 +5814,7 @@ pub(crate) fn hard_limit_in(
     workspace: Option<&Path>,
 ) -> Option<HardLimit> {
     // The files of the workspace a call's programs run (a recipe, a
-    // script) are read from it (decision 0094, amended 2026-10-06).
+    // script) are read from it (decision 0094).
     let ctx = workspace
         .map(|ws| ReadContext::in_worktree(ws, home))
         .unwrap_or_default();
@@ -5850,8 +5845,8 @@ pub(crate) fn hard_limit_in(
     }
     // A command kGraf cannot read (`source FILE`, `bash FILE`, `ssh HOST`)
     // may run what a shell rule names, so while the user has one the call is
-    // asked about in every mode, Bypass too (decision 0094, amended
-    // 2026-10-06). A rule with no pattern already matched above.
+    // asked about in every mode, Bypass too (decision 0094). A rule with no pattern already matched
+    // above.
     if let Some(why) = reading.as_ref().and_then(|r| r.unreadable.first())
         && let Some((kind, rule)) = rules
             .deny
@@ -5984,7 +5979,7 @@ impl ApprovalHook for PermissionRulesHook {
             self.home.as_deref(),
             self.workspace.as_deref(),
         );
-        // Decision 0094, amended 2026-10-02: a script judged only because of
+        // Decision 0094: a script judged only because of
         // a construct the user turned on also meets the rules by program
         // name in its text. Bypass grants scripts whole, whatever the
         // switches say, so its limits stay as they were.
@@ -7047,7 +7042,7 @@ mod tests {
         );
         assert_eq!(c.route_ask("shell", &py), AskRoute::Grant { by: "mode" });
         // A script file kGraf cannot read here is granted by no allow set
-        // (decision 0094, amended 2026-10-06); the worker's command policy,
+        // (decision 0094); the worker's command policy,
         // which reads it from the worktree, grants it there.
         assert_eq!(c.route_ask("shell", &py_file), AskRoute::User);
         assert_eq!(c.route_ask("shell", &mk), AskRoute::User);

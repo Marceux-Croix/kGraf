@@ -214,9 +214,8 @@ fn probe_line(stdout: &[u8]) -> String {
 
 /// Unrelated children started through `kgraf_core::child_run::run` (as
 /// kGraf's git runs are) on four threads, each living about five seconds,
-/// until `stop` is set. Before the fix every such spawn copied every
-/// sandboxed command's pipe ends that existed at that moment, and the
-/// command's reader waited for that child.
+/// until `stop` is set. If such a spawn copied the pipe ends of the sandboxed commands that exist
+/// at that moment, a command's reader would wait for that child.
 fn unrelated_spawns(stop: Arc<AtomicBool>) -> Vec<std::thread::JoinHandle<u32>> {
     (0..4)
         .map(|_| {

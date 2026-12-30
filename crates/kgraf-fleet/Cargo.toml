@@ -9,6 +9,9 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+# Per-variant error codes for the local diagnostics file (decision 0069). No cycle: kgraf-diag
+# depends on neither this crate nor anything above it.
+kgraf-diag.workspace = true
 kgraf-core.workspace = true
 kgraf-decide.workspace = true
 kgraf-provider.workspace = true

@@ -129,8 +129,7 @@ pub struct OpenContract {
     /// Some(routes[0]) }`) looked exactly like a pin from then on, so an
     /// unpinned contract's retry after a failed flight silently kept
     /// landing on the same route that had just failed it, no matter the
-    /// routing policy (found live in the 2026-09-28 distributed-efficacy
-    /// benchmark's `gate_remediation_exhausted` runs).
+    /// routing policy (seen in benchmark runs that ended `gate_remediation_exhausted`).
     ///
     /// A record written before this field existed reads `false`. On resume, a
     /// planned contract with a `route` that never dispatched (and is not a
@@ -333,7 +332,7 @@ pub struct PendingPermission {
     /// The program or path asked for.
     pub subject: String,
     /// The other programs a command grant names with `subject` (decision
-    /// 0094, amended 2026-10-06).
+    /// 0094).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub with: Vec<String>,
     /// The worker whose report asked, and its words (scrubbed, capped).
@@ -667,7 +666,7 @@ pub struct RunStateRecord {
     #[serde(default)]
     pub consumer_tests: crate::consumer_tests::ConsumerTestBook,
     /// Verified contracts whose acceptance says nothing about the work
-    /// (decision 0093, amended 2026-10-05): the check always passes and no
+    /// (decision 0093): the check always passes and no
     /// gate command ran beside it. A refusal the worker never retried is part
     /// of the reason; beside a real check that passed it is a notice instead.
     /// Contract id to reason. The run reports them as unverified, never as

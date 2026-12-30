@@ -239,6 +239,7 @@ async fn a_streaming_call_cut_by_the_deadline_settles_cancelled() {
         deadline: Some(kgraf_runtime::WorkerDeadline {
             at: tokio::time::Instant::now() + Duration::from_millis(500),
             expected_round: None,
+            hard_at: None,
         }),
         ..SpawnOptions::default()
     };

@@ -38,17 +38,27 @@ pub enum ToolError {
     Internal { tool: String, reason: String },
 }
 
-impl kgraf_diag::DiagCode for ToolError {
-    fn diag_code(&self) -> &'static str {
-        match self {
-            ToolError::Access { .. } => "KG-1401",
-            ToolError::Timeout { .. } => "KG-1402",
-            _ => kgraf_diag::catch_all_for("kgraf-tools").code,
-        }
-    }
+kgraf_diag::impl_diag_code!(ToolError, "kgraf-tools", {
+    InvalidInput => "KG-1403",
+    Access => "KG-1401",
+    Cancelled => "KG-1404",
+    Timeout => "KG-1402",
+    UnknownTool => "KG-1405",
+    NotDiscovered => "KG-1406",
+    Internal => "KG-1407",
+});
 
-    fn diag_component(&self) -> &'static str {
-        "kgraf-tools"
+#[cfg(test)]
+mod diag_code_tests_tool_error {
+    use super::*;
+
+    /// Every code the enum names is a glossary entry of this crate.
+    #[test]
+    fn every_tool_error_code_is_a_glossary_entry_of_kgraf_tools() {
+        assert_eq!(
+            kgraf_diag::unlisted_codes(ToolError::DIAG_CODES, "kgraf-tools"),
+            Vec::<String>::new()
+        );
     }
 }
 

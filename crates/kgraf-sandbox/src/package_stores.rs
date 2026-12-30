@@ -1,5 +1,5 @@
 //! Package stores kGraf fills for one project when it runs the project's
-//! dependency install itself (decision 0087, amended 2026-10-07).
+//! dependency install itself (decision 0087).
 //!
 //! Four package managers keep what an install downloads in a store outside
 //! the project, not in it: Go's module cache, Maven's local repository,

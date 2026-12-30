@@ -1,10 +1,7 @@
-//! `KGRAF_DIAG_PATH`/`KGRAF_DIAG_DISABLE`: every
-//! test that runs a real kGraf binary must be able to keep it off the
-//! owner's actual per-user diagnostics file. This also covers the follow-on
-//! bug the fix surfaced: `scrub::install_key` read the real per-user path
-//! unconditionally (`default_path`, not `resolve_path`), so a process with
-//! diagnostics disabled still silently created a real `diagnostics.key`
-//! there the first time it scrubbed any text.
+//! `KGRAF_DIAG_PATH`/`KGRAF_DIAG_DISABLE`: every test that runs a real kGraf
+//! binary must be able to keep it off the user's own diagnostics file. The
+//! same holds for `scrub::install_key`: with diagnostics disabled, it must not
+//! create a `diagnostics.key` in the user's own folder when it scrubs text.
 
 use std::path::PathBuf;
 use std::process::Command;

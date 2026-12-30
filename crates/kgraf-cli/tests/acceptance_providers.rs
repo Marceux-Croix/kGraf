@@ -1,6 +1,6 @@
 //! Provider acceptance, clause by clause.
 //!
-//! The roadmap's criterion reads:
+//! The criterion under test:
 //!
 //! > Issue the same brief to two different providers through one interface, with
 //! > per-worker credentials and base URL. Usage and cost recorded for both,

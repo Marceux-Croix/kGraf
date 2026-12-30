@@ -186,6 +186,8 @@ pub struct ChromeState {
     picker: Picker,
     /// A line said once at the top of the stage (a refused close, a failed pick).
     pub notice: Option<(String, Instant)>,
+    /// What the diagnostics file has already seen of the errors on screen.
+    pub errors: crate::error_feed::ErrorFeed,
     /// The pinned cards to flash: (project folder, card keys, since). A key is
     /// `ask:<id>` for an approval or a failure's key; the first is scrolled to. A
     /// folder, not an index, so a close or an add in between cannot point it at
@@ -240,6 +242,7 @@ impl Default for ChromeState {
             add_error: None,
             picker: Picker::default(),
             notice: None,
+            errors: Default::default(),
             flash: None,
             focus_search: false,
             suggest: Default::default(),
@@ -580,9 +583,9 @@ impl ShellApp {
             eprintln!("warning: {said}");
             self.chrome.notice = Some((said, Instant::now()));
         }
-        // Decision 0072 follow-up 1: a rate-limit mismatch, a registration
-        // failure, or a stuck shared-store lock, all previously only an
-        // `eprintln!` the desktop shell never shows, polled the same way as
+        // Decision 0072: a rate-limit mismatch, a registration failure or a
+        // stuck shared-store lock. An `eprintln!` alone would never show in
+        // the desktop shell, so they are polled the same way as
         // the scrubber's refusal notices just above.
         if let Some(said) = refusal_notice(kgraf_provider::take_rate_limit_notices()) {
             eprintln!("warning: {said}");
@@ -1660,14 +1663,13 @@ impl ShellApp {
             });
         // One rendering: when the feed is an agent's own session,
         // `i.text.show_session` draws the whole thing, transcript included
-        // (design 0067: the reasoning line, children links, "Attach as
+        // (decision 0067: the reasoning line, children links, "Attach as
         // context", composer and stop/resume, plus the conversation itself
         // as its own selectable widget). The plain virtualized path below
         // (`i.text_surface`) is for every other feed (a work-node
         // conversation, an empty selection, search snippets) and is skipped
-        // here, so the conversation is never drawn twice (SR "no second
-        // place to look") and a session's own transcript is one rendering,
-        // not a small box plus the big one below it.
+        // here, so the conversation is never drawn twice (one place to look) and a session's own
+        // transcript is one rendering, not a small box plus the big one below it.
         let is_agent_session = matches!(&i.text.feed, Feed::Conversation(c) if c.agent.is_some());
         //
         // `i.text.show_session` borrows only `i.text` (mutably) and `i.runs`
@@ -1849,7 +1851,8 @@ impl ShellApp {
                         pos2(rect.left() + 90.0, rect.center().y),
                         vec2(24.0, 24.0), // CMP-ROW-3: 52 px time column, 24 px avatar
                     );
-                    let letter = r.who.chars().find(|c| c.is_alphanumeric()).unwrap_or('?');
+                    let who = kgraf_galaxy::agent_name::agent_name(&r.who);
+                    let letter = who.chars().find(|c| c.is_alphanumeric()).unwrap_or('?');
                     avatar(&painter, av, letter, p, None);
                     let mut job = egui::text::LayoutJob::default();
                     let fmt = |font| egui::TextFormat {
@@ -1857,7 +1860,7 @@ impl ShellApp {
                         color: p.text,
                         ..Default::default()
                     };
-                    job.append(&r.who, 0.0, fmt(theme::medium(13.0)));
+                    job.append(who, 0.0, fmt(theme::medium(13.0)));
                     job.append(&format!("  {}", r.text), 0.0, fmt(theme::regular(13.0)));
                     job.wrap.max_width = rect.right() - (av.right() + 10.0) - 8.0;
                     job.wrap.max_rows = 1;
@@ -1874,7 +1877,7 @@ impl ShellApp {
                     resp.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, slot.is_some(), &words)
                     });
-                    let resp = resp.on_hover_text(&r.text);
+                    let resp = resp.on_hover_text(format!("{} {}", r.who, r.text));
                     if slot.is_some() && resp.clicked() {
                         select = slot;
                     }
@@ -2004,14 +2007,36 @@ impl ShellApp {
             .chrome
             .run_json
             .get(&run_json_path(&root), || read_run_json(&root));
+        let model = run_json
+            .planner
+            .clone()
+            .or_else(|| run_json.routes.first().cloned());
+        let (route, route_tip) = match (&model, &run_json.error) {
+            (Some(m), _) => (
+                format!("orchestrator: {m}"),
+                "The orchestrator's route and model, from .kgraf/run.json".to_owned(),
+            ),
+            (None, Some(e)) => ("orchestrator: not configured".to_owned(), e.clone()),
+            (None, None) => (
+                "orchestrator: no route".to_owned(),
+                ".kgraf/run.json names no route".to_owned(),
+            ),
+        };
+        let route = ui
+            .painter()
+            .layout_no_wrap(route, theme::medium(12.0), p.text_2);
+        let chip = vec2(route.size().x + 36.0, 28.0);
         // The project row.
         ui.horizontal(|ui| {
+            // The name and path end where the route chip starts.
+            let text_width = (ui.available_width() - 40.0 - chip.x - 24.0).max(0.0);
             let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
             ui.painter().circle_filled(rect.center(), 20.0, p.raised);
             ui.painter()
                 .circle_stroke(rect.center(), 19.5, Stroke::new(1.0, p.outline));
             chrome::kgraf_mark(ui.painter(), rect.shrink(9.0), p.text);
             ui.vertical(|ui| {
+                ui.set_max_width(text_width);
                 // Page title: 700 18/26 (TYP-1, the type scale).
                 ui.label(RichText::new(&name).font(theme::bold(18.0)).color(p.text));
                 let branch = git_head_path(&root)
@@ -2023,26 +2048,7 @@ impl ShellApp {
                 ui.add(egui::Label::new(RichText::new(path).small().color(p.text_2)).truncate());
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let model = run_json
-                    .planner
-                    .clone()
-                    .or_else(|| run_json.routes.first().cloned());
-                let (text, tip) = match (&model, &run_json.error) {
-                    (Some(m), _) => (
-                        format!("orchestrator: {m}"),
-                        "The orchestrator's route and model, from .kgraf/run.json".to_owned(),
-                    ),
-                    (None, Some(e)) => ("orchestrator: not configured".to_owned(), e.clone()),
-                    (None, None) => (
-                        "orchestrator: no route".to_owned(),
-                        ".kgraf/run.json names no route".to_owned(),
-                    ),
-                };
-                let g = ui
-                    .painter()
-                    .layout_no_wrap(text, theme::medium(12.0), p.text_2);
-                let (r, resp) =
-                    ui.allocate_exact_size(vec2(g.size().x + 36.0, 28.0), Sense::hover());
+                let (r, resp) = ui.allocate_exact_size(chip, Sense::hover());
                 ui.painter().rect_stroke(
                     r,
                     14.0,
@@ -2058,11 +2064,11 @@ impl ShellApp {
                     0.0,
                 );
                 ui.painter().galley(
-                    pos2(r.left() + 28.0, r.center().y - g.size().y * 0.5),
-                    g,
+                    pos2(r.left() + 28.0, r.center().y - route.size().y * 0.5),
+                    route,
                     p.text_2,
                 );
-                resp.on_hover_text(tip);
+                resp.on_hover_text(route_tip);
             });
         });
         ui.add_space(12.0);
@@ -2139,6 +2145,19 @@ impl ShellApp {
             ui.add_space(8.0);
         }
         let (model, host) = i.box_and_host();
+        if let Some(plan) = host.pending_plan()
+            && let Some(graph) = proj.galaxy.as_ref().and_then(ProjectView::model)
+        {
+            model.perm.node_names = plan
+                .items
+                .iter()
+                .flat_map(|item| &item.slices)
+                .filter_map(|id| {
+                    let name = graph.qualified_name(graph.slot_of(id)?)?;
+                    Some((id.clone(), name.to_owned()))
+                })
+                .collect();
+        }
         crate::orchestrator_box::show_styled(ui, model, host, worker.as_deref(), &opts);
         // CMP-CARD-7: a resolved approval is stated in a snackbar. Its answer has
         // reached the worker already, so there is nothing to undo and no action is
@@ -2299,7 +2318,7 @@ impl ShellApp {
             let describe = model.describe(slot);
             let name = model
                 .agent_at(slot)
-                .map(str::to_owned)
+                .map(|holder| kgraf_galaxy::agent_name::agent_name(holder).to_owned())
                 .or_else(|| model.plan_at(slot).map(|n| n.key.clone()))
                 .or_else(|| model.qualified_name(slot).map(str::to_owned))
                 .unwrap_or_else(|| format!("node {slot}"));
@@ -3643,7 +3662,7 @@ impl ShellApp {
     }
 
     /// The hosts each package manager's install may reach when kGraf runs it
-    /// in its sandbox (decision 0087, amended 2026-10-07): one host per line,
+    /// in its sandbox (decision 0087): one host per line,
     /// `*.domain` for every name under a domain, `host:port` for another
     /// port than 443 and 80. A list that does not parse is shown with the
     /// reason and not applied (CMP-FLD-4); "Default" puts the built-in list
@@ -3975,7 +3994,7 @@ fn model_route_row(spec: &str) -> (String, String) {
 }
 
 /// The reasoning-visibility line under one route (Settings > Providers,
-/// design 0067 point 9). `route` is `id` or `id:model`, as
+/// decision 0067 point 9). `route` is `id` or `id:model`, as
 /// `run.json` writes it; a route this shell has not built a provider for
 /// (an unknown id) says so rather than guessing.
 ///
@@ -3983,7 +4002,7 @@ fn model_route_row(spec: &str) -> (String, String) {
 /// `Confidence` are shown. The *observed* half of the design's
 /// declared-vs-observed pair needs a per-route ledger query (reasoning tokens,
 /// reasoning text length, rounds) that the shell does not run yet
-/// (design 0067; `kgraf-provider/src/accounting.rs` owns the ledger
+/// (decision 0067; `kgraf-provider/src/accounting.rs` owns the ledger
 /// statistics `T_r` and `tok_r`; reasoning-specific per-route stats are not
 /// among them). Feeding `session_panel::observed_visibility` real numbers
 /// once that query exists is a small follow-up; showing a fabricated

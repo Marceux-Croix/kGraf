@@ -302,6 +302,7 @@ impl GraphStore {
     /// does not give. The plan may hold more dependency edges than the mirror (an
     /// edge is never deleted).
     pub fn plan_mirror_matches(&self, mirror: &PlanMirror) -> Result<bool> {
+        self.count_read("plan_mirror_matches");
         let retracted: std::collections::HashSet<String> =
             retracted_items(self.conn(), &mirror.plan_id)?
                 .into_iter()

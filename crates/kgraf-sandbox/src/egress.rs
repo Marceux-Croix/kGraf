@@ -1,5 +1,5 @@
 //! kGraf's egress proxy: a small HTTP proxy that lets a sandboxed command
-//! reach only an allowlist of hosts (decision 0087, amended 2026-10-07).
+//! reach only an allowlist of hosts (decision 0087).
 //!
 //! The sandbox can allow the whole network or none of it; neither Seatbelt
 //! nor Landlock nor a network namespace knows a host name. So a command

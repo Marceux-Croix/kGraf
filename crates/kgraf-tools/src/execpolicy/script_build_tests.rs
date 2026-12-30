@@ -1,6 +1,6 @@
 //! A `sh -c` script of allowlisted cargo commands, with at most one `cd`
-//! into the worktree, runs without approval as a build (decision 0094,
-//! amended again 2026-10-02). Nothing outside the allowlist or a grant runs
+//! into the worktree, runs without approval as a build (decision 0094).
+//! Nothing outside the allowlist or a grant runs
 //! that way, a `cd` that can leave the worktree is never covered, and the
 //! user's deny and ask rules still refuse and ask inside the script.
 //!
@@ -79,9 +79,8 @@ async fn shell_hook_decides(policy: &ExecPolicy, argv: &[String]) -> HookDecisio
 }
 
 /// The acceptance scripts workers were denied now run unasked as a
-/// build in every mode but Bypass (which grants every command whole, as
-/// before), and the shell hook allows them. Before the fix each was asked
-/// about whole, and an unattended run denied it.
+/// build in every mode but Bypass (which grants every command whole), and the shell hook allows
+/// them. Asked about whole, each would be denied in an unattended run.
 #[tokio::test]
 async fn a_cd_into_the_worktree_then_allowlisted_cargo_commands_is_a_build() {
     for mode in PermissionMode::ALL {
@@ -119,7 +118,7 @@ async fn a_cd_into_the_worktree_then_allowlisted_cargo_commands_is_a_build() {
     }
 }
 
-/// Decision 0084, amended 2026-10-06: with the standard list, a script that
+/// Decision 0084: with the standard list, a script that
 /// changes into a package and runs its own tests is a build in every mode
 /// but Bypass, for each language; an install after the `cd` is not.
 #[test]
@@ -206,7 +205,7 @@ fn a_cd_never_widens_what_a_script_may_run() {
 #[test]
 fn a_cd_then_a_granted_program_is_granted_as_its_commands() {
     // The script the grant covers is read from where the `cd` leads; it
-    // starts no program (decision 0094, amended 2026-10-06).
+    // starts no program (decision 0094).
     let dir = tempfile::tempdir().expect("dir");
     std::fs::create_dir_all(dir.path().join("tools")).expect("mkdir");
     std::fs::write(dir.path().join("tools/gen.py"), "print(1)\n").expect("write");

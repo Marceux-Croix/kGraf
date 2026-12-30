@@ -9,12 +9,12 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
 use criterion::{Criterion, criterion_group, criterion_main};
 use kgraf_schedule::ScheduleStore;
 
-fn due(n: u64) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap() + chrono::Duration::seconds(n as i64)
+/// 2026-01-01T00:00:00Z plus `n` seconds.
+fn due(n: u64) -> jiff::Timestamp {
+    jiff::Timestamp::from_second(1_767_225_600 + n as i64).expect("in range")
 }
 
 fn bench_claim_new_occurrence(c: &mut Criterion) {

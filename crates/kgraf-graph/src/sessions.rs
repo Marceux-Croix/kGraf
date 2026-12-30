@@ -383,6 +383,7 @@ impl GraphStore {
 
     /// One session's facts by id.
     pub fn session_by_id(&self, id: &SessionId) -> Result<Option<SessionFacts>> {
+        self.count_read("session_by_id");
         Ok(self
             .conn()
             .query_row(
@@ -395,6 +396,7 @@ impl GraphStore {
 
     /// Every session's facts belonging to one run.
     pub fn sessions_of_run(&self, run: &RunId) -> Result<Vec<SessionFacts>> {
+        self.count_read("sessions_of_run");
         let mut stmt = self.conn().prepare(&format!(
             "SELECT {SESSION_FACT_COLUMNS} FROM agent_sessions WHERE run_id = ?1 ORDER BY started_ms, id"
         ))?;
@@ -405,6 +407,7 @@ impl GraphStore {
     /// Every session, across every run: used by [`read_session_graph`] when no run
     /// is named.
     pub fn all_sessions(&self) -> Result<Vec<SessionFacts>> {
+        self.count_read("all_sessions");
         let mut stmt = self.conn().prepare(&format!(
             "SELECT {SESSION_FACT_COLUMNS} FROM agent_sessions ORDER BY started_ms, id"
         ))?;
@@ -414,6 +417,7 @@ impl GraphStore {
 
     /// A session's direct children.
     pub fn session_children(&self, id: &SessionId) -> Result<Vec<SessionFacts>> {
+        self.count_read("session_children");
         let mut stmt = self.conn().prepare(&format!(
             "SELECT {SESSION_FACT_COLUMNS} FROM agent_sessions WHERE parent_id = ?1 ORDER BY started_ms, id"
         ))?;
@@ -477,6 +481,7 @@ impl GraphStore {
     /// A session's undelivered messages, oldest first (the order they were
     /// pushed).
     pub fn inbox_undelivered(&self, session: &SessionId) -> Result<Vec<InboxItem>> {
+        self.count_read("inbox_undelivered");
         let mut stmt = self.conn().prepare(
             "SELECT id, session_id, source, kind, mode, text, received_ms, not_before_ms, \
                     delivered_seq, delivered_ms
@@ -490,6 +495,7 @@ impl GraphStore {
     /// has an id (the runtime's `Injector::undelivered`) can find who to
     /// report a never-delivered note back to (`InboxItem::source`).
     pub fn inbox_item(&self, id: &str) -> Result<Option<InboxItem>> {
+        self.count_read("inbox_item");
         self.conn()
             .query_row(
                 "SELECT id, session_id, source, kind, mode, text, received_ms, not_before_ms, \
@@ -541,6 +547,7 @@ impl GraphStore {
 
     /// Every connection naming `session`, by either side.
     pub fn connections_of(&self, session: &SessionId) -> Result<Vec<ConnectionFacts>> {
+        self.count_read("connections_of");
         let mut stmt = self.conn().prepare(
             "SELECT id, run_id, a, b, basis, state, decided_by, decided_ms, messages, last_ms
              FROM agent_connections WHERE a = ?1 OR b = ?1 ORDER BY id",
@@ -551,6 +558,7 @@ impl GraphStore {
 
     /// Every connection in one run.
     pub fn connections_of_run(&self, run: &RunId) -> Result<Vec<ConnectionFacts>> {
+        self.count_read("connections_of_run");
         let mut stmt = self.conn().prepare(
             "SELECT id, run_id, a, b, basis, state, decided_by, decided_ms, messages, last_ms
              FROM agent_connections WHERE run_id = ?1 ORDER BY id",
@@ -563,6 +571,7 @@ impl GraphStore {
 /// A run's sessions and their edges, read for the galaxy to draw: every
 /// session that has no lease still gets a node this way, because a session row
 /// exists at dispatch whether or not the agent holds a write lease.
+#[derive(Clone, Debug, Default)]
 pub struct SessionGraph {
     pub nodes: Vec<SessionFacts>,
     /// Parent-to-child pairs, directed. Per 0067's data model, this excludes the

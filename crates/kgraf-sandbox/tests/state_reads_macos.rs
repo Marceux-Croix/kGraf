@@ -100,11 +100,10 @@ fn a_file_level_deny_hides_one_file_and_a_build_still_works() {
 /// directory read-denied, the worktree and its scratch directory beneath it,
 /// `CARGO_TARGET_DIR` in the scratch directory. A real `cargo build` must pass.
 ///
-/// Before the fix cargo failed with "could not parse/generate dep info ...
-/// Operation not permitted": it canonicalizes the package root and the target
-/// directory, and realpath(3) lstat()s `.kgraf` and `.kgraf/worktrees`,
-/// whose metadata the state deny covered. The state stays unreadable: its
-/// files, its listing and a sibling worktree.
+/// If it cannot, cargo fails with "could not parse/generate dep info ... Operation not permitted":
+/// it canonicalizes the package root and the target directory, and realpath(3) lstat()s `.kgraf`
+/// and `.kgraf/worktrees`, whose metadata the state deny would cover. The state stays unreadable:
+/// its files, its listing and a sibling worktree.
 #[test]
 fn a_build_in_a_worktree_under_the_denied_state_directory_passes() {
     let outer = tempfile::Builder::new()

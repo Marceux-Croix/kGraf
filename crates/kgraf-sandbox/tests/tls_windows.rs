@@ -10,8 +10,7 @@
 //! the client sends: a TLS handshake starts with a record of type 22
 //! (`0x16`), version major 3. No certificate, no internet, no proxy.
 //!
-//! The documented state (decision 0011, the Schannel amendment and its note
-//! on the TLS backend):
+//! The documented state (decision 0011, on Schannel and the TLS backend):
 //!
 //! - Outside the sandbox, `curl.exe` from System32 (Schannel) starts a
 //!   handshake. This is the control.
@@ -221,7 +220,7 @@ fn git_for_windows_curl_starts_a_tls_handshake_inside_the_sandbox() {
 /// The Windows TLS stack inside the sandbox, against what the backend in use
 /// claims. Under the token sandbox it cannot work: Schannel refuses a client
 /// credential to a token that carries restricting SIDs, and those SIDs are
-/// that backend's write boundary (decision 0011, Schannel amendment). Under
+/// that backend's write boundary (decision 0011, on Schannel). Under
 /// the sandbox user the token carries none, so it must work; that is one of
 /// the two failures decision 0097 exists to fix.
 #[test]

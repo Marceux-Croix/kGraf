@@ -9,7 +9,7 @@
 //!
 //! - `supportedOS`: only the Windows 10/Windows 11 GUID (they share one -- Microsoft
 //!   never issued a separate ID for 11) is listed, matching this project's documented
-//!   minimum (`scripts/release-local.md`: "a real Windows 10 or later machine"; no
+//!   minimum (Windows 10; no
 //!   support is claimed, tested or intended for Windows 7/8/8.1/Vista, so their GUIDs
 //!   are deliberately omitted rather than copied from every other manifest template).
 //! - `Microsoft.Windows.Common-Controls` 6.0.0.0: without this, `tray-icon`'s menus and

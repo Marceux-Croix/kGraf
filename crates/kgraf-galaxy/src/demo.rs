@@ -50,7 +50,7 @@ pub fn synthetic(n: usize, seed: u64) -> SceneInput {
     let mut rng = Rng(seed);
     let clusters = ((n as f32).sqrt() / 4.0).round().max(1.0) as usize;
     let per = n.div_ceil(clusters).max(1);
-    // The evidence's 500 to 750 ring, widened past 10,000 nodes so the demo's clusters
+    // The reference layout's 500 to 750 ring, widened past 10,000 nodes so the demo's clusters
     // stay separated; the real layout makes its own choice.
     let ring = (n as f32 / 10_000.0).sqrt().max(1.0);
     let mut positions = Vec::with_capacity(n);

@@ -121,20 +121,40 @@ impl WorkspaceError {
     }
 }
 
-impl kgraf_diag::DiagCode for WorkspaceError {
-    fn diag_code(&self) -> &'static str {
-        match self {
-            WorkspaceError::Busy { .. } => "KG-0601",
-            WorkspaceError::GitFailed { .. }
-            | WorkspaceError::GitOutput { .. }
-            | WorkspaceError::GitNotFound
-            | WorkspaceError::NotARepository(_) => "KG-0603",
-            _ => kgraf_diag::catch_all_for("kgraf-sandbox").code,
-        }
-    }
+kgraf_diag::impl_diag_code!(WorkspaceError, "kgraf-sandbox", {
+    GitNotFound => "KG-0603",
+    GitFailed => "KG-0603",
+    GitOutput => "KG-0603",
+    NotARepository => "KG-0603",
+    InvalidName => "KG-0604",
+    UnportableName => "KG-0605",
+    UnsafeBaseDir => "KG-0606",
+    AlreadyExists => "KG-0607",
+    UnreadableLock => "KG-0608",
+    MissingAfterCreate => "KG-0609",
+    RemovalIncomplete => "KG-0610",
+    GitlinkTampered => "KG-0611",
+    NotReopenable => "KG-0612",
+    Busy => "KG-0601",
+    AlreadyMerged => "KG-0613",
+    GuardPoisoned => "KG-0614",
+    RepoLock => "KG-0615",
+    LockTimeout => "KG-0616",
+    Run => "KG-0617",
+    Io => "KG-0618",
+});
 
-    fn diag_component(&self) -> &'static str {
-        "kgraf-sandbox"
+#[cfg(test)]
+mod diag_code_tests_workspace_error {
+    use super::*;
+
+    /// Every code the enum names is a glossary entry of this crate.
+    #[test]
+    fn every_workspace_error_code_is_a_glossary_entry_of_kgraf_sandbox() {
+        assert_eq!(
+            kgraf_diag::unlisted_codes(WorkspaceError::DIAG_CODES, "kgraf-sandbox"),
+            Vec::<String>::new()
+        );
     }
 }
 
@@ -226,16 +246,31 @@ impl SandboxError {
     }
 }
 
-impl kgraf_diag::DiagCode for SandboxError {
-    fn diag_code(&self) -> &'static str {
-        match self {
-            SandboxError::KernelUnsupported(_) | SandboxError::Unsupported { .. } => "KG-0602",
-            _ => kgraf_diag::catch_all_for("kgraf-sandbox").code,
-        }
-    }
+kgraf_diag::impl_diag_code!(SandboxError, "kgraf-sandbox", {
+    Unsupported => "KG-0602",
+    PolicyNotEnforceable => "KG-0619",
+    InvalidPolicy => "KG-0620",
+    LauncherMissing => "KG-0621",
+    KernelUnsupported => "KG-0602",
+    PartialIsolation => "KG-0622",
+    ChildSetup => "KG-0623",
+    PlatformSetup => "KG-0624",
+    HoldTimeout => "KG-0625",
+    Spawn => "KG-0626",
+    Io => "KG-0627",
+});
 
-    fn diag_component(&self) -> &'static str {
-        "kgraf-sandbox"
+#[cfg(test)]
+mod diag_code_tests_sandbox_error {
+    use super::*;
+
+    /// Every code the enum names is a glossary entry of this crate.
+    #[test]
+    fn every_sandbox_error_code_is_a_glossary_entry_of_kgraf_sandbox() {
+        assert_eq!(
+            kgraf_diag::unlisted_codes(SandboxError::DIAG_CODES, "kgraf-sandbox"),
+            Vec::<String>::new()
+        );
     }
 }
 

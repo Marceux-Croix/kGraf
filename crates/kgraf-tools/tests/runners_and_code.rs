@@ -1,6 +1,6 @@
 //! What a command runs through a runner, a Windows shell, a git setting, a
 //! variable, a build-tool recipe or interpreter code is a command (decision
-//! 0094, amended 2026-10-06). Three properties, checked through the whole
+//! 0094). Three properties, checked through the whole
 //! approval chain (the rules hook, the command policy and the ask routing)
 //! in every permission mode, with the files read from a real worktree:
 //!

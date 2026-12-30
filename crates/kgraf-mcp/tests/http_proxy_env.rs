@@ -81,7 +81,13 @@ async fn an_http_proxy_variable_does_not_reroute_mcp_or_oauth_traffic() {
 
     // Control: `rmcp`'s default OAuth client, which kGraf used before, does
     // send the refresh through the proxy. Without this, the check above could
-    // pass because the proxy variable was simply not read.
+    // pass because the proxy variable was simply not read. reqwest is built
+    // with no crypto provider of its own, so the default client needs a
+    // process-wide one; kGraf's own clients never rely on it.
+    let provider = std::sync::Arc::unwrap_or_clone(
+        kgraf_tls::post_quantum_provider().expect("post-quantum provider"),
+    );
+    let _ = rustls::crypto::CryptoProvider::install_default(provider);
     let default_client =
         rmcp::transport::auth::default_oauth_http_client().expect("default client");
     let _ = refresh_through(default_client, &endpoint.url).await;

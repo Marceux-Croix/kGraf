@@ -37,6 +37,7 @@
 //! would be staged in a repository that does not ignore it.
 
 use super::run::{AttemptFacts, NewestAttempt, RepoView, SegmentEnd, SegmentPlan};
+use crate::workspace_reuse::{PoolSeeding, PoolSource, seed_new_workspace};
 use anyhow::{Context, Result};
 use kgraf_sandbox::git::Git;
 use kgraf_sandbox::{
@@ -188,8 +189,13 @@ fn parse_attempt_line(line: &str, attempt_ref: &str) -> Result<AttemptFacts> {
 /// One run segment's workspace, adopted as a merge-back attempt.
 pub struct Segment {
     pub attempt: Attempt,
-    /// The seeded build directory, when a warm one was given.
+    /// The seeded build directory: a warm one given, or a clone of an entry
+    /// of the project's warm pool.
     pub seeded: Option<SeedReport>,
+    /// How the build directory came to be, when it was not seeded from a
+    /// given warm directory: the pool clone, or why it builds cold. `None`
+    /// when a warm directory was given, or the project has no warm pool.
+    pub seed_note: Option<String>,
 }
 
 impl std::fmt::Debug for Segment {
@@ -198,6 +204,7 @@ impl std::fmt::Debug for Segment {
             .field("name", &self.workspace().name())
             .field("root", &self.workspace().root())
             .field("seeded", &self.seeded)
+            .field("seed_note", &self.seed_note)
             .finish()
     }
 }
@@ -209,12 +216,36 @@ impl Segment {
 }
 
 /// Create the planned segment's worktree, seed its build directory from
-/// `warm_target` when given (decision 0060), and adopt it as an attempt.
+/// `warm_target` when given (decision 0060), else from the project's warm
+/// build pool, and adopt it as an attempt.
+///
+/// The pool seeds under the rules a run's attempts use: an entry made with
+/// this toolchain, a copy-on-write clone only, the project's own sources
+/// marked changed so they rebuild, and no pool where the sandbox backend
+/// does not confine writes completely. Every fallback to a cold build is
+/// said in [`Segment::seed_note`].
 pub fn open(
     manager: &WorkspaceManager,
     merge_back: &MergeBack,
     plan: &SegmentPlan,
     warm_target: Option<&Path>,
+) -> Result<Segment> {
+    open_with(
+        manager,
+        merge_back,
+        plan,
+        warm_target,
+        &PoolSource::for_manager(manager),
+    )
+}
+
+/// [`open`] with the pool's toolchain, opener and backend given (tests).
+pub(crate) fn open_with(
+    manager: &WorkspaceManager,
+    merge_back: &MergeBack,
+    plan: &SegmentPlan,
+    warm_target: Option<&Path>,
+    pool: &PoolSource,
 ) -> Result<Segment> {
     let workspace = manager
         .create(&WorkspaceSpec {
@@ -223,17 +254,28 @@ pub fn open(
             branch: None,
         })
         .with_context(|| format!("cannot create worktree `{}` at {}", plan.name, plan.start))?;
-    let seeded = match warm_target {
-        Some(warm) => Some(
-            seed_target_dir(warm, &ShellTool::target_dir(&workspace))
-                .with_context(|| format!("cannot seed {}'s build directory", plan.name))?,
+    let (seeded, seed_note) = match warm_target {
+        Some(warm) => (
+            Some(
+                seed_target_dir(warm, &ShellTool::target_dir(&workspace))
+                    .with_context(|| format!("cannot seed {}'s build directory", plan.name))?,
+            ),
+            None,
         ),
-        None => None,
+        None => match seed_new_workspace(manager, pool, &workspace) {
+            PoolSeeding::Skipped => (None, None),
+            PoolSeeding::Cloned { report, note } => (Some(report), Some(note)),
+            PoolSeeding::ColdNote(note) | PoolSeeding::ColdProblem(note) => (None, Some(note)),
+        },
     };
     let attempt = merge_back
         .attempt(workspace)
         .with_context(|| format!("`{}` cannot be a merge-back attempt", plan.name))?;
-    Ok(Segment { attempt, seeded })
+    Ok(Segment {
+        attempt,
+        seeded,
+        seed_note,
+    })
 }
 
 /// Commit a segment through merge-back, without removing its worktree.

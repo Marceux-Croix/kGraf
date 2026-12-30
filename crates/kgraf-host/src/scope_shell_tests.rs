@@ -204,7 +204,7 @@ async fn run(
     config.verify = verify.into();
     // These runs script a plan whose contracts wait on one another to test what
     // happens between contracts (shortfalls, deferred checks, merges); a straight
-    // chain would be one contract (decision 0014, amendment of 2026-10-14).
+    // chain would be one contract (decision 0014).
     config.collapse_chains = false;
     let root = config.root.clone();
     let script = Arc::new(Script {

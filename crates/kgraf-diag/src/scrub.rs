@@ -16,11 +16,8 @@
 //! names, hashed offline, matched against the diagnostics file). The key is a
 //! random 32 bytes generated once per install and persisted next to the
 //! diagnostics file, never inside it or inside an exported copy, so the hash
-//! is stable **for the life of the install**, not merely "within one
-//! process" (an earlier version of this doc claimed the latter; it was
-//! wrong: the key was unkeyed-per-process BLAKE3 with no persisted key at
-//! all, so two different runs did not even agree on the same hash for the
-//! same path).
+//! is stable **for the life of the install**, not merely "within one process": without a persisted
+//! key, two different runs would not agree on the hash for the same path.
 //!
 //! **Secrets that are not paths.** A credentialed URL
 //! (`https://user:token@host/...`), an API key embedded in a JSON error body,
@@ -79,12 +76,11 @@ fn hash_path_with_key(path: &Path, key: &[u8; crate::key::KEY_LEN]) -> String {
 /// The per-install key (`key.rs`), loaded once per process. Falls back to a
 /// random, process-local key when there is nowhere to persist one: no home
 /// directory, or diagnostics is disabled or redirected
-/// (`kgraf_diag::resolve_path`, not `default_path`: scrubbing used the real per-user path unconditionally, so a
-/// process that set `KGRAF_DIAG_DISABLE` to keep a test off the owner's real
-/// file still silently created `diagnostics.key` there the first time it
-/// scrubbed any text). A fallback key is still keyed, just not stable across
-/// runs on that machine, which is strictly better than the unkeyed hash this
-/// replaced.
+/// (`kgraf_diag::resolve_path`, not `default_path`: with the default path, a
+/// process that sets `KGRAF_DIAG_DISABLE` would still create
+/// `diagnostics.key` in the user's own folder the first time it scrubs any
+/// text). A fallback key still protects the hashes, but they do not match
+/// between runs on that machine.
 #[cfg(not(test))]
 fn install_key() -> [u8; crate::key::KEY_LEN] {
     static KEY: OnceLock<[u8; crate::key::KEY_LEN]> = OnceLock::new();
@@ -115,10 +111,8 @@ fn install_key() -> [u8; crate::key::KEY_LEN] {
 /// This crate's own unit tests never go through a binary's `main` (which is
 /// the only place `KGRAF_DIAG_PATH`/`KGRAF_DIAG_DISABLE` get set in a real
 /// run), so the real `install_key` above would fall through to
-/// `resolve_path`'s default and silently touch the owner's actual per-user
-/// key file the first time any test called `scrub_path`/`scrub_text` (this
-/// is exactly how it was caught: a `diagnostics.key` kept appearing in
-/// `~/Library/Application Support/kGraf` after `cargo test -p kgraf-diag`).
+/// `resolve_path`'s default and silently create or read the user's own
+/// key file the first time any test called `scrub_path`/`scrub_text`.
 /// A fixed key here keeps every unit test both deterministic and, more to
 /// the point for this crate specifically, off the real filesystem location
 /// entirely. This only affects a `cfg(test)` build of *this* crate: a
@@ -136,7 +130,7 @@ fn random_fallback_key() -> [u8; crate::key::KEY_LEN] {
     // A syscall RNG failing here (vanishingly rare: it would mean the OS's
     // own randomness source is unavailable) still must not panic a
     // diagnostics call; an all-zero key just means paths hash unkeyed for
-    // this process, no worse than before this fix.
+    // this process.
     let _ = getrandom::fill(&mut key);
     key
 }

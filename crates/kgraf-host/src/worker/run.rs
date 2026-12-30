@@ -18,7 +18,7 @@
 //!   attempt ref, starting from its recorded start; or no ref and no worktree,
 //!   merge-back's empty outcome) and refused otherwise, since its worktree
 //!   holds work no commit carries. An attempt ref that no longer matches the
-//!   recorded end is refused (item 1).
+//!   recorded end is refused.
 //!
 //! A torn last line (a process killed mid-write) is repaired on open, and what
 //! was discarded is returned so the caller shows it; corruption

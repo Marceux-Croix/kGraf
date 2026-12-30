@@ -121,10 +121,10 @@ fn hidden_curl() -> Vec<Vec<&'static str>> {
     out
 }
 
-/// Defect A. A deny rule refuses, and an ask rule asks about, a command
+/// A deny rule refuses, and an ask rule asks about, a command
 /// hidden behind a group or a prefix word, in every permission mode, with no
-/// script construct on. Before the fix the rule matched the command line from
-/// its first word (`{ curl x`), so these ran in Bypass and Manual.
+/// script construct on. A rule that matched the command line from its first word (`{ curl x`) would
+/// let these run in Bypass and Manual.
 #[tokio::test]
 async fn a_rule_sees_the_program_behind_a_group_or_a_prefix_word_in_every_mode() {
     for mode in PermissionMode::ALL {
@@ -164,7 +164,7 @@ async fn a_rule_sees_the_program_behind_a_group_or_a_prefix_word_in_every_mode()
     }
 }
 
-/// Defect A, no over-reach: a command that only names `curl` as an argument
+/// No over-reach: a command that only names `curl` as an argument
 /// or prints it is not refused, and a plain allowed command still runs.
 #[tokio::test]
 async fn a_rule_does_not_match_a_program_named_only_as_an_argument() {
@@ -242,10 +242,10 @@ fn simple_commands_follow_a_shell_behind_a_prefix_and_a_nested_shell() {
     );
 }
 
-/// Defect B. The strict reader refuses to judge a script that redirects to a
+/// The strict reader refuses to judge a script that redirects to a
 /// file after a directory change hidden behind `command`, `builtin`, `exec`,
-/// `env` or `nohup`, or made by `pushd` or `popd`. Before the fix it looked
-/// for `cd` only as a command's first word.
+/// `env` or `nohup`, or made by `pushd` or `popd`. Looking for `cd` only as a command's first word
+/// would miss these.
 #[test]
 fn the_strict_reader_sees_a_directory_change_behind_a_prefix_word() {
     for s in [
@@ -294,7 +294,7 @@ fn the_strict_reader_sees_a_directory_change_behind_a_prefix_word() {
     }
 }
 
-/// Defect B in every mode: a grant of every program of the script (a
+/// In every mode: a grant of every program of the script (a
 /// contract's grant, and Auto's allow set) does not grant `command cd x;
 /// echo hi > out.txt`; the call is asked about with the reason. Bypass grants
 /// every script whole without reading it, before and after the fix.
@@ -656,7 +656,7 @@ async fn no_previously_refused_command_of_the_corpus_is_now_allowed() {
 }
 
 /// A program given to another program as an argument is read as a command
-/// (decision 0094, amended 2026-10-06): its argv, or the commands of the
+/// (decision 0094): its argv, or the commands of the
 /// script it hands to a shell, are listed after the command that starts it.
 #[test]
 fn simple_commands_read_a_program_given_as_an_argument() {

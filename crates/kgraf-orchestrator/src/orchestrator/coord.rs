@@ -23,8 +23,11 @@ pub(super) struct CoordRuntime {
     pub(super) pending: Vec<TraceEvent>,
     /// The run loop ended with an error: the run-end reports say so.
     pub(super) run_failed: bool,
-    /// Reads the routes' rate-limit waits at the run's end.
+    /// Reads the routes' rate-limit waits: after each worker finishes and at
+    /// the run's end.
     pub(super) rate_limit_waits: Option<crate::trace::RateLimitWaitsSource>,
+    /// The totals already written (`rate_limit_snapshots.rs`).
+    pub(super) rate_limit_written: crate::rate_limit_snapshots::RateLimitSnapshots,
 }
 
 impl CoordRuntime {
@@ -35,6 +38,7 @@ impl CoordRuntime {
         Self {
             gate_runner,
             rate_limit_waits,
+            rate_limit_written: Default::default(),
             gate_flights: BTreeMap::new(),
             pending: Vec::new(),
             run_failed: false,
@@ -82,22 +86,22 @@ impl RunLoop {
         self.coord.pending.push(e);
     }
 
-    /// Queue one `rate_limit_waits` record per route that waited, once, at the
-    /// run's end. A route with no waits writes nothing.
+    /// Queue a `rate_limit_waits` record (the route's running total) for each
+    /// route that waited and whose totals moved since its last record. Called
+    /// after each worker finishes, so a run killed before its end keeps its
+    /// waits, and at the run's end. A route with no waits writes nothing.
     pub(super) fn queue_rate_limit_waits(&mut self) {
-        let Some(source) = self.coord.rate_limit_waits.take() else {
+        let Some(source) = self.coord.rate_limit_waits.clone() else {
             return;
         };
         let at = self.now();
-        for w in source() {
-            if w.waited_ms > 0 || w.waits > 0 {
-                self.queue(TraceEvent::RateLimitWaits {
-                    at_ms: at,
-                    route: w.route,
-                    waited_ms: w.waited_ms,
-                    waits: w.waits,
-                });
-            }
+        for w in self.coord.rate_limit_written.changed(source()) {
+            self.queue(TraceEvent::RateLimitWaits {
+                at_ms: at,
+                route: w.route,
+                waited_ms: w.waited_ms,
+                waits: w.waits,
+            });
         }
     }
 
@@ -442,28 +446,43 @@ impl RunLoop {
             .collect();
         let paths = paths.to_vec();
         let graph = self.s.graph.clone();
-        let result: Result<u64, StoreError> = blocking(move || {
+        let result: Result<BTreeMap<String, Vec<String>>, StoreError> = blocking(move || {
             let g = graph.lock().map_err(|_| StoreError::Poisoned)?;
-            let mut recorded = 0;
+            let mut collided: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for path in &paths {
                 for other in kgraf_graph::cochange::task_writers(&g, path)? {
                     if other != task && landed.contains(&other) {
                         kgraf_graph::cochange::record_collision(
                             &g, &task, &other, path, "textual", at,
                         )?;
-                        recorded += 1;
+                        collided.entry(other).or_default().push(path.clone());
                     }
                 }
             }
-            Ok(recorded)
+            Ok(collided)
         });
-        if let Err(e) = result {
-            self.queue(TraceEvent::Notice {
-                at_ms: at,
-                contract: contract.contract.clone(),
-                worker: String::new(),
-                detail: format!("the merge conflict was not recorded as a collision: {e}"),
-            });
+        match result {
+            Ok(collided) => {
+                // The graph's task ids are `<run>/<contract>`; the trace names
+                // the contract.
+                let prefix = format!("{run}/");
+                for (other, paths) in collided {
+                    self.queue(TraceEvent::MergeCollision {
+                        at_ms: at,
+                        contract: contract.contract.clone(),
+                        with: other.strip_prefix(&prefix).unwrap_or(&other).to_owned(),
+                        paths,
+                    });
+                }
+            }
+            Err(e) => {
+                self.queue(TraceEvent::Notice {
+                    at_ms: at,
+                    contract: contract.contract.clone(),
+                    worker: String::new(),
+                    detail: format!("the merge conflict was not recorded as a collision: {e}"),
+                });
+            }
         }
     }
 
@@ -685,8 +704,7 @@ impl RunLoop {
         // The contract this resolver targets must still be open: a resolver
         // is never re-dispatched once its target settles some other way (it
         // cannot -- nothing removes an open resolver except this function),
-        // so its absence here is a defect, not a race to paper over silently
-        //.
+        // so its absence here is a defect, not a race to paper over silently.
         if self.record.contract(&original).is_none() {
             return Err(OrchestratorError::Invariant(format!(
                 "resolver {id} settled but the contract it resolves, {original}, is no longer open"

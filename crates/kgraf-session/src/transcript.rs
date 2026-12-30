@@ -311,8 +311,8 @@ where
         // Held as `Self` from the lock on, so a refusal below releases the lock
         // through `Drop` like any other handle.
         let mut t = Self::open_locked(path.into()).await?;
-        // The lock is already held, so nothing else with this
-        // fix can be concurrently appending while `next_seq` is read below.
+        // The lock is already held, so no other writer that takes the lock can be concurrently
+        // appending while `next_seq` is read below.
         let read = read_jsonl::<E>(&t.path).await?;
         if let Some(torn) = read.torn {
             return Err(SessionError::TornTranscriptLine {
@@ -421,8 +421,7 @@ where
         // Mode 0600: a transcript can carry file contents,
         // command output and reasoning text, so it gets the same treatment as
         // any other file holding a worker's private data. Applied every open,
-        // not only on creation, so a file that predates this fix is also
-        // tightened.
+        // not only on creation, so a file created with looser permissions is also tightened.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -973,7 +972,7 @@ mod tests {
         });
         assert_eq!(t.next_seq, 0, "as a cancelled append would leave it");
 
-        // Without the fix, this would read `next_seq` (still 0) and write a
+        // Without that, this would read `next_seq` (still 0) and write a
         // second record also stamped seq=0.
         let seq = t
             .append("b".to_owned())
@@ -1243,8 +1242,8 @@ mod tests {
         // `resolve_pending` awaits `flush`, `metadata`, then (for a short
         // write) `set_len` and `sync_all`. Drop it after each successive
         // poll: until it finishes, the pending record must survive so the
-        // next call redoes the check and the rollback. Before the fix the
-        // record was taken out before the first await and lost.
+        // next call redoes the check and the rollback. Taking the record out before the first await
+        // would lose it.
         tokio::time::timeout(CANCEL_TEST_LIMIT, async {
             let mut exercised_every_await = false;
             for polls in 1..=16 {

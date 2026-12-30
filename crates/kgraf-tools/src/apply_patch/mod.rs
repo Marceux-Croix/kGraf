@@ -86,8 +86,8 @@ pub struct ApplyPatchTool;
 // example below needs meaningful leading spaces (a context line's ` ` prefix)
 // on some lines, and Rust's `\`-newline continuation eats *all* leading
 // whitespace on the next line, indentation and meaning alike -- exactly the
-// off-by-invisible-whitespace bug this fix exists to stop a model from making.
-// One string literal per line, joined by explicit `"\n"`s, sidesteps it.
+// off-by-invisible-whitespace bug this exists to stop a model from making. One string literal per
+// line, joined by explicit `"\n"`s, sidesteps it.
 const APPLY_PATCH_DESCRIPTION: &str = concat!(
     "Edit, add, delete or move files with a `*** Begin Patch` / `*** End Patch` ",
     "document. One or more hunks, each starting its own `*** Add File: <path>`, ",
@@ -1429,8 +1429,8 @@ mod tests {
         assert_eq!(contents, "hi\nnew\n");
     }
 
-    /// A path named in two hunks used to lose the first edit: both planned
-    /// from the old content and the second write replaced the first.
+    /// A path named in two hunks must not lose the first edit: if both planned from the old
+    /// content, the second write would replace the first.
     #[tokio::test]
     async fn one_path_in_two_hunks_is_refused_and_writes_nothing() {
         let tool = ApplyPatchTool;
@@ -1621,8 +1621,8 @@ mod tests {
         assert!(matches!(err, ToolError::Access { .. }));
     }
 
-    /// Regression: writing through a symlinked
-    /// intermediate directory used to reach outside the workspace.
+    /// Regression: writing through a symlinked intermediate directory must not reach outside the
+    /// workspace.
     #[cfg(unix)]
     #[tokio::test]
     async fn adding_a_file_through_a_symlinked_directory_is_refused() {
@@ -1643,8 +1643,8 @@ mod tests {
         assert!(!outside.path().join("authorized_keys").exists());
     }
 
-    /// Regression: updating a path that is a symlink
-    /// to an outside file used to overwrite the outside target.
+    /// Regression: updating a path that is a symlink to an outside file must not overwrite the
+    /// outside target.
     #[cfg(unix)]
     #[tokio::test]
     async fn updating_a_symlinked_file_pointing_outside_the_workspace_is_refused() {
@@ -1670,8 +1670,8 @@ mod tests {
         );
     }
 
-    /// Regression: deleting through a symlinked
-    /// intermediate directory used to delete the outside file.
+    /// Regression: deleting through a symlinked intermediate directory must not delete the outside
+    /// file.
     #[cfg(unix)]
     #[tokio::test]
     async fn deleting_through_a_symlinked_directory_is_refused() {
@@ -1695,8 +1695,8 @@ mod tests {
     }
 
     /// A move whose destination normalizes to the same
-    /// path as the source used to write the new content and then delete that
-    /// same file out from under itself, losing it entirely.
+    /// path as the source must not write the new content and then delete that same file out from
+    /// under itself, losing it entirely.
     #[tokio::test]
     async fn a_move_to_the_same_path_is_treated_as_a_plain_update() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1765,8 +1765,8 @@ mod tests {
 
     /// On a case-insensitive filesystem (macOS's
     /// APFS default), `Readme.md` and `README.md` are the same directory
-    /// entry. Before this fix, writing the new content to `README.md` and
-    /// then deleting `Readme.md` deleted that same entry, losing the file.
+    /// entry. Writing the new content to `README.md` and then deleting `Readme.md` would delete
+    /// that same entry, losing the file.
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn a_case_only_move_on_a_case_insensitive_filesystem_keeps_the_file() {
@@ -1920,7 +1920,7 @@ mod tests {
         assert!(matches!(hunks[1], Hunk::AddFile { .. }));
     }
 
-    /// Regression, 2026-09-28: the description must actually teach the three
+    /// Regression: the description must actually teach the three
     /// line-prefix rule and warn off unified-diff syntax -- the two things
     /// every captured Haiku failure got wrong. Written as substring checks on the
     /// real, shipped constant (not a copy) so a future rewrite that drops the

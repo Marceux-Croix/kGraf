@@ -105,6 +105,27 @@ pub enum DiagError {
     },
 }
 
+kgraf_diag::impl_diag_code!(DiagError, "kgraf-diag", {
+    Open => "KG-9902",
+    Write => "KG-9903",
+    Read => "KG-9904",
+    Lock => "KG-9905",
+});
+
+#[cfg(test)]
+mod diag_code_tests_diag_error {
+    use super::*;
+
+    /// Every code the enum names is a glossary entry of this crate.
+    #[test]
+    fn every_diag_error_code_is_a_glossary_entry_of_kgraf_diag() {
+        assert_eq!(
+            kgraf_diag::unlisted_codes(DiagError::DIAG_CODES, "kgraf-diag"),
+            Vec::<String>::new()
+        );
+    }
+}
+
 /// The sibling lock file for `path`: never the data file itself (see the
 /// module doc for why a trim's `rename` makes that unsafe), never renamed or
 /// replaced, so every process always locks the same, stable inode.
@@ -197,14 +218,12 @@ fn with_locked_within<T>(
 /// its duration.
 ///
 /// **Feature-gated, not just env-var-gated.**
-/// An earlier version of this read the environment variable unconditionally,
-/// in every build: unset by convention in a real binary, but nothing stopped
-/// someone from setting it against a released `kgraf` or `kgraf-app` and
-/// making every trim sleep inside the lock. The real body now only compiles
-/// in under the `test-support` feature, which only kgraf-diag's own
-/// dev-dependency on itself (Cargo.toml) turns on; a release build of either
-/// binary depends on kgraf-diag the ordinary way and never requests that
-/// feature, so this function is the no-op below in that build, and the
+/// Reading the environment variable unconditionally, in every build, would be unset by convention
+/// in a real binary, but nothing would stop someone from setting it against a released `kgraf` or
+/// `kgraf-app` and making every trim sleep inside the lock. The real body now only compiles in
+/// under the `test-support` feature, which only kgraf-diag's own dev-dependency on itself
+/// (Cargo.toml) turns on; a release build of either binary depends on kgraf-diag the ordinary way
+/// and never requests that feature, so this function is the no-op below in that build, and the
 /// variable does nothing there at all.
 #[cfg(feature = "test-support")]
 fn widen_race_window_for_test() {
@@ -237,8 +256,8 @@ pub fn append(path: &Path, record: &Record, cap_bytes: u64) -> Result<(), DiagEr
     });
     // The whole line, newline included, in one buffer: one `write_all` below
     // is one `write(2)`, which is atomic against another `O_APPEND` writer at
-    // this size. Two separate writes (the text, then the newline) is exactly
-    // the bug this fixed (glued lines under concurrent processes).
+    // this size. Two separate writes (the text, then the newline) would glue lines under concurrent
+    // processes.
     let mut buf = line.into_bytes();
     buf.push(b'\n');
     with_locked(path, || {

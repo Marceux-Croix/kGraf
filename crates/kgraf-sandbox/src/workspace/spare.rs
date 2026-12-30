@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::tree_state::{STATUS_ARGS, TreeState};
 use super::{
     WorkspaceManager, WorkspaceSpec, lock_reason, remove_dir_if_exists, validate_new_name,
 };
@@ -303,40 +304,17 @@ impl WorkspaceManager {
         // One git process answers three questions: the head commit, whether
         // it is detached, and whether anything is changed, untracked or
         // ignored.
-        let report = self.git.run_str(
-            &spare.path,
-            [
-                "status",
-                "--porcelain=v2",
-                "--branch",
-                "--ignored",
-                "--untracked-files=all",
-            ],
-        )?;
-        let mut head = None;
-        let mut detached = false;
-        let mut changes = Vec::new();
-        for line in report.lines() {
-            if let Some(oid) = line.strip_prefix("# branch.oid ") {
-                head = Some(oid.to_string());
-            } else if line == "# branch.head (detached)" {
-                detached = true;
-            } else if !line.starts_with('#') {
-                changes.push(line);
-            }
+        let state = TreeState::parse(&self.git.run_str(&spare.path, STATUS_ARGS)?);
+        if !state.changes.is_empty() {
+            return Ok(Err(FreshReason::Dirty(state.first_changes())));
         }
-        if !changes.is_empty() {
-            let first: Vec<&str> = changes.iter().take(3).copied().collect();
-            return Ok(Err(FreshReason::Dirty(first.join("; "))));
-        }
-        let head = head.unwrap_or_default();
-        if head != spare.commit {
+        if state.head != spare.commit {
             return Ok(Err(FreshReason::Stale {
-                spare: head,
+                spare: state.head,
                 wanted: spare.commit.clone(),
             }));
         }
-        if !detached {
+        if !state.detached {
             return Ok(Err(FreshReason::Unusable("head is not detached".into())));
         }
 

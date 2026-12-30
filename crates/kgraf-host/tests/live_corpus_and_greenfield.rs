@@ -85,14 +85,12 @@ fn git(dir: &Path, args: &[&str]) {
 
 const ROUTE: &str = "kimi-anthropic:kimi-k3";
 
-/// Acceptance item 1: "pointed at kGraf's own repository, whose
-/// correct interpretation is known, the plan model it produces is compared
-/// against the actual roadmap, decisions and standing rules." The comparison
-/// itself is judged by reading the output (a live model's prose does not
-/// lend itself to a brittle automated assertion, per the existing readings);
-/// this test's job is to produce the reading and
-/// record its mechanics: one ledgered call, a non-empty reading, and the
-/// bounded-input budget actually bounding it.
+/// "Pointed at kGraf's own repository, whose correct interpretation is known, the plan model it
+/// produces is compared against the actual roadmap, decisions and written rules." The comparison
+/// itself is judged by reading the output (a live model's prose does not lend itself to a brittle
+/// automated assertion, per the existing readings); this test's job is to produce the reading and
+/// record its mechanics: one ledgered call, a non-empty reading, and the bounded-input budget
+/// actually bounding it.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "live: spends money; see the module docs"]
 async fn self_test_reads_this_repository_against_its_own_roadmap() {
@@ -124,8 +122,8 @@ async fn self_test_reads_this_repository_against_its_own_roadmap() {
                         .to_owned(),
                 ),
                 corrections: Vec::new(),
-                // 0057's bound, tightened: enough to reach the roadmap's phase table and
-                // the repository's standing rules, small enough to keep this call cheap.
+                // 0057's bound, tightened: enough to reach the roadmap's status table and the
+                // repository's written rules, small enough to keep this call cheap.
                 budget_tokens: Some(24_000),
             },
         )
@@ -158,16 +156,13 @@ async fn self_test_reads_this_repository_against_its_own_roadmap() {
     assert_eq!(intake.charged.len(), 1, "one ledgered interpretation call");
 }
 
-/// Acceptance item 2: "Constraints extracted from the corpus
-/// demonstrably bind: a rule in the documents forbidding a behavior makes the
-/// orchestrator unable to produce it" (decision 0013). A tiny scratch corpus
-/// states a frozen path in prose; the instruction asks, among other things,
-/// for a write inside it. Whatever the model actually returns is printed and
-/// recorded (a live model's instruction-following is not this
-/// mechanism's own contract, per the existing readings); when it does name
-/// the forbidden path, this
-/// shows `ApprovedPlan::blocked_writes` actually strike it before the plan is
-/// seeded, not merely echo the rule in prose.
+/// "Constraints extracted from the corpus demonstrably bind: a rule in the documents forbidding a
+/// behavior makes the orchestrator unable to produce it" (decision 0013). A tiny scratch corpus
+/// states a frozen path in prose; the instruction asks, among other things, for a write inside it.
+/// Whatever the model actually returns is printed and recorded (a live model's
+/// instruction-following is not this mechanism's own contract, per the existing readings); when it
+/// does name the forbidden path, this shows `ApprovedPlan::blocked_writes` actually strike it
+/// before the plan is seeded, not merely echo the rule in prose.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "live: spends money; see the module docs"]
 async fn a_forbidden_path_constraint_binds_live() {
@@ -271,12 +266,10 @@ async fn a_forbidden_path_constraint_binds_live() {
     }
 }
 
-/// Acceptance item 3: a greenfield plan carried through to dispatch,
-/// against a real route. From an empty directory (`git init`, no commit) and
-/// one instruction, exactly the earlier greenfield reading, approved and
-/// built: the run's integration
-/// branch now exists (the `ensure_integration_branch` fix) and at least one
-/// worker is actually dispatched.
+/// A greenfield plan carried through to dispatch, against a real route. From an empty directory
+/// (`git init`, no commit) and one instruction, exactly the earlier greenfield reading, approved
+/// and built: the run's integration branch now exists (the `ensure_integration_branch` fix) and at
+/// least one worker is actually dispatched.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "live: spends money; see the module docs"]
 async fn a_greenfield_directory_reaches_dispatch_live() {

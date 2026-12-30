@@ -445,6 +445,31 @@ pub enum McpConfigError {
     ZeroTimeout { server: String },
 }
 
+kgraf_diag::impl_diag_code!(McpConfigError, "kgraf-mcp", {
+    Parse => "KG-0810",
+    Name => "KG-0811",
+    DuplicateServer => "KG-0812",
+    EmptyCommand => "KG-0813",
+    BadEnv => "KG-0814",
+    BadUrl => "KG-0815",
+    BadHeader => "KG-0816",
+    ZeroTimeout => "KG-0817",
+});
+
+#[cfg(test)]
+mod diag_code_tests_mcp_config_error {
+    use super::*;
+
+    /// Every code the enum names is a glossary entry of this crate.
+    #[test]
+    fn every_mcp_config_error_code_is_a_glossary_entry_of_kgraf_mcp() {
+        assert_eq!(
+            kgraf_diag::unlisted_codes(McpConfigError::DIAG_CODES, "kgraf-mcp"),
+            Vec::<String>::new()
+        );
+    }
+}
+
 impl McpServerConfig {
     /// A validated configuration with the default timeout and no instructions.
     pub fn new(name: impl Into<String>, transport: McpTransport) -> Result<Self, McpConfigError> {

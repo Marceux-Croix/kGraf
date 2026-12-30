@@ -1,5 +1,4 @@
-//! Plan intake: the contracts call, then the interface call (decision 0030,
-//! amendment of 2026-10-02).
+//! Plan intake: the contracts call, then the interface call (decision 0030).
 //!
 //! ```text
 //!   contracts ask --refused (parse, schema, rule)--> re-ask, at most MAX_PLAN_REASKS
@@ -234,7 +233,9 @@ impl RunLoop {
             Some(id) if outer.is_empty() && specs.iter().any(|s| s.id == id) => {
                 let (head, rest): (Vec<_>, Vec<_>) = specs.into_iter().partition(|s| s.id == id);
                 let external: BTreeSet<String> = BTreeSet::from([id]);
-                let mut rest = self.collapse_chains_with(rest, outer, &external).await?;
+                let mut rest = self
+                    .collapse_plan_chains_with(rest, outer, &external)
+                    .await?;
                 let mut specs = head;
                 specs.append(&mut rest);
                 specs

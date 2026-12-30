@@ -1,5 +1,10 @@
 # Security policy
 
+This page is for anyone who finds a security problem in kGraf. It says how to report it
+privately and what happens next. kGraf is a local tool that runs AI coding workers on your
+code. A **worker** runs its commands in a **sandbox** (a restricted environment) and edits a
+separate git **worktree** (its own checked-out copy of the repository).
+
 ## Supported versions
 
 kGraf is pre-release software. Security fixes go to the latest version on the `main`
@@ -25,10 +30,11 @@ advisory unless you ask not to be.
 These areas are in scope and of most interest:
 
 - escape from a worker's sandbox or git worktree,
-- provider keys or other secrets that leak into transcripts, the ledger, logs or
+- provider keys or other secrets that leak into transcripts (saved conversations), the ledger, logs or
   diagnostics,
 - network traffic to any destination outside the list in the
   [usage guide](docs/USAGE.md#privacy-and-what-lives-where),
-- tampering with the hash-chained ledger that `kgraf ledger verify` does not detect.
+- changes to the **ledger** (the local record of every model call, where each entry carries a
+  hash of the one before) that `kgraf ledger verify` does not detect.
 
 Problems in a model provider's own service are out of scope. Report those to the provider.

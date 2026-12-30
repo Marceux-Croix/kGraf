@@ -513,6 +513,10 @@ pub enum MergeError {
     /// no commit was made and no ref moved. `stderr` is git's own message.
     #[error("signing the commit failed, so nothing was committed and no branch moved: {stderr}")]
     SigningFailed { stderr: String },
+    /// A test fault at a catalogued merge step ([`super::FAILPOINTS`]);
+    /// never raised in a release build.
+    #[error(transparent)]
+    Fault(#[from] kgraf_core::failpoint::Fault),
 }
 
 /// What a command run in an attempt's worktree after [`super::MergeBack::commit_retaining`]

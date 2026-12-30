@@ -217,7 +217,7 @@ impl Rig {
         // 0076: off by default here; `consumer_tests.rs` tests exercise the
         // writer in isolation. `orchestrator_with_consumer_writer` below wires
         // a real one in for this file's own producer-verification tests
-        // (0076 step 3, 0081 requirement 3).
+        // (decisions 0076 and 0081).
         self.checks_with(interfaces, None, self.git_lander())
     }
 
@@ -1161,7 +1161,7 @@ async fn an_omission_overturns_the_contract_and_an_amend_revision_releases_the_p
     let run =
         tokio::spawn(async move { o.start(RunId::new("r1"), "parse the config".into()).await });
 
-    // A made-up item is refused: it is not a recorded artifact (probe P5).
+    // A made-up item is refused: it is not a recorded artifact.
     let garbage = Challenge {
         interface: "config".into(),
         challengers: vec![who("w0", "vendor-a", "prod")],
@@ -2668,6 +2668,82 @@ async fn a_held_plans_failure_reaches_only_the_contracts_it_concerns() {
     );
 }
 
+/// A re-plan renames its contracts (`re1.` ids) after their chains are
+/// merged. The re-plan's `chain_collapsed` record names the renamed ids, the
+/// ones its `plan_accepted` carries, and is not a second record of the first
+/// plan's chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_re_plans_merged_chain_is_recorded_under_its_renamed_ids() {
+    let dir = tempfile::tempdir().expect("dir");
+    // `cons -> other` is a straight chain on one route (both pinned), so it
+    // merges in the first plan and in the re-plan.
+    let chained = |ic: &InterfaceContract| {
+        let mut plan: serde_json::Value = serde_json::from_str(&plan_json(&[
+            c("prod", "implement the parser", "config.py", &[]),
+            c("cons", "use the parser", "consumer.py", &[]),
+            c("other", "write the readme", "README.md", &["cons"]),
+        ]))
+        .expect("the plan is JSON");
+        for i in [1, 2] {
+            plan["contracts"][i]["route"] = serde_json::json!("alpha");
+        }
+        plan["interfaces"] = serde_json::json!([serde_json::to_value(ic).expect("json")]);
+        plan.to_string()
+    };
+    let rig = Rig::with_planner(
+        dir.path(),
+        held_then_replanned(chained(&py_ic()), chained(&replacing_ic())),
+        agreeing_after_replan,
+        |_| "{}".into(),
+        Duration::from_millis(20),
+    );
+    rig.advance_integration_branch(&["config.py"]);
+    let report = rig
+        .orchestrator(vec![])
+        .start(RunId::new("r1"), "parse the config".into())
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Completed, "{report:?}");
+    assert_eq!(report.contracts.stub_land_failures, 1, "{report:?}");
+    let events = rig.trace().await;
+    let records: Vec<(String, Vec<String>)> = events
+        .iter()
+        .filter_map(|e| match e {
+            TraceEvent::ChainCollapsed {
+                contract, merged, ..
+            } => Some((contract.clone(), merged.clone())),
+            _ => None,
+        })
+        .collect();
+    let owned = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        records,
+        [
+            ("cons".to_owned(), owned(&["cons", "other"])),
+            ("re1.cons".to_owned(), owned(&["re1.cons", "re1.other"])),
+        ]
+    );
+    // Each record names contracts its revision's plan carries.
+    let revisions: Vec<Vec<String>> = events
+        .iter()
+        .filter_map(|e| match e {
+            TraceEvent::PlanAccepted { contracts, .. } => {
+                Some(contracts.iter().map(|c| c.id.clone()).collect())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(revisions.len(), 2, "{revisions:?}");
+    assert!(
+        revisions[1].contains(&"re1.cons".to_owned()),
+        "{revisions:?}"
+    );
+    assert!(
+        report.verified.iter().any(|v| v == "re1.cons"),
+        "{report:?}"
+    );
+}
+
 /// A re-plan's contracts answer gets the same bounded re-ask as the first
 /// plan's: an answer that is not JSON is asked again, not taken as a refusal
 /// that ends the re-plan.
@@ -3709,7 +3785,7 @@ async fn the_checks_build_from_the_integration_tip_once_merge_back_advances_it()
     );
 }
 
-// Producer verification (0076 step 3, 0081 requirement 3): both
+// Producer verification (decisions 0076 and 0081): both
 // checks are wired into the point a producer's attempt becomes a verdict
 // (`orchestrator.rs::on_finished`'s verification spawn), before a pass is
 // recorded. A `grep` interface, not a Python one, so what discriminates a
@@ -3900,7 +3976,7 @@ async fn a_producer_failing_an_accepted_consumer_test_fails_and_raises_a_challen
     assert!(detail.contains("cons"), "{detail}");
 }
 
-/// Requirement 3 (0081): a producer that delivers an interface's stub
+/// Decision 0081: a producer that delivers an interface's stub
 /// unchanged has not delivered -- a Fail verdict naming the paths left in
 /// place, before any pass is recorded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3997,7 +4073,7 @@ async fn producer_verification_does_nothing_with_contract_checks_off() {
 }
 
 // Producer verification of a compile-only interface whose stub is the
-// producer's current code (decision 0030, amendment of 2026-10-06): the
+// producer's current code (decision 0030): the
 // consumer file must still import against the delivery.
 
 const DOUBLE_CURRENT: &str = "def double(x):\n    return x * 2\n";
@@ -5238,8 +5314,8 @@ async fn a_compile_command_that_does_not_build_the_files_is_repaired_without_a_r
     );
 }
 
-/// A whole command line in one string cannot run in the sandbox; the planner
-/// used to be asked again with the reason. kGraf replaces it.
+/// A whole command line in one string cannot run in the sandbox; kGraf replaces it rather than
+/// asking the planner again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_command_that_cannot_run_in_the_sandbox_is_replaced_not_refused() {
     let dir = tempfile::tempdir().expect("dir");

@@ -2,10 +2,9 @@
 //! (decision 0093).
 //!
 //! A worker whose call is refused by a policy (its write scope, the command
-//! policy, a skill's `allowed-tools`, an unattended approval, a fence) used to
-//! see only the refusal, and could then guess: a benchmark worker refused
-//! `python3` wrote an empty answer that its vacuous check accepted. Three
-//! things change here:
+//! policy, a skill's `allowed-tools`, an unattended approval, a fence) would otherwise see only the
+//! refusal, and could then guess: a worker refused `python3` can write an empty answer that a
+//! vacuous check accepts. Three things change here:
 //!
 //! - **The refusal says how to report it.** Its text ends with
 //!   [`refusal_hint`]: stop and call [`SHORTFALL_TOOL`] (when the
@@ -20,8 +19,7 @@
 //! - **A report is grounded in the record.** While the worker runs, its
 //!   refusals are mirrored into a [`RefusalDirectory`] the run's
 //!   `report_shortfall` reads, so the orchestrator decides on what a policy
-//!   actually refused, never on the worker's prose (decision 0093, amended
-//!   2026-10-01).
+//!   actually refused, never on the worker's prose (decision 0093).
 //!
 //! A refusal that is not a policy's (malformed input, a path outside the
 //! worktree, an unknown tool) is not recorded as one: the call was wrong, not
@@ -79,7 +77,7 @@ pub struct RefusedCall {
     /// a grant (`env curl x`, `xargs curl`): every program a grant must
     /// name for it to run, the innermost first, so `capability` is the
     /// program that runs and a grant covers its wrappers too (decision
-    /// 0094, amended 2026-10-06). Empty for a command of one program, a
+    /// 0094). Empty for a command of one program, a
     /// script refused whole, and a refusal no grant lifts (a user rule).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
@@ -181,7 +179,7 @@ impl CallCapability {
     /// Of a call read with the worktree `ctx`: a rule or a grant that
     /// matches a program inside a recipe, a script or a configuration value
     /// (`make deploy` whose recipe runs `curl`) names that inner program,
-    /// not the call's own (decision 0094, amended 2026-10-06).
+    /// not the call's own (decision 0094).
     pub(crate) fn of_in(
         tool: &str,
         input: &serde_json::Value,
@@ -958,7 +956,7 @@ mod tests {
     }
 
     /// A shell script refused whole is retried once every program it held
-    /// has run without error, in any form. The shape seen in a real run: a worker was
+    /// has run without error, in any form. A shape that occurs: a worker was
     /// denied `sh -c "cargo test -p discount_flat"`, then ran
     /// `cargo test -p discount_flat` as argv, and its contract was still
     /// reported unverified because it "never ran `sh`". A script of two
@@ -1045,8 +1043,7 @@ mod tests {
             None,
         );
         assert_eq!(refused.capability, "curl", "{refused:?}");
-        // With no context the recipe is unread, so the runner is named: the
-        // old behavior this fix corrects.
+        // With no context the recipe is unread, so the runner is named: the conservative choice.
         let blind = CallCapability::of("shell", &input).refusal(
             kgraf_tools::permissions::PERMISSION_RULES_HOOK,
             "ERROR: denied by user-permission-rules: your deny rule `shell(curl*)` blocks this \

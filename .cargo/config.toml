@@ -1,11 +1,8 @@
 # Windows target: static CRT linking.
 #
-# Both kgraf.exe and kgraf-app.exe imported VCRUNTIME140.dll from the dynamic MSVC C
-# runtime, and scripts/package-windows.sh shipped neither that DLL nor a redistributable
-# installer for it. On a bare Windows machine without the Visual C++ Redistributable
-# already installed, both executables would fail to launch at all (a missing-DLL error
-# dialog), which is worse than the "unsigned binary" SmartScreen warning this project
-# already documents as a known gap.
+# A dynamically linked MSVC C runtime makes kgraf.exe and kgraf-app.exe import
+# VCRUNTIME140.dll, which the packages do not ship. On a Windows machine without
+# the Visual C++ Redistributable, neither would launch.
 #
 # `target-feature=+crt-static` statically links the CRT into the binary instead
 # (supported for `*-pc-windows-msvc` targets since Rust 1.19), removing the
@@ -22,7 +19,7 @@
 # Main-thread stack. Windows reserves 1 MB for an executable's main thread unless the
 # PE header asks for more; macOS and Linux give 8 MB. A debug build of `kgraf` needs
 # more than 1 MB just to parse its command line (clap builds the whole subcommand tree
-# on the main thread), so every command died with STACK_OVERFLOW (0xC00000FD) before
+# on the main thread), so every command would die with STACK_OVERFLOW (0xC00000FD) before
 # it printed anything. `/STACK:8388608` raises the reserve to 8 MB for every binary
 # in the workspace, test binaries and the GUI included. A linker flag is used, not a
 # worker thread, because the GUI event loop must stay on the main thread. Pages are

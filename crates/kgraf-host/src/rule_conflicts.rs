@@ -186,7 +186,7 @@ mod tests {
     }
 
     /// A program another program runs from its arguments is found and named
-    /// (decision 0094, amended 2026-10-06). A file the command sources names
+    /// (decision 0094). A file the command sources names
     /// no program, so it is no conflict: the warning names only what the
     /// rules block.
     #[test]

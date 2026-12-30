@@ -40,7 +40,7 @@ use kgraf_core::session::{
 use kgraf_runtime::InjectError;
 
 /// A sender's messages in the last minute on one connection before pacing
-/// starts (design: "a soft message rate of 12 per minute per sender per
+/// starts (decision 0067: "a soft message rate of 12 per minute per sender per
 /// connection").
 pub(super) const SOFT_MESSAGES_PER_MINUTE: usize = 12;
 /// The sliding window the soft rate is counted over.

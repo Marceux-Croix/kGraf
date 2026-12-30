@@ -1,5 +1,5 @@
 //! kGraf runs a project's dependency install itself, with the user's consent,
-//! in its sandbox (decision 0087, amended 2026-10-07).
+//! in its sandbox (decision 0087).
 //!
 //! ```text
 //!   run start --> missing installs (installs.rs) --none--> go on
@@ -79,8 +79,8 @@ impl Default for InstallHosts {
 
 impl InstallHosts {
     /// Each ecosystem's public registry hosts. Where a registry hands its
-    /// downloads to another host, that host is listed too (measured
-    /// 2026-10-07 with `curl -I`): Gradle's plugin portal sends jars to
+    /// downloads to another host, that host is listed too (checked with `curl -I`): Gradle's plugin
+    /// portal sends jars to
     /// `plugins-artifacts.gradle.org`, and its distribution service sends the
     /// wrapper's download to a GitHub release
     /// (`release-assets.githubusercontent.com`); Packagist's packages
@@ -240,7 +240,10 @@ impl InstallReport {
             self.elapsed.as_secs_f64()
         );
         if self.network_open {
-            s.push_str(&format!("; {WINDOWS_NETWORK_OPEN}"));
+            let notice = this_install_network()
+                .notice()
+                .unwrap_or(WINDOWS_NETWORK_OPEN);
+            s.push_str(&format!("; {notice}"));
         } else if self.contacted.is_empty() {
             s.push_str("; no host contacted");
         } else {
@@ -265,6 +268,20 @@ pub enum InstallNetwork {
     /// The network open, with this notice: the backend cannot limit it
     /// (Windows, decision 0011). Writes stay confined.
     OpenWithNotice(&'static str),
+    /// The network open, with this notice, for the dedicated Windows sandbox
+    /// user (decision 0097): kGraf's proxy does not run on Windows. That user
+    /// cannot read the owner's profile. Writes stay confined.
+    OpenAsSandboxUser(&'static str),
+}
+
+impl InstallNetwork {
+    /// What an install with the network open says; `None` through the proxy.
+    fn notice(self) -> Option<&'static str> {
+        match self {
+            Self::ThroughProxy => None,
+            Self::OpenWithNotice(n) | Self::OpenAsSandboxUser(n) => Some(n),
+        }
+    }
 }
 
 /// The network rule for an install on `backend`: open with a notice only
@@ -276,9 +293,12 @@ pub fn install_network(backend: kgraf_sandbox::Backend) -> InstallNetwork {
         kgraf_sandbox::Backend::WindowsRestrictedToken => {
             InstallNetwork::OpenWithNotice(WINDOWS_NETWORK_OPEN)
         }
-        kgraf_sandbox::Backend::MacosSeatbelt
-        | kgraf_sandbox::Backend::LinuxLandlock
-        | kgraf_sandbox::Backend::WindowsSandboxUser => InstallNetwork::ThroughProxy,
+        kgraf_sandbox::Backend::WindowsSandboxUser => {
+            InstallNetwork::OpenAsSandboxUser(WINDOWS_USER_NETWORK_OPEN)
+        }
+        kgraf_sandbox::Backend::MacosSeatbelt | kgraf_sandbox::Backend::LinuxLandlock => {
+            InstallNetwork::ThroughProxy
+        }
     }
 }
 
@@ -296,6 +316,11 @@ pub const WINDOWS_NETWORK_OPEN: &str = "network not limited: the Windows sandbox
     network access without administrator rights (decision 0011), so the install ran with the \
     network open, and its reads were not confined either; its writes were still confined; \
     run `kgraf sandbox setup` once, with administrator rights, to block it (decision 0097)";
+
+/// What an install says when it runs as the Windows sandbox user.
+pub const WINDOWS_USER_NETWORK_OPEN: &str = "network not limited: kGraf's proxy does not run on \
+    Windows, so the install ran with the network open; it ran as the sandbox user, which cannot \
+    read your user profile, and its writes were confined (decision 0097)";
 
 /// Runs one install. [`SandboxedInstall`] is the real one; tests pass a fake.
 pub trait InstallRunner: Send + Sync {
@@ -421,6 +446,12 @@ pub fn question_text_for(installs: &[MissingInstall], rule: InstallNetwork) -> S
              you can, your credential files included, and send it anywhere. kGraf gives the install an empty home folder, so \
              package managers do not use your logins by themselves; a script can still read \
              them."
+        }
+        InstallNetwork::OpenAsSandboxUser(_) => {
+            "The install runs with the network open, because kGraf's proxy does not run on \
+             Windows. It runs as the kGraf sandbox user, which cannot read your user profile \
+             or your credential files there. It and its scripts can read what every user of \
+             this machine can read, the project included, and send it anywhere."
         }
         InstallNetwork::ThroughProxy => {
             "The install reaches only the package registries allowed for it in Settings, \
@@ -800,7 +831,7 @@ impl InstallRunner for SandboxedInstall {
             if !blocked.is_empty() {
                 detail.push_str(&blocked_hosts_text(install.ecosystem, &blocked));
             }
-            if let InstallNetwork::OpenWithNotice(notice) = rule {
+            if let Some(notice) = rule.notice() {
                 detail.push_str(&format!(" ({notice}.)"));
             }
             detail.push_str(&format!(" Its output ends:\n{}", tail_of(&tail)));
@@ -816,7 +847,7 @@ impl InstallRunner for SandboxedInstall {
             elapsed,
             contacted,
             blocked,
-            network_open: matches!(rule, InstallNetwork::OpenWithNotice(_)),
+            network_open: rule.notice().is_some(),
         })
     }
 }

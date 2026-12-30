@@ -1850,8 +1850,7 @@ mod tests {
         assert!(why.contains("shapes/todo.py"), "{why}");
     }
 
-    /// Shaped like `crates/kgraf-host/src/scoped_check.rs` as of
-    /// 2026-10-02 (self-repo): its only `todo!()` is prose in string
+    /// Shaped like `crates/kgraf-host/src/scoped_check.rs`: its only `todo!()` is prose in string
     /// literals. The macro is also named in a raw string and in comments.
     const PROSE_ONLY: &str = r###"pub fn brief() -> &'static str {
     "Acceptance is advisory. `todo!()` panics or failing tests \
@@ -1914,7 +1913,7 @@ pub fn f() {}
         ]
     }
 
-    /// Round 8 evidence (greenfield, the plan accepted after the first
+    /// A recorded plan for a new project (the plan accepted after the first
     /// refusal, verbatim but for the long instruction bodies): c1-core writes
     /// the root manifest with members `wcl-core` and `wcl` and accepts on
     /// `cargo test -p wcl-core`; `wcl/Cargo.toml` belongs to c2-bin, which
@@ -2652,7 +2651,7 @@ pub fn f() {}
         c
     }
 
-    /// Round 8: attempt 2 of c1-core asked three times for `wcl/Cargo.toml`
+    /// From a recorded run: attempt 2 of c1-core asked three times for `wcl/Cargo.toml`
     /// and was told "do not edit it; your attempt is judged by its own
     /// acceptance check", which could not pass. That report now holds the
     /// contract for a re-plan; a file the check does not need, or one a

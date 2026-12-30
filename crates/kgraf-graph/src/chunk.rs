@@ -133,12 +133,11 @@ pub struct Chunk {
     /// the one thing the id exists to survive.
     ///
     /// So the ambiguity is **declared** rather than papered over with a positional
-    /// ordinal. An earlier version used the ordinal silently and it did not merely churn
-    /// ids: inserting an earlier same-named sibling made one element's old id name a
-    /// *different* element, so a lease or a cached position bound to code nobody asked
-    /// for. Fail loud: the absent capability is stated; a consumer that needs stable
-    /// identity, such as the write-lease registry, must refuse a chunk with this false and
-    /// fall back to file granularity.
+    /// ordinal. Using the ordinal silently would do more than churn ids: inserting an earlier
+    /// same-named sibling would make one element's old id name a *different* element, so a lease or
+    /// a cached position bound to code nobody asked for. Fail loud: the absent capability is
+    /// stated; a consumer that needs stable identity, such as the write-lease registry, must refuse
+    /// a chunk with this false and fall back to file granularity.
     pub identity_stable: bool,
 }
 
@@ -715,9 +714,9 @@ fn extract_name(source: &str, node: tree_sitter::Node<'_>, rule: NameRule) -> Op
 /// **This must exclude the body, and the reason is not cosmetic.** The signature is the
 /// discriminator that separates identically-named siblings (see `Chunk::identity_stable`),
 /// so a body-sensitive signature makes a node's id change whenever its body is edited,
-/// which is the one edit the id exists to survive. An earlier version returned the first
-/// line, which for a one-line function such as `fn beta() {}` includes the whole body, and
-/// the test asserting id survival across a body edit is what caught it.
+/// which is the one edit the id exists to survive. Returning the first line would not do: for a
+/// one-line function such as `fn beta() {}` it includes the whole body, and the id must survive a
+/// body edit.
 fn signature_of(source: &str, node: tree_sitter::Node<'_>) -> String {
     let end = node
         .child_by_field_name("body")
@@ -960,7 +959,7 @@ fn main() { let mut w = Widget::new(); w.grow(); }
 
     #[test]
     fn inserting_a_sibling_does_not_rebind_an_identifiable_sibling_s_id() {
-        // The defect this replaced. With a positional ordinal, inserting an earlier
+        // The defect this guards against. With a positional ordinal, inserting an earlier
         // same-named element did not merely churn ids: the element that had been ordinal 0
         // became ordinal 1, so its old id named *different code*, and a lease or cached
         // position bound to something nobody asked for.

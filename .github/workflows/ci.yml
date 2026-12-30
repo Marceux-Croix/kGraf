@@ -3,8 +3,8 @@
 # a higher per-minute rate than Linux. Cross-platform build
 # correctness is instead exercised by the release workflow's per-platform
 # matrix (.github/workflows/release.yml), which runs only when started by hand
-# from a version tag. See scripts/release-local.md for a local Linux/macOS/
-# Windows build path that costs no Actions minutes at all.
+# from a version tag. The scripts/package-*.sh scripts build
+# the same packages locally.
 name: CI
 
 # Manual runs only (workflow_dispatch): no push or pull request starts this
@@ -41,8 +41,7 @@ jobs:
       # target: the repo pushes a new commit to it on every Rust stable
       # release, with no separate version tags for that alias, so pinning a
       # SHA here freezes the toolchain version until this line is bumped by
-      # hand (checked at the source, 2026-09-26; no Dependabot ecosystem
-      # tracks this repo's branch moves the way it tracks tags).
+      # hand (no Dependabot ecosystem tracks this repo's branch moves the way it tracks tags).
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, as of 2026-09-26
         with:
           components: rustfmt

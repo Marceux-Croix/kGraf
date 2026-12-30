@@ -12,13 +12,11 @@
 //! gitleaks's rule `id`, kept as the transcript's typed marker so a redaction
 //! names what was found without keeping the value (`[redacted:<kind>]`).
 //!
-//! Curated subset, not the full ~220-rule set (SR: harness-path code is
-//! benchmarked and reviewed; every included rule needs a true- and a
-//! false-positive test, so the set stays the ones kGraf's own paths can emit:
-//! the AI providers in the fleet catalog, common cloud/VCS/package-registry
-//! credentials a tool's output could echo, and generic high-entropy shapes
-//! (JWT, PEM private key, a `key=`/`token=`-shaped assignment). Extending this
-//! table is: add a row, add its two tests.
+//! Curated subset, not the full ~220-rule set (every included rule needs a true- and a
+//! false-positive test, so the set stays the ones kGraf's own paths can emit: the AI providers in
+//! the fleet catalog, common cloud/VCS/package-registry credentials a tool's output could echo, and
+//! generic high-entropy shapes (JWT, PEM private key, a `key=`/`token=`-shaped assignment).
+//! Extending this table is: add a row, add its two tests.
 //!
 //! Two rules are not from gitleaks, and are new code, not ports.
 //! `generic-url-credential`: none of gitleaks' default rules cover a bare

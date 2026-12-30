@@ -1,6 +1,9 @@
 # Contributing to kGraf
 
-Thank you for your interest in kGraf. Bug reports, ideas and pull requests are welcome.
+kGraf is a local tool that runs AI coding workers on your code, directed by one
+orchestrator (the agent that plans the work and hands it out). This page is for people who want
+to report a bug, suggest a change or send code. Bug reports, ideas and pull requests are
+welcome.
 
 ## Before you start
 
@@ -20,8 +23,9 @@ pins (`rust-toolchain.toml`) on the first build.
 cargo build --workspace
 ```
 
-Run these three gates locally before you open a pull request. No workflow starts on its
-own. The maintainer runs CI after pulling your change into a branch of this repository.
+Run these three checks locally before you open a pull request. No workflow starts on its
+own: CI (the automated checks) runs only when a maintainer starts it, after pulling your change
+into a branch of this repository.
 
 ```bash
 cargo fmt --all -- --check
@@ -34,13 +38,14 @@ cargo test --workspace
 - Rust 2021 edition or later, in the workspace layout.
 - `thiserror` for library errors, `anyhow` at binary boundaries.
 - No `unwrap` outside tests.
-- Provider-specific logic stays in the adapter crates (`kgraf-provider-*`). It must not leak
-  into the core crates.
+- Code specific to one model vendor stays in the adapter crates (`kgraf-provider-*`, the
+  code that talks to a vendor). It must not leak into the core crates.
 - **Fail loud.** A substituted model, an ignored parameter or a missing dependency must
-  raise an error, never degrade in silence.
+  raise an error. kGraf must never continue with less and say nothing.
 - **Test the mechanism, not the setting.** A test must prove the effect, not only that a
   value was stored.
-- Every model call goes through the accounting path. No provider call may bypass the ledger.
+- Every model call is counted. No call may bypass the **ledger**, the
+  local record of model calls and their token use.
 - UI changes follow [docs/STYLE_GUIDE.md](docs/STYLE_GUIDE.md). Cite a rule ID where a rule drives a choice.
 
 Large design choices are recorded in [docs/decisions/](docs/decisions).
@@ -53,14 +58,15 @@ the commit and the license, and update [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTI
 
 ## Verifying a route
 
-A route is VERIFIED in [docs/MODEL-SUPPORT.md](docs/MODEL-SUPPORT.md) only after one real
+A **route** is one way to reach a model: one vendor, one request format and one address. A
+route is VERIFIED in [docs/MODEL-SUPPORT.md](docs/MODEL-SUPPORT.md) only after one real
 request and response through the adapter, built as a run builds it.
 
 1. Set the route's credential in your shell.
 2. For a generative route, run `kgraf call --provider <route> --model <model-id> --record
    <file>`. For another kind, use the kind's tool in a run, or an ignored live test such as
    `crates/kgraf-fleet/tests/live_embeddings.rs`.
-3. Check the model echo, the reply, the raw usage and the ledger row.
+3. Check the model name in the reply, the reply itself, the raw token usage and the ledger entry.
 4. Record the date, the model, the request as sent, the raw reply and what it showed.
 5. Change the route's confidence in the catalog and update the table.
 
@@ -73,9 +79,11 @@ A route that fails the check stays BUILT, UNTESTED, and the adapter is fixed fir
 - Update the docs that describe that behavior, such as [docs/USAGE.md](docs/USAGE.md).
 - Fill in the pull request template.
 
-## Maintainers
+## Platform testing
 
-[docs/LINUX-TESTING.md](docs/LINUX-TESTING.md) describes the Linux test container.
+[docs/LINUX-TESTING.md](docs/LINUX-TESTING.md) and
+[docs/WINDOWS-TESTING.md](docs/WINDOWS-TESTING.md) describe the sandbox self-tests for Linux
+and Windows.
 
 ## License
 

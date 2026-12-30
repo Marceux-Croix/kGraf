@@ -2,13 +2,10 @@
 //! home (decision 0064's presumed roadmap nodes are the "roadmap feature it
 //! concerns" this module matches against).
 //!
-//! Order, in the owner's own words: "the orchestrator should attempt to assign
-//! the session to a roadmap feature but failing that, it should just take the
-//! task on itself. if the task is REALLY LARGE and quite off topic, the
-//! orchestrator should offer to spin up a new project ... if the user says no,
-//! the orchestrator should create a node within the graph that is standalone
-//! and is meant to house the random questions that may come up, and then an
-//! agent should be tasked with the question."
+//! Order: the orchestrator tries to assign the session to a roadmap feature; failing that, it takes
+//! the task on itself. For a very large, off-topic task it offers to start a new project, and if
+//! the user says no, it creates a standalone graph node for stray questions and gives the question
+//! to an agent.
 //!
 //! 1. [`cheap_match`] only pre-selects: it never decides on its own (for example, "is my activity card missing from the payment
 //!    history report" cheaply matches a "Live activity card" node on shared

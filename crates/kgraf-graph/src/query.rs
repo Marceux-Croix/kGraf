@@ -271,6 +271,7 @@ impl Pattern {
 
     /// Run the pattern against a store.
     pub fn run(&self, store: &GraphStore, limit: usize) -> Result<Vec<QueryMatch>> {
+        store.count_read("query");
         const NODE_COLUMNS: &str =
             "n.id, n.file_id, f.path, n.kind, n.name, n.qualified_name, n.parent_id,
              n.start_line, n.end_line, n.start_byte, n.end_byte, n.signature,

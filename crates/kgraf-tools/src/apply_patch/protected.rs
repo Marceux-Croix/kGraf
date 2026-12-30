@@ -431,6 +431,8 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&store, r.worktree.join("planted.json")).expect("link");
         let tool = bypass_tool(&r);
+        // Only Unix adds the symlinked path below.
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut paths = vec![".kgraf/allow-rules.json", "../../allow-rules.json"];
         #[cfg(unix)]
         paths.push("planted.json");

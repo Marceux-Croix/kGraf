@@ -3,6 +3,7 @@
 
 use crate::config::WorktreeRetention;
 use crate::error::{Error, Result, ResultExt};
+use crate::workspace_reuse::ReuseKeeper;
 use crate::workspace_spare::SpareKeeper;
 use kgraf_graph::GraphStore;
 use kgraf_orchestrator::{
@@ -80,8 +81,8 @@ const STATE_EXCLUDE_LINES: [&str; 3] =
 ///
 /// Fails loud only when the exclude file itself cannot be written
 /// (for example a read-only `$GIT_DIR`): every other step above is a
-/// best-effort skip, but silently losing a write here would let the very
-/// defect this exists to close recur without anyone knowing.
+/// best-effort skip, but silently losing a write here would let the very defect this exists to
+/// close appear without anyone knowing.
 pub(crate) fn ensure_local_exclude(root: &Path) -> Result<()> {
     let git = match kgraf_sandbox::git::Git::discover() {
         Ok(git) => git,
@@ -180,7 +181,7 @@ pub(crate) fn now_nanos() -> u128 {
         .unwrap_or(0)
 }
 
-/// `kgraf clean <worktree>`: remove a worktree on the owner's word. A
+/// `kgraf clean <worktree>`: remove a worktree when the user asks. A
 /// worktree a run record still names is the work a resume would continue:
 /// refused without `force`, saying which run. A live owner or a process still
 /// running in it is refused by the sandbox (`WorkspaceError::Busy`), with its
@@ -500,6 +501,9 @@ pub(crate) struct GitWorkspaces {
     /// The run's spare worktree: claimed by `prepare`, refilled after each
     /// claim, removed when the run closes or this value drops.
     spare: Arc<SpareKeeper>,
+    /// The released worktree the next new attempt reuses, and the project's
+    /// warm build pool (`workspace_reuse`). Emptied when the run closes.
+    reuse: Arc<ReuseKeeper>,
 }
 
 /// A detached worktree at the integration tip that the graph reads merged
@@ -589,6 +593,7 @@ impl GitWorkspaces {
             retention: WorktreeRetention::default(),
             permissions: Arc::new(kgraf_tools::PermissionControl::manual()),
             spare: Arc::new(SpareKeeper::new(manager.clone(), problems.clone())),
+            reuse: Arc::new(ReuseKeeper::new(manager.clone(), problems.clone())),
             problems,
             manager,
             merge_back,
@@ -608,6 +613,13 @@ impl GitWorkspaces {
         self
     }
 
+    /// Note the size of every build folder this run releases in `sizes`, for
+    /// admission's disk estimate.
+    pub(crate) fn with_build_sizes(self, sizes: Arc<crate::build_sizes::BuildSizes>) -> Self {
+        self.reuse.set_sizes(sizes);
+        self
+    }
+
     /// The user's permission control, read at each snapshot (decision 0094).
     pub(crate) fn with_permissions(mut self, control: Arc<kgraf_tools::PermissionControl>) -> Self {
         self.permissions = control;
@@ -624,9 +636,74 @@ impl GitWorkspaces {
         }
     }
 
-    /// Remove the spare and stop refilling (run close, host shutdown).
+    /// Remove the spare and stop refilling, and give the kept released
+    /// worktree's build folder to the warm pool and remove the tree (run
+    /// close, host shutdown).
     pub(crate) fn close_spare(&self) {
         self.spare.close();
+        self.reuse.close();
+    }
+
+    /// The reuse keeper (tests).
+    #[cfg(test)]
+    pub(crate) fn reuse(&self) -> &Arc<ReuseKeeper> {
+        &self.reuse
+    }
+
+    /// Replace the reuse keeper with one of an injected toolchain and pool
+    /// (tests).
+    #[cfg(test)]
+    pub(crate) fn with_reuse(
+        mut self,
+        toolchain: Box<dyn kgraf_sandbox::ToolchainProbe>,
+        open_pool: crate::workspace_reuse::OpenPool,
+    ) -> Self {
+        self.reuse = Arc::new(ReuseKeeper::with_parts(
+            self.manager.clone(),
+            self.problems.clone(),
+            toolchain,
+            open_pool,
+            Ok(()),
+        ));
+        self
+    }
+
+    /// [`Self::with_reuse`] on a backend that does not confine writes
+    /// completely (tests).
+    #[cfg(test)]
+    pub(crate) fn with_partial_backend(
+        mut self,
+        toolchain: Box<dyn kgraf_sandbox::ToolchainProbe>,
+        open_pool: crate::workspace_reuse::OpenPool,
+    ) -> Self {
+        self.reuse = Arc::new(ReuseKeeper::with_parts(
+            self.manager.clone(),
+            self.problems.clone(),
+            toolchain,
+            open_pool,
+            Err("the sandbox backend (test) does not confine writes completely".into()),
+        ));
+        self
+    }
+
+    /// Whether a worktree released for good goes to the reuse keeper instead
+    /// of being removed: the Delete policy, not a harness worktree, and a
+    /// build folder worth keeping.
+    fn reusable(&self, ws: &Workspace) -> bool {
+        self.retention.deletes() && !is_harness_worktree(ws.name()) && self.reuse.wants(ws)
+    }
+
+    /// Hand a worktree released for good to the reuse keeper (blocking work
+    /// off this thread).
+    async fn offer(&self, ws: Workspace) {
+        self.live().remove(ws.root());
+        let reuse = self.reuse.clone();
+        let root = ws.root().display().to_string();
+        if let Err(e) = tokio::task::spawn_blocking(move || reuse.offer(ws)).await {
+            self.problem(format!(
+                "keeping worktree {root} for reuse did not finish: {e}"
+            ));
+        }
     }
 
     fn bypass_git_files(&self) -> bool {
@@ -690,6 +767,10 @@ impl GitWorkspaces {
         if !self.retention.deletes() || !ws.root().exists() {
             return;
         }
+        if self.reusable(&ws) {
+            self.offer(ws).await;
+            return;
+        }
         let manager = self.manager.clone();
         let root = ws.root().to_path_buf();
         match tokio::task::spawn_blocking(move || manager.remove(ws)).await {
@@ -730,6 +811,12 @@ impl GitWorkspaces {
         };
         if let Some(ws) = self.live().values().find(|w| w.name() == name) {
             return Ok(Some(ws.root().to_path_buf()));
+        }
+        // Kept for reuse but not yet reused: handed back as it was released.
+        if let Some(ws) = self.reuse.reclaim(name) {
+            let root = ws.root().to_path_buf();
+            self.live().insert(root.clone(), ws);
+            return Ok(Some(root));
         }
         let path = self.manager.base().join(name);
         if !path.exists() {
@@ -903,7 +990,10 @@ impl Workspaces for GitWorkspaces {
     }
 
     fn take_claim_notices(&self) -> Vec<kgraf_orchestrator::ClaimNotice> {
-        self.spare.take_trace_lines()
+        let mut lines = self.spare.take_trace_lines();
+        lines.extend(self.reuse.take_trace_lines());
+        lines.sort_by_key(|l| l.at_ms);
+        lines
     }
 
     async fn prepare(
@@ -924,6 +1014,7 @@ impl Workspaces for GitWorkspaces {
         let manager = self.manager.clone();
         let merge_back = self.merge_back.clone();
         let spare = self.spare.clone();
+        let reuse = self.reuse.clone();
         let name = worker.to_string();
         let pinned = contract.base.clone();
         let tests = contract.interface_tests.clone();
@@ -934,19 +1025,28 @@ impl Workspaces for GitWorkspaces {
                 Some(b) => b,
                 None => merge_back.integration_tip().map_err(|e| e.to_string())?,
             };
-            let ws = spare
-                .create(&WorkspaceSpec {
-                    name: &name,
-                    base: &base,
-                    branch: None,
-                })
-                .map_err(|e| e.to_string())?;
-            // The next spare, at the tip as it is now: a claim at another
-            // base (a remediation's, or after a merge moved the tip) is made
-            // fresh, and this refill replaces the old spare.
-            if let Ok(tip) = merge_back.integration_tip() {
-                spare.refill(tip);
-            }
+            let spec = WorkspaceSpec {
+                name: &name,
+                base: &base,
+                branch: None,
+            };
+            // A released worktree with its build folder, when one is kept;
+            // otherwise the spare or a fresh one, seeded from the warm pool.
+            let ws = match reuse.take(&spec) {
+                Some(made) => made.map_err(|e| e.to_string())?,
+                None => {
+                    let ws = spare.create(&spec).map_err(|e| e.to_string())?;
+                    // The next spare, at the tip as it is now: a claim at
+                    // another base (a remediation's, or after a merge moved
+                    // the tip) is made fresh, and this refill replaces the
+                    // old spare.
+                    if let Ok(tip) = merge_back.integration_tip() {
+                        spare.refill(tip);
+                    }
+                    reuse.seed(&ws);
+                    ws
+                }
+            };
             // The producer's contract tests, in its tree from the start. The
             // verifier writes them again, so this is for the worker to read
             // and run, not what the gate trusts.
@@ -1042,6 +1142,26 @@ impl Workspaces for GitWorkspaces {
         }
         let committed = self.committed().remove(workspace);
         if let Some(attempt) = committed {
+            if self.reusable(attempt.workspace()) {
+                // Settled as a discard settles it (its attempt refs go), but
+                // the worktree is kept for the next attempt.
+                let merge_back = self.merge_back.clone();
+                let name = attempt.name().to_owned();
+                let swept = tokio::task::spawn_blocking(move || {
+                    merge_back.sweep_attempt_refs(std::slice::from_ref(&name))
+                })
+                .await;
+                match swept {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => self.problem(format!(
+                        "the attempt refs of {} were not deleted: {e}",
+                        workspace.display()
+                    )),
+                    Err(e) => self.problem(format!("settling an attempt did not finish: {e}")),
+                }
+                self.offer(attempt.workspace().clone()).await;
+                return;
+            }
             // The discard removes the worktree too: a failure is one report,
             // and the worktree it left is not removed a second time.
             self.retire_unmerged(attempt).await;
@@ -1087,7 +1207,9 @@ impl Workspaces for GitWorkspaces {
         // builds; under `Delete` merge-back removes it with the merge. The
         // graph never reads it after the merge: it reads the integration
         // view (`integration_view`), which holds the tip either way.
-        let after = if self.retention.deletes() {
+        // A winner with a build folder is kept for reuse instead of removed.
+        let reuse = self.reusable(attempt.workspace());
+        let after = if self.retention.deletes() && !reuse {
             MergedWorktree::Remove
         } else {
             MergedWorktree::Keep
@@ -1104,7 +1226,11 @@ impl Workspaces for GitWorkspaces {
                     Ok(Integration::Merged {
                         commit: merge_commit,
                     }),
-                    Back::Settled,
+                    if reuse {
+                        Back::Reuse(attempt.workspace().clone())
+                    } else {
+                        Back::Settled
+                    },
                 ),
                 Ok(MergeOutcome::Conflicted(c)) => {
                     // Never auto-resolved by kGraf itself (0018's original rule):
@@ -1154,6 +1280,7 @@ impl Workspaces for GitWorkspaces {
         let (outcome, back) = result;
         match back {
             Back::Settled => {}
+            Back::Reuse(ws) => self.offer(ws).await,
             Back::Conflicted(attempt) => {
                 self.conflicted
                     .lock()
@@ -2510,6 +2637,8 @@ enum Back {
     Refused(Attempt),
     /// Merged, with a failure to report.
     Problem(String),
+    /// Merged; the worktree goes to the reuse keeper.
+    Reuse(Workspace),
 }
 
 /// What the run record keeps per worker so a later process can reopen its

@@ -94,9 +94,9 @@ pub enum Evidence {
     NotConsulted { item: String },
     /// The contract is internally inconsistent: recompute its checks.
     Recompute,
-    /// The contract contradicts a recorded artifact: a decision record, a standing
-    /// rule, the plan, a conversation record. `artifact` is a path relative to the
-    /// repository; `text` is quoted from it.
+    /// The contract contradicts a recorded artifact: a decision record, a written rule, the plan, a
+    /// conversation record. `artifact` is a path relative to the repository; `text` is quoted from
+    /// it.
     Quote { artifact: String, text: String },
     /// No artifact: judgment.
     None,
@@ -637,8 +637,8 @@ impl ContractBook {
             .collect()
     }
 
-    /// Every stub path an earlier (or the current) version of `id` landed
-    ///: a revision's stub may replace these at the tip.
+    /// Every stub path an earlier (or the current) version of `id` landed:
+    /// a revision's stub may replace these at the tip.
     pub fn landed_paths(&self, id: &str) -> BTreeSet<String> {
         self.entries
             .get(id)
@@ -1355,8 +1355,8 @@ pub const MAX_ARTIFACT_BYTES: u64 = 1024 * 1024;
 
 /// A commit of a repository: the same commit the check runner builds its trees
 /// from, so a quote is checked against what the contract was checked against,
-/// and a file a worker changes in the checkout afterwards changes nothing
-///. Read through the sandbox crate's hardened git
+/// and a file a worker changes in the checkout afterwards changes nothing.
+/// Read through the sandbox crate's hardened git
 /// (`kgraf_sandbox::merge::blob::read_blob`): no textconv, no filter, a
 /// symbolic link refused, the size bounded by [`MAX_ARTIFACT_BYTES`].
 #[derive(Clone, Debug, PartialEq, Eq)]

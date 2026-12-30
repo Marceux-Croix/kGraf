@@ -1,17 +1,36 @@
-# Testing kGraf on Linux
+# kGraf on Linux: sandbox requirements and self-test
 
-## Linux self-test in GitHub Actions
+kGraf runs AI coding workers on your code, and each worker's commands run in a **sandbox**. The sandbox
+limits what they can write and whether they can use the network. This page is for Linux users
+who need to know what the sandbox requires, and for contributors who want to run the Linux
+self-test. You get the one setup step some distributions need, then how to run the test and read
+its report.
 
-kGraf's Linux sandbox needs unprivileged user namespaces. Dependency installs limited to
-kGraf's local egress proxy (the only network route a sandboxed install has), and hidden
-folders inside a writable tree, both depend on them. Ubuntu 23.10 and later block user namespaces for ordinary programs
-(`kernel.apparmor_restrict_unprivileged_userns=1`) unless an AppArmor profile grants the
-`userns` permission to that program. The kGraf `.deb` carries such a profile for the
-installed program.
+## What the sandbox needs
+
+The sandbox relies on unprivileged **user namespaces**, a Linux kernel feature that lets an
+ordinary program create an isolated environment. Without them, kGraf refuses sandboxed
+dependency installs and hidden folders inside a writable tree, and says so.
+
+Ubuntu 23.10 and later block user namespaces for ordinary programs
+(`kernel.apparmor_restrict_unprivileged_userns=1`) unless an **AppArmor** profile (a Linux
+security rule file) grants the `userns` permission to that program. The kGraf `.deb` installs
+and loads such a profile. For a tarball install, run this from the unpacked folder:
+
+```
+sudo install -m 644 share/apparmor/kgraf /etc/apparmor.d/kgraf
+sudo apparmor_parser -r -W /etc/apparmor.d/kgraf
+```
+
+`kgraf sandbox selfcheck` (not listed in `--help`) tells you whether it works. It runs
+`/bin/sh` in the sandbox and checks four things: the command can write in its folder; it cannot
+write in a hidden folder inside it; it reaches an allowed local address through kGraf's
+**egress proxy** (the only network route a sandboxed install has); and a direct connection to
+the same address fails. It needs `curl`.
+
+## Run the self-test in GitHub Actions
 
 The `linuxtest.yml` workflow tests this on a real Ubuntu 24.04 machine.
-
-### Start it
 
 ```
 gh workflow run linuxtest.yml
@@ -36,17 +55,10 @@ Two optional inputs:
 | Step | What it does | Why |
 | --- | --- | --- |
 | Build | Builds the `.deb` with `KGRAF_LINUX_NATIVE=1 scripts/package-linux.sh` and the test binaries of `kgraf-sandbox` and `kgraf-host`. | The package is the thing a user installs. |
-| Facts | Records the kernel, the restriction sysctl, `aa-status --enabled`, the AppArmor version, and whether `unshare -Ur true` works for the runner user, before any change. | The result depends on the image. Without the facts a pass or fail cannot be read. |
-| Part A | Makes an ordinary user, `kgtest`, with no sudo. Sets the restriction off. Runs the `egress`, `escape_linux`, `workspace`, `merge` and `line_endings` test binaries of `kgraf-sandbox`, and the `deps::install::tests::` tests of `kgraf-host`, as `kgtest`. | The unprivileged user namespace path, which a root container never takes. |
+| Facts | Records the kernel, the kernel setting that restricts user namespaces, `aa-status --enabled`, the AppArmor version, and whether `unshare -Ur true` works for the runner user, before any change. | The result depends on the image. Without the facts a pass or fail cannot be read. |
+| Part A | Makes an ordinary user, `kgtest`, with no sudo. Sets the restriction off. Runs the `egress`, `escape_linux`, `workspace`, `merge` and `line_endings` test binaries of `kgraf-sandbox`, and the `deps::install::tests::` tests of `kgraf-host`, as `kgtest`. | These tests use user namespaces as an ordinary user. A test run as root in a container never does. |
 | Part B | Sets the restriction on. Installs the `.deb` with `dpkg -i`. Checks that the profile is loaded (`aa-status`). Runs `kgraf sandbox selfcheck` as `kgtest`. It must pass. | The state of a user on Ubuntu 23.10 or later who installed the package. |
 | Part C | Unloads the profile with `apparmor_parser -R`. Runs the same check. It must fail, and the message must name the fix. Reloads the profile. | A machine where the profile is missing must get a clear refusal, not a weaker sandbox. |
-
-`kgraf sandbox selfcheck` is a hidden command (it is not in `--help`). It runs `/bin/sh`
-in the sandbox with network only through the egress proxy and a hidden folder inside the
-writable tree. It checks four things: the command writes in the tree; it cannot write in
-the hidden folder; it reaches an allowed local origin through the proxy; a direct
-connection to the same origin fails. It needs `curl`. On a system that denies user
-namespaces it exits with the sandbox's refusal.
 
 Part A runs the test binaries from the build folder, not from a copy. A test binary holds
 the absolute path of its source folder, and its tests read fixtures there. The script makes
@@ -63,7 +75,7 @@ summary. `report.md` has these sections:
    namespaces before the job changes anything. Parts A and B set it themselves.
 2. Setup. The ordinary user and its sudo rights (none).
 3. Part A to Part C. Each test group shows the command, the exit code, PASS or FAIL, the
-   libtest summary lines (`test result: ...`), and the last 4 KB of output when it failed.
+   summary lines of Rust's test runner (`test result: ...`), and the last 4 KB of output when it failed.
 
 Rules for reading it:
 
@@ -76,23 +88,23 @@ Rules for reading it:
 - Part C passes when the exit code is not 0 and the output mentions user namespaces. The
   line `the message names AppArmor, the sysctl or the profile as the fix` must read `yes`.
   If it reads `no`, the refusal does not tell the user what to do.
-- The control line `unshare -Ur true` as `kgtest` in Part B should show a non-zero exit
+- The comparison line `unshare -Ur true` as `kgtest` in Part B should show a non-zero exit
   when the restriction is on. It proves the restriction is active, so that Part B passes
   because of the profile and not by accident.
 
 The job fails only when the build fails or when no report is written. A failing part is a
-result in the report, not a red job.
+result in the report. It does not fail the job.
 
-### What it cannot cover
+### What the self-test does not cover
 
 - The desktop app window and tray icon. The runner has no desktop session.
 - Other distributions and other AppArmor versions. It runs on Ubuntu 24.04 only. Debian,
   Fedora and Arch have no such restriction by default, and SELinux is not tested.
-- A machine that has no Node.js, npm, Git or curl. The runner image has them.
+- A machine without Node.js, npm, Git or curl. The runner image has them.
 - A machine with its own AppArmor profiles for other programs.
 - An ARM machine. The runner is x86_64.
 - The runner account is not a real user: it is created by the image and may differ from a
   user's account in groups and limits. `kgtest` is a plain account made for the test.
 
-The job changes a sysctl, installs a package and unloads a profile. It is safe on an
-ephemeral runner. Do not run `scripts/linuxtest.sh` on a machine you use.
+The job changes a kernel setting, installs a package and unloads a profile. That is safe on a CI
+machine that is thrown away after the job. Do not run `scripts/linuxtest.sh` on a machine you use.

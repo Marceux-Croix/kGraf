@@ -1137,12 +1137,10 @@ pub fn tls_unavailable_hint(output: &str) -> Option<&'static str> {
 }
 
 /// The network a verifier check, a quality gate, a contract check or a
-/// worker's shell command asks for (decision 0011, amended 2026-10-06 and
-/// 2026-10-07). One decision, made from the backend's own capability: it is
-/// [`Network::Deny`] wherever the backend can deny it or refuse to run
-/// (macOS, Linux), and [`Network::Allow`] with a notice only on the Windows
-/// restricted-token backend, which cannot deny it and would otherwise run
-/// nothing at all.
+/// worker's shell command asks for (decision 0011). One decision, made from the backend's own
+/// capability: it is [`Network::Deny`] wherever the backend can deny it or refuse to run (macOS,
+/// Linux), and [`Network::Allow`] with a notice only on the Windows restricted-token backend, which
+/// cannot deny it and would otherwise run nothing at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CheckNetwork {
     network: Network,
@@ -1404,7 +1402,7 @@ fn activate_virtual_env(cmd: &mut Command, venv: &Path) {
 
 /// Package-manager settings that keep a command off the user's writable
 /// stores and credential files, given only where the command has a
-/// temporary folder (decision 0084, amended 2026-10-06):
+/// temporary folder (decision 0084):
 ///
 /// - Go: `GOPROXY=off` with the network denied, so a module missing from
 ///   the local cache fails at once, naming the module, instead of after a

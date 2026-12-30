@@ -658,3 +658,103 @@ fn group_labels_paint_dimmer_than_code_labels() {
     assert!(code.contains(&palette.text), "code at 88%: {painted:?}");
     assert!(!code.contains(&palette.group_label));
 }
+
+/// egui must show the galaxy in its true colors: the stage background is the palette's
+/// `#07080F`, not that value decoded to linear light (black). The galaxy's texture is
+/// painted by egui's own renderer, as the shell does it, and the result is read back.
+#[test]
+fn egui_shows_the_stage_in_its_true_color() {
+    let rs = render_state();
+    let ctx = egui::Context::default();
+    let mut view = GalaxyView::new(&rs, three_nodes(), RenderBudget::Gpu);
+    let mut out = ctx.run_ui(input(vec![]), |ui| view.show(ui, &rs));
+
+    let screen = egui_wgpu::ScreenDescriptor {
+        size_in_pixels: [W as u32, H as u32],
+        pixels_per_point: 1.0,
+    };
+    // A window surface is not sRGB-aware either: egui writes gamma-encoded bytes.
+    let shown = rs.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("window"),
+        size: wgpu::Extent3d {
+            width: W as u32,
+            height: H as u32,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: rs.target_format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let jobs = ctx.tessellate(out.shapes, 1.0);
+    let mut encoder = rs
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut renderer = rs.renderer.write();
+    for (id, deltas) in &out.textures_delta.set {
+        for delta in deltas {
+            renderer.update_texture(&rs.device, &rs.queue, *id, delta);
+        }
+    }
+    out.textures_delta.clear();
+    renderer.update_buffers(&rs.device, &rs.queue, &mut encoder, &jobs, &screen);
+    {
+        let window = shown.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut pass = encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &window,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            })
+            .forget_lifetime();
+        renderer.render(&mut pass, &jobs, &screen);
+    }
+    let row = (W as u32 * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = rs.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("window readback"),
+        size: u64::from(row) * H as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        shown.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: None,
+            },
+        },
+        shown.size(),
+    );
+    rs.queue.submit([encoder.finish()]);
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+    rs.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    let data = buffer.slice(..).get_mapped_range().expect("mapped");
+    // Near the top left corner: background only, no node and no label.
+    let at = (3 * row + 3 * 4) as usize;
+    let mut rgb = [data[at], data[at + 1], data[at + 2]];
+    if format!("{:?}", rs.target_format).starts_with("Bgra") {
+        rgb.reverse();
+    }
+    for (got, want) in rgb.iter().zip(BACKGROUND_SRGB) {
+        assert!(
+            got.abs_diff(want) <= 1,
+            "the stage shows as {rgb:?}, the palette says {BACKGROUND_SRGB:?}"
+        );
+    }
+}

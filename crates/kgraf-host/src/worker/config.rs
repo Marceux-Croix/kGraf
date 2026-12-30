@@ -38,10 +38,9 @@
 //! `go test` (go build, test and vet), `mvn test`, `gradle test` or
 //! `dotnet test`, held to that language's argument rules, none of which
 //! allows an install, a publish or a fetch; any other entry fails the load.
-//! Absent means all of them (amended 2026-10-06: cargo's five alone held
-//! every other language's worker without a way to test its work); `[]`
-//! means none. An orchestrated run also
-//! allows its own acceptance command (`--verify`) and each configured
+//! Absent means all of them (cargo's five alone would leave every other language's worker without a
+//! way to test its work); `[]` means none. An orchestrated run also allows its own acceptance
+//! command (`--verify`) and each configured
 //! `--gate-command`, exactly as configured ([`WorkerConfig::with_configured_commands`]).
 //!
 //! **`shell_timeout_secs` (decision 0084).** How long one shell command may run
@@ -71,7 +70,7 @@
 //!    default. Any other header needs `"secret": false` (or `"secret": true`); the
 //!    load error names the header and gives both spellings. A secret shorter
 //!    than 8 characters fails at connect with the same advice.
-//! 3. For a server that authorized with OAuth (it used to be tried on any 401),
+//! 3. For a server that authorized with OAuth (OAuth is not tried on an arbitrary 401),
 //!    add `"oauth": true`, and remove any configured `Authorization` header.
 //! 4. Move a credential out of the URL query string (`?api_key=...`) into a
 //!    header; such a URL is now refused.

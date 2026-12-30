@@ -25,13 +25,12 @@
 //! and tests and is not redone).
 //!
 //! **Reused (reuse existing code).** Parsing and chunking: `kgraf-ingest` (pulldown-cmark,
-//! pdf-extract, docx-rs, text-splitter). Ranking: aider's repo-map PageRank, ported
+//! pdf-extract, quick-xml and zip for DOCX, text-splitter). Ranking: aider's repo-map PageRank, ported
 //! into `kgraf_graph::rank` (Apache-2.0, `third_party/aider/`). Structural
 //! matching with `ast-grep-core` was evaluated and not needed here: the graph's
 //! tree-sitter index already answers the one structural question this pass asks
 //! (does a named symbol exist). The pass itself, the brief, the plan schema and the
-//! reconciliation are kGraf's own (the roadmap: "the interpretation pass that
-//! turns a corpus into planned components is kGraf's own").
+//! reconciliation are kGraf's own.
 //!
 //! **Constraints demonstrably bind (decision 0013).** A constraint may name
 //! `forbidden_paths`; [`approve::Interpretation::approve`] strikes any work item's

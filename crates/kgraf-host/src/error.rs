@@ -40,9 +40,10 @@ pub enum Error {
     /// missing-credential reason.
     #[error(transparent)]
     Credential(Chained),
-    /// The orchestrator refused or ended the run.
+    /// The orchestrator refused or ended the run. Boxed: `OrchestratorError` is
+    /// large enough to make every `Result<_, Error>` large.
     #[error(transparent)]
-    Orchestrator(#[from] OrchestratorError),
+    Orchestrator(Box<OrchestratorError>),
     /// A step failed; the message says which, and the cause is its source.
     #[error(transparent)]
     Step(Chained),
@@ -52,6 +53,12 @@ pub enum Error {
     /// can ask a person asks about, then starts again.
     #[error(transparent)]
     Dependencies(#[from] crate::deps::DepsError),
+}
+
+impl From<OrchestratorError> for Error {
+    fn from(e: OrchestratorError) -> Self {
+        Error::Orchestrator(Box::new(e))
+    }
 }
 
 impl Error {
@@ -213,15 +220,24 @@ impl Error {
 }
 
 impl kgraf_diag::DiagCode for Error {
+    /// Delegates to the inner error where it has its own code; no catch-all arm.
     fn diag_code(&self) -> &'static str {
         match self {
-            Error::NotReady(n) => n.diag_code(),
-            _ => kgraf_diag::catch_all_for("kgraf-host").code,
+            Error::Invalid(_) => "KG-0503",
+            Error::NotReady(n) => kgraf_diag::DiagCode::diag_code(n),
+            Error::Settings(_) => "KG-0504",
+            Error::Credential(_) => "KG-0505",
+            Error::Orchestrator(e) => kgraf_diag::DiagCode::diag_code(&**e),
+            Error::Step(_) => "KG-0506",
+            Error::Dependencies(_) => "KG-0507",
         }
     }
 
     fn diag_component(&self) -> &'static str {
-        "kgraf-host"
+        match self {
+            Error::Orchestrator(e) => kgraf_diag::DiagCode::diag_component(&**e),
+            _ => "kgraf-host",
+        }
     }
 }
 
@@ -279,21 +295,61 @@ pub struct ServerTooOld {
     pub minimum: String,
 }
 
-impl kgraf_diag::DiagCode for NotReady {
-    fn diag_code(&self) -> &'static str {
-        match self {
-            NotReady::NoRoutes => "KG-0401",
-            NotReady::UnknownRoute { .. } => "KG-0501",
-            NotReady::MissingCredential { .. } => "KG-0501",
-            NotReady::PricesUnreadable { .. } => "KG-0501",
-            NotReady::Unreachable { .. } => "KG-0501",
-            NotReady::ServerTooOld(_) => "KG-0501",
-            NotReady::Invalid(_) => kgraf_diag::catch_all_for("kgraf-host").code,
-        }
+kgraf_diag::impl_diag_code!(NotReady, "kgraf-host", {
+    NoRoutes => "KG-0401",
+    Invalid => "KG-0503",
+    UnknownRoute => "KG-0501",
+    MissingCredential => "KG-0501",
+    PricesUnreadable => "KG-0501",
+    Unreachable => "KG-0501",
+    ServerTooOld => "KG-0501",
+});
+
+#[cfg(test)]
+mod diag_code_tests_not_ready {
+    use super::*;
+
+    /// The host's own error delegates to the inner error's code and component,
+    /// and names its own variants.
+    #[test]
+    fn the_host_error_delegates_to_the_inner_code() {
+        use kgraf_diag::DiagCode;
+        let o = Error::from(OrchestratorError::NoRecord("r".into()));
+        assert_eq!(
+            (o.diag_code(), o.diag_component()),
+            ("KG-0407", "kgraf-orchestrator")
+        );
+        let n = Error::from(NotReady::Unreachable {
+            route: "r".into(),
+            endpoint: "e".into(),
+            detail: "d".into(),
+        });
+        assert_eq!(n.diag_code(), "KG-0501");
+        let i = Error::Invalid("x".into());
+        assert_eq!(
+            (i.diag_code(), i.diag_component()),
+            ("KG-0503", "kgraf-host")
+        );
     }
 
-    fn diag_component(&self) -> &'static str {
-        "kgraf-host"
+    /// Every code the enum names is a glossary entry of this crate, except
+    /// the no-routes code, which is the orchestrator's entry for the same
+    /// condition (a recorded code that stays as it was).
+    #[test]
+    fn every_not_ready_code_is_a_glossary_entry_of_kgraf_host() {
+        let host: Vec<&str> = NotReady::DIAG_CODES
+            .iter()
+            .copied()
+            .filter(|c| *c != "KG-0401")
+            .collect();
+        assert_eq!(
+            kgraf_diag::unlisted_codes(&host, "kgraf-host"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            kgraf_diag::unlisted_codes(&["KG-0401"], "kgraf-orchestrator"),
+            Vec::<String>::new()
+        );
     }
 }
 

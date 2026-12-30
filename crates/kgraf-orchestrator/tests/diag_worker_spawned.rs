@@ -2,15 +2,13 @@
 //! `try_dispatch`'s admission, cost estimate,
 //! lease acquisition and budget reservation, and `start_attempt`'s own
 //! workspace preparation and route lookup, can all still fail or defer a
-//! contract before any worker runs. An earlier version of this recorded the
-//! event right after admission, before any of `start_attempt`'s own checks;
-//! this test drives the workspace-preparation failure specifically, since it
-//! is the one of the two `start_attempt`-level checks a fake `Workspaces` can
-//! trigger without a contrived, hand-edited resume record (the route-lookup
-//! check a few lines later in `start_attempt` returns the exact same way --
-//! `send_failed` and an early return, with no diagnostics call reached
-//! either side of it -- so proving this one is not recorded past is a direct
-//! proxy for both).
+//! contract before any worker runs. Recording the event right after admission would come before any
+//! of `start_attempt`'s own checks; this test drives the workspace-preparation failure
+//! specifically, since it is the one of the two `start_attempt`-level checks a fake `Workspaces`
+//! can trigger without a contrived, hand-edited resume record (the route-lookup check a few lines
+//! later in `start_attempt` returns the exact same way -- `send_failed` and an early return, with
+//! no diagnostics call reached either side of it -- so proving this one is not recorded past is a
+//! direct proxy for both).
 
 mod support;
 

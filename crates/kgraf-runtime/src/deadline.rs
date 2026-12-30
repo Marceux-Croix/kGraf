@@ -31,6 +31,11 @@
 //! worker then stops at the boundary. Either way it ends
 //! [`crate::WorkerOutcome::BudgetExhausted`] (the time budget is spent), with
 //! [`crate::WorkerResult::out_of_time`] carrying the numbers that decided it.
+//!
+//! A round can also wait outside its model and tool calls (on the transcript
+//! reader, on the ledger's writer). With [`WorkerDeadline::hard_at`] set, a
+//! round still running then is dropped wherever it waits (`round_cut.rs`),
+//! and the worker stops the same way, the round marked cut.
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -48,6 +53,10 @@ pub struct WorkerDeadline {
     /// one (the route's last measured round, when the caller has one). `None`:
     /// the first round runs, and is cut at the deadline if it must be.
     pub expected_round: Option<Duration>,
+    /// The run's own limit, at or after `at`: a round still running then is
+    /// dropped wherever it waits (`round_cut.rs`), not only in its model and
+    /// tool calls. `None`: no hard cut.
+    pub hard_at: Option<Instant>,
 }
 
 /// Why a worker stopped at its deadline: the numbers a notice and the trace
@@ -90,6 +99,13 @@ impl RoundClock {
 
     pub(crate) fn deadline(&self) -> Option<Instant> {
         self.deadline.map(|d| d.at)
+    }
+
+    /// When a round still running is dropped (`round_cut.rs`): the run's
+    /// limit, never before the deadline.
+    pub(crate) fn hard_cut(&self) -> Option<Instant> {
+        self.deadline
+            .and_then(|d| d.hard_at.map(|hard| hard.max(d.at)))
     }
 
     /// Whether the deadline has passed (never, without one).
@@ -189,7 +205,9 @@ pub(crate) fn stop_text(stop: &DeadlineStop, cut: bool) -> String {
         (None, None) => {}
     }
     if cut {
-        text.push_str("; the round in flight was cut at the deadline");
+        // At the deadline in its model or tool call, or at the run's limit
+        // wherever it waited (`round_cut.rs`).
+        text.push_str("; the round in flight was cut");
     }
     text.push_str("; the tree it left is handed back as it stands");
     text
@@ -205,6 +223,7 @@ mod tests {
             RoundClock::new(Some(WorkerDeadline {
                 at: now + left,
                 expected_round: seed,
+                hard_at: None,
             })),
             now,
         )

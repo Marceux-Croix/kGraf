@@ -40,8 +40,8 @@
 # NO DEV KEY EVER SHIPS. Before anything is uploaded, every artifact (the
 # tarball, the .deb's payload, the .msi's or .zip's contents, and the .dmg's
 # mounted app bundle) is extracted and scanned, byte for byte, against every
-# value configured in the repository's own .env (scripts/check-no-dev-keys.py
-# -- see scripts/release-local.md's "Dev-key guard" section). The env file is
+# value configured in the repository's own .env (scripts/check-no-dev-keys.py).
+# The env file is
 # read only inside that one check; this script never prints a value or a key
 # name, only counts, and any count above zero is a hard, immediate failure
 # before SHA256SUMS is even written, let alone before `gh release`. The tag
@@ -54,7 +54,7 @@ cd "$ROOT"
 
 # Overridable because a git worktree does not share another worktree's
 # untracked files (`.env` is gitignored, so each worktree needs its own, or
-# an explicit pointer at the one the owner actually keeps their dev keys in).
+# an explicit pointer at the one that holds your dev keys).
 # Defaulting to "$ROOT/.env" is still the common case: most local release
 # builds run from the repository's own primary checkout.
 DEV_ENV_FILE="${KGRAF_RELEASE_ENV_FILE:-$ROOT/.env}"
@@ -212,13 +212,10 @@ fi
 # on macOS): Colima's default profile only bind-mounts $HOME into its VM (see
 # `mounts: []` / "Colima default behaviour: $HOME is mounted as writable" in
 # `colima.yaml`), so a `docker run -v /private/var/folders/...:/work` mount
-# resolves to an empty directory inside the VM -- this is exactly what made
-# the first real run of this script fail with "package-linux.sh: No such
-# file or directory" even though the file plainly exists on the host.
-# `target/release-work/` (gitignored, scratch-only) lives under $HOME by
-# construction, so it is visible to Colima the same way the rest of this
-# repository is.
-# ---------------------------------------------------------------------------
+# resolves to an empty directory inside the VM -- the build then fails with "package-linux.sh: No
+# such file or directory" although the file exists on the host. `target/release-work/` (gitignored,
+# scratch-only) lives under $HOME by construction, so it is visible to Colima the same way the rest
+# of this repository is. ---------------------------------------------------------------------------
 CURRENT_STEP="creating clean worktree checkout of $TAG"
 mkdir -p "$ROOT/target/release-work"
 WORK_TMP="$(mktemp -d "$ROOT/target/release-work/release.XXXXXX")"
@@ -282,9 +279,8 @@ MACOS_APP="$MACOS_MOUNT/kGraf.app"
 MACOS_PLIST_VERSION="$(plutil -extract CFBundleShortVersionString raw "$MACOS_APP/Contents/Info.plist")"
 
 CURRENT_STEP="dev-key guard: macOS .app bundle"
-# Scanned while still mounted, straight off the .dmg's own filesystem -- the
-# most literal reading of "the .dmg's app bundle" this task asked for, not a
-# copy of the staged pre-dmg directory.
+# Scanned while still mounted, straight off the .dmg's own filesystem -- the app bundle inside the
+# .dmg itself, not a copy of the staged pre-dmg directory.
 scan_for_dev_keys "macOS .app bundle (mounted from the .dmg)" "$MACOS_APP"
 
 hdiutil detach "$MACOS_MOUNT" -quiet
@@ -360,9 +356,8 @@ for arch in aarch64 amd64; do
       set -euo pipefail
       apt-get update -qq
       # Mesa (llvmpipe/lavapipe software rendering) plus the X11 shared
-      # libraries the shell links -- same package list the 2026-09-28
-      # x86_64 verification run used; the tarball ships no
-      # runtime dependencies of its own.
+      # libraries the shell links -- a package list verified on x86_64; the tarball ships no runtime
+      # dependencies of its own.
       apt-get install -y -qq --no-install-recommends \
         mesa-utils \
         libgl1-mesa-dri libvulkan1 >/dev/null
@@ -496,7 +491,7 @@ else
   echo "==> Attaching artifacts to a draft release for $TAG (draft only; never published, never marked latest)"
   # Releases go to the public repository, where the in-app update check
   # (crates/kgraf-shell/src/update_check.rs) looks for them. The tag must
-  # already exist there: run scripts/export-public.sh for this tag first.
+  # already exist there: push it there first.
   if gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
     echo "    release $TAG already exists in $RELEASE_REPO; uploading (--clobber replaces same-named assets)"
     gh release upload "$TAG" "${ALL_ARTIFACTS[@]}" --repo "$RELEASE_REPO" --clobber

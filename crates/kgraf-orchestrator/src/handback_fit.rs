@@ -2,7 +2,7 @@
 //!
 //! A worker that reaches its stop point hands its remainder back, and the
 //! remainder becomes a child contract in the same worktree (decision 0057).
-//! The child used to inherit everything: the parent's whole pinned slice set,
+//! A child that inherited everything would get the parent's whole pinned slice set,
 //! and an instruction that quoted the parent's whole assembled brief, which
 //! itself quoted its parent's. Measured with the stop point at 30% of a
 //! 32,768-token window (9,830 tokens), a child's first request held 6.7k to
@@ -256,7 +256,7 @@ mod tests {
         assert_ne!(h2, h1);
         assert_eq!(h2.len(), h1.len(), "no growth from level 1 to 2");
         assert_eq!(h4.len(), h1.len(), "no growth from level 1 to 4");
-        // The nested form each level used to build.
+        // The nested form, one level inside another.
         let mut nested = root.to_owned();
         for _ in 0..4 {
             nested = handback_remainder(

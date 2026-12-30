@@ -1,4 +1,4 @@
-//! Package downloads in a worker's shell (decision 0087, amended 2026-10-09).
+//! Package downloads in a worker's shell (decision 0087).
 //!
 //! **Why.** A command such as `pip install x`, `npm install` or `cargo fetch`
 //! downloads packages from a registry. Decision 0087 makes the host, not a

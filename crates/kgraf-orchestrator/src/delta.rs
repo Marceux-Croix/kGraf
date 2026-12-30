@@ -1137,7 +1137,7 @@ pub fn prepare(
     let mut taken = taken_ids(record);
     // Rule 1: added ids become `d<n>.<id>`; dependencies on other adds of
     // this change follow the rename.
-    let prefix = format!("d{}.", change.number);
+    let prefix = change_prefix(change.number);
     let local: BTreeMap<String, String> = adds
         .iter()
         .map(|s| (s.id.clone(), format!("{prefix}{}", s.id)))
@@ -1368,11 +1368,21 @@ pub fn prepare(
     Ok(Prepared { ops, class, lost })
 }
 
+/// The prefix change `number` gives the ids of the contracts it adds.
+pub(crate) fn change_prefix(number: u32) -> String {
+    format!("d{number}.")
+}
+
+/// The id change `number` gives an added contract its answer called `id`.
+pub(crate) fn change_id(number: u32, id: &str) -> String {
+    format!("{}{id}", change_prefix(number))
+}
+
 /// Whether `raw`, an add as the answer wrote it, is change `number`'s
 /// streamed contract: by id, since an add the sanitizer refuses has no form
 /// to compare.
 fn is_streamed_add(raw: &ContractSpec, streamed: &ContractSpec, number: u32) -> bool {
-    format!("d{number}.{}", crate::plan::sanitize_id(&raw.id)) == streamed.id
+    change_id(number, &crate::plan::sanitize_id(&raw.id)) == streamed.id
 }
 
 /// The cause of a refusal of `specs` that a plan check reported as text
@@ -1793,8 +1803,8 @@ fn reset_gates(record: &mut RunStateRecord, done: &AppliedOps) {
     }
 }
 
-/// Counts the run report shows for the induced-demand measurement (standing
-/// rule: a cheaper action is measured for whether more of it is taken).
+/// Counts the run report shows for the induced-demand measurement (a cheaper action is measured for
+/// whether more of it is taken).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeCounts {
     /// Changes per working session, by session number.

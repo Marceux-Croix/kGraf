@@ -1,11 +1,13 @@
 //! Quality gates: the project's validation commands, discovered or configured,
 //! run confined in a worktree of the integration commit they pin.
 
+use crate::bounded_wait::poll_within_real;
 use crate::error::{Result, ResultExt};
+use crate::gate_folder::{GateFolder, Prepared};
 use crate::workspaces::now_nanos;
 use kgraf_orchestrator::{GateRequest, GateRunner, GateVerdict, UntrustedText};
 use kgraf_sandbox::{
-    CheckFolder, MergeBack, Redirect, SandboxPolicy, Workspace, WorkspaceManager, WorkspaceSpec,
+    MergeBack, Redirect, SandboxPolicy, Workspace, WorkspaceManager, WorkspaceSpec,
     sandboxed_command,
 };
 // The process lifecycle (WNOWAIT, group kill until the hold is free, then
@@ -26,7 +28,7 @@ use std::time::Duration;
 /// interpreter; the `npm test` gate is left out when the test script is the
 /// one `npm init` writes, which only fails. A gate whose dependencies are not
 /// installed is left out with the install it needs and the command that
-/// makes it (decision 0087, amended 2026-10-06), and so is a gate whose tool
+/// makes it (decision 0087), and so is a gate whose tool
 /// is not on `PATH`: either would fail every correct project.
 pub fn discover_validation_commands(root: &Path, configured: &[String]) -> Result<Vec<String>> {
     let (found, notes) = discover_with(root, configured, &pytest_importable)?;
@@ -565,11 +567,10 @@ fn tail(text: &str, cap: usize) -> String {
 ///
 /// The checkout's installed dependency trees (`node_modules/`, a `.venv/`,
 /// `vendor/`) are linked into the worktree and readable, never writable
-/// (`kgraf_sandbox::link_dependency_trees`, decision 0084 amended
-/// 2026-10-06). After a failing command's output come a tree that could not
-/// be linked, and each install the project needs and lacks, with the command
-/// that makes it ([`crate::deps::installs`]): "Cannot find module" alone
-/// reads like a fault in the work.
+/// (`kgraf_sandbox::link_dependency_trees`, decision 0084). After a failing command's output come a
+/// tree that could not be linked, and each install the project needs and lacks, with the command
+/// that makes it ([`crate::deps::installs`]): "Cannot find module" alone reads like a fault in the
+/// work.
 ///
 /// **The check's own folder.** Its temporary folder, every tool home and its
 /// cargo target folder are in a new [`CheckFolder`] (`<base>/.checks/...`),
@@ -577,18 +578,20 @@ fn tail(text: &str, cap: usize) -> String {
 /// that one is the worker's `TMPDIR` and holds its build output, and what the
 /// worker left there (npm's `.npmrc`, a Gradle or .NET home, a Go build
 /// cache, cargo's build records and test binaries) could otherwise steer the
-/// check, up to a forged pass (decision 0084, amended 2026-10-06). With
+/// check, up to a forged pass (decision 0084). With
 /// `warm`, the target folder's `debug` profile starts as a copy-on-write
 /// clone of that build folder's (the user's own, which no sandboxed command
 /// writes; decision 0060), so the check rebuilds only the project's own
 /// crates; without it,
 /// or where no clone can be made, the check builds cold, and a failing
-/// check's output says so.
+/// check's output says so. The checks of one gate share one such folder
+/// ([`run_confined_in`], [`GateFolder`]): it is made and cloned once, and
+/// emptied of everything but the build folder between checks.
 ///
 /// **The network.** Denied wherever the backend can deny it. On the Windows
 /// backend, which cannot, the check runs with the network open and its output
 /// ends with the notice that says so ([`kgraf_sandbox::CheckNetwork`],
-/// decision 0011, amended 2026-10-06).
+/// decision 0011).
 pub(crate) fn run_confined(
     ws: &Workspace,
     checkout: &Path,
@@ -613,6 +616,32 @@ pub(crate) fn run_confined(
     )
 }
 
+/// [`run_confined`] in the folder of a sequence of checks: the checks run one
+/// after another in one workspace with the same `folder`, which clones the
+/// warm build folder once ([`GateFolder`]). Never share a `folder` between
+/// checks that run at the same time or between workspaces.
+pub(crate) fn run_confined_with(
+    folder: &mut GateFolder,
+    ws: &Workspace,
+    checkout: &Path,
+    denies: &[PathBuf],
+    command: &str,
+    timeout: Duration,
+    cap: usize,
+) -> std::result::Result<(bool, String), String> {
+    run_confined_in(
+        folder,
+        kgraf_sandbox::CheckNetwork::current(),
+        kgraf_sandbox::sandbox_user::cargo_runs(),
+        ws,
+        checkout,
+        denies,
+        command,
+        timeout,
+        cap,
+    )
+}
+
 /// [`run_confined`] with the network decision given, so a test can stand in
 /// for a backend that cannot deny it, and with `cargo_runs` given
 /// (`Active::cargo_runs` of the sandbox user's launch path). Where it is
@@ -630,28 +659,46 @@ pub(crate) fn run_confined_on(
     cap: usize,
     warm: Option<&Path>,
 ) -> std::result::Result<(bool, String), String> {
+    run_confined_in(
+        &mut GateFolder::new(warm),
+        network,
+        cargo_runs,
+        ws,
+        checkout,
+        denies,
+        command,
+        timeout,
+        cap,
+    )
+}
+
+/// [`run_confined_on`] in the folder of a gate: the checks of one gate, run
+/// in sequence with the same `folder`, share one build folder, cloned from the
+/// warm one once ([`GateFolder`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_confined_in(
+    folder: &mut GateFolder,
+    network: kgraf_sandbox::CheckNetwork,
+    cargo_runs: bool,
+    ws: &Workspace,
+    checkout: &Path,
+    denies: &[PathBuf],
+    command: &str,
+    timeout: Duration,
+    cap: usize,
+) -> std::result::Result<(bool, String), String> {
     let links = kgraf_sandbox::link_dependency_trees(ws.root(), checkout);
-    let check =
-        CheckFolder::create(ws).map_err(|e| format!("cannot make the check's folder: {e}"))?;
-    let target = check.target();
-    let mut build_note = String::new();
-    // Only the `debug` profile, the one a check's `cargo test` and `cargo
-    // build` use: a clone costs one call per file, and a user's `target/`
-    // also holds release builds, other targets and documentation.
-    if let Some(warm) = warm.map(|w| w.join("debug"))
-        && let Err(e) = kgraf_sandbox::clone_target_dir(&warm, &target.join("debug"))
-    {
-        build_note = format!(
-            "\n[build] the check built cold: its build folder could not start from {}: {e}",
-            warm.display()
-        );
-    }
-    let tmp = check.tmp();
+    let Prepared {
+        path: check_path,
+        tmp,
+        target,
+        build_note,
+    } = folder.prepare(ws)?;
     let mut policy = SandboxPolicy::for_workspace(ws, network.network())
         // The Windows backend is always partial; a gate runs there under the
         // decision that opens its network, and says so (decision 0011).
         .accept_partial_isolation(network.accepts_partial_isolation())
-        .with_writable_root(check.path().to_path_buf())
+        .with_writable_root(check_path.clone())
         .with_tmp_dir(tmp.clone())
         .with_ancestor_reads(checkout.to_path_buf())
         .with_dependency_links(&links);
@@ -663,7 +710,7 @@ pub(crate) fn run_confined_on(
     if let Some(dir) = kgraf_sandbox::script_start_dir(command) {
         policy = policy.with_command_dir(ws.root().join(dir));
     }
-    let log = check.path().join(format!("gate-{}.log", now_nanos()));
+    let log = check_path.join(format!("gate-{}.log", now_nanos()));
     let mut cmd = sandboxed_command(&policy, "sh", ws.root())
         .map_err(|e| format!("cannot sandbox `{command}`: {e}"))?;
     let mut refused = refused_note(cmd.refused_reads());
@@ -749,13 +796,12 @@ pub(crate) fn run_confined_on(
     // the group is left, so the caller's hold check sees the group gone.
     #[cfg(unix)]
     {
-        let deadline = std::time::Instant::now() + GROUP_EXIT_GRACE;
         // SAFETY: signal 0 only probes whether the group has members.
-        while unsafe { libc::killpg(child.id() as libc::pid_t, 0) } == 0
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let _ = poll_within_real(GROUP_EXIT_GRACE, Duration::from_millis(10), || {
+            Ok::<bool, std::convert::Infallible>(
+                unsafe { libc::killpg(child.id() as libc::pid_t, 0) } != 0,
+            )
+        });
     }
     // Windows: the command's leader has exited, but a process it started may
     // still write to the log, and dropping the child (which closes the job)
@@ -862,19 +908,14 @@ fn stop_tree(
 ) -> std::result::Result<(), String> {
     tree.kill_tree()
         .map_err(|e| format!("cannot kill `{command}` and what it started: {e}"))?;
-    let deadline = std::time::Instant::now() + bound;
-    loop {
-        match tree.tree_ended() {
-            Ok(true) => return Ok(()),
-            Ok(false) => {}
-            Err(e) => return Err(format!("waiting for `{command}` to end: {e}")),
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err(format!(
-                "`{command}` and what it started had not ended {bound:?} after the kill"
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(10));
+    let ended = poll_within_real(bound, Duration::from_millis(10), || tree.tree_ended())
+        .map_err(|e| format!("waiting for `{command}` to end: {e}"))?;
+    if ended {
+        Ok(())
+    } else {
+        Err(format!(
+            "`{command}` and what it started had not ended {bound:?} after the kill"
+        ))
     }
 }
 
@@ -899,16 +940,12 @@ fn status_after_tree_ended(
     poll: &mut dyn FnMut() -> std::io::Result<Option<std::process::ExitStatus>>,
     bound: Duration,
 ) -> std::io::Result<Option<std::process::ExitStatus>> {
-    let deadline = std::time::Instant::now() + bound;
-    loop {
-        if let Some(status) = poll()? {
-            return Ok(Some(status));
-        }
-        if std::time::Instant::now() >= deadline {
-            return Ok(None);
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let mut status = None;
+    poll_within_real(bound, Duration::from_millis(10), || {
+        status = poll()?;
+        Ok::<bool, std::io::Error>(status.is_some())
+    })?;
+    Ok(status)
 }
 
 /// End `tree`, waiting at most `bound` ([`stop_tree`]), and only then run
@@ -991,9 +1028,21 @@ impl GateRunner for CommandGateRunner {
                 .map_err(|e| format!("cannot create the gate worktree at {base}: {e}"))?;
             let mut passed = true;
             let mut output = String::new();
+            // The gate builds cold: its worktree is new, and so is its build.
+            // Its checks share one build folder.
+            let mut folder = GateFolder::new(None);
             for command in &request.commands {
-                // The gate builds cold: its worktree is new, and so is its build.
-                match run_confined(&ws, manager.repo(), &denies, command, timeout, cap, None) {
+                match run_confined_in(
+                    &mut folder,
+                    kgraf_sandbox::CheckNetwork::current(),
+                    kgraf_sandbox::sandbox_user::cargo_runs(),
+                    &ws,
+                    manager.repo(),
+                    &denies,
+                    command,
+                    timeout,
+                    cap,
+                ) {
                     Ok((ok, text)) => {
                         output.push_str(&text);
                         output.push('\n');
@@ -1003,11 +1052,14 @@ impl GateRunner for CommandGateRunner {
                         }
                     }
                     Err(e) => {
+                        drop(folder);
                         let _ = manager.remove(ws);
                         return Err(e);
                     }
                 }
             }
+            // The gate's folder goes before its worktree.
+            drop(folder);
             manager
                 .remove(ws)
                 .map_err(|e| format!("cannot remove the gate worktree: {e}"))?;

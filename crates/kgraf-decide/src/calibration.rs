@@ -1,7 +1,7 @@
 //! Measuring whether a confidence number deserves to be trusted.
 //!
 //! Every implementation in this space claims calibrated probabilities, and for
-//! kGraf calibration matters more than accuracy. An earlier collision-prediction experiment is the reason:
+//! kGraf calibration matters more than accuracy. A collision-prediction experiment shows why:
 //! a frontier model predicted same-region collision at 0.613 on a balanced set against
 //! a 0.500 baseline, and the conclusion was that the handshake "earns nothing as a
 //! gate". A weak signal is not useless, a weak signal with **untrustworthy

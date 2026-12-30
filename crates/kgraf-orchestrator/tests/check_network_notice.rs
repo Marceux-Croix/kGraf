@@ -1,5 +1,5 @@
 //! A run whose checks and gates run with the network open (the sandbox
-//! cannot deny it: Windows, decision 0011 amended 2026-10-06) says so in its
+//! cannot deny it: Windows, decision 0011) says so in its
 //! trace, once, and in its report. A run whose backend denies the network
 //! says nothing. The host decides ([`kgraf_sandbox::CheckNetwork`]) and hands
 //! the sentence over; this is the orchestrator's half.

@@ -28,7 +28,7 @@ use crate::host::Notice;
 const ROUTE: &str = "ollama";
 
 /// The Ollama version the `ollama` route was last verified against: the
-/// server reported by `GET /api/version` during the 2026-09-28 live exchange.
+/// server reported by `GET /api/version` during a live exchange.
 /// An older server gets a notice, not a failure.
 pub(crate) const OLLAMA_VERIFIED_VERSION: &str = "0.34.4";
 

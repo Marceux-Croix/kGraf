@@ -1,14 +1,11 @@
 //! Graceful degradation at the delegation depth cap (decision 0095).
 //!
 //! A worker whose context passes its stop point hands its remainder back, and
-//! the remainder becomes a child contract (`<parent>.hN`) through the
-//! delegation guards. A chain of hand-backs ends at the depth cap, where the
-//! re-split is refused and the contract was held. Now the worker at the cap is
-//! spawned to compact instead, and goes on. At a later stop point it compacts
-//! again while it makes measured progress (amendment of 2026-10-06); one that
-//! overflows again with no progress has its tree verified as it stands: a
-//! pass merges it, a failure holds it with the reason, its work and its full
-//! transcript named.
+//! the remainder becomes a child contract (`<parent>.hN`) through the delegation guards. A chain of
+//! hand-backs ends at the depth cap, where the re-split is refused, so the worker at the cap is
+//! spawned to compact instead, and goes on. At a later stop point it compacts again while it makes
+//! measured progress; one that overflows again with no progress has its tree verified as it stands:
+//! a pass merges it, a failure holds it with the reason, its work and its full transcript named.
 
 mod support;
 

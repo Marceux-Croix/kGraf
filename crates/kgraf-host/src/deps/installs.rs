@@ -1,5 +1,5 @@
 //! Installs a project needs and does not have, for the package managers
-//! other than cargo (decision 0087, amended 2026-10-06 and 2026-10-07).
+//! other than cargo (decision 0087).
 //!
 //! Workers, gates and the verifier run with the network off and read the
 //! checkout's installed dependencies through links (`kgraf_sandbox::

@@ -371,7 +371,7 @@ mod tests {
         assert!(backend.sent[1].new);
     }
 
-    /// Acceptance 11: an edit that changes no line makes no call.
+    /// An edit that changes no line makes no call.
     #[test]
     fn an_unchanged_edit_sends_nothing() {
         let mut model = BoxModel::default();
@@ -385,7 +385,7 @@ mod tests {
         );
     }
 
-    /// Acceptance 5: a refused send keeps the composer text and the edit
+    /// A refused send keeps the composer text and the edit
     /// open.
     #[test]
     fn a_refused_edit_stays_in_the_composer() {

@@ -698,10 +698,9 @@ impl Galaxy {
 
     /// The node under `cursor` in a `width` by `height` pixel view: the depth pick of
     /// [`crate::pick`]. The selected node wins only over a hit that is merely within
-    /// reach (no core under the cursor), never over another node's drawn core: an
-    /// earlier rule that let it win anywhere in its disc swallowed 3 to 7.5% of clicks
-    /// on its own children (2026-09-27). The fold handles ("+N", "-") are the
-    /// sure way to fold a parent hidden behind its children.
+    /// reach (no core under the cursor), never over another node's drawn core: a rule that lets it
+    /// win anywhere in its disc swallows 3 to 7.5% of clicks on its own children. The fold handles
+    /// ("+N", "-") are the sure way to fold a parent hidden behind its children.
     pub fn pick(&self, cursor: [f32; 2], width: u32, height: u32) -> Option<u32> {
         let frame = self.camera.frame(width as f32, height as f32);
         let pickable = |i: u32| self.is_drawn(i) && !self.is_vanishing(i);
@@ -814,7 +813,7 @@ impl Galaxy {
         // An edge changes only where an endpoint flipped and the other end is drawn
         // now or flipped too: an edge to a node that stays folded is empty before and
         // after. Most edges of a folding node run into folded code, and rewriting them
-        // cost more than the fold itself (700 scattered edges, 1.3 ms, 2026-09-27). A
+        // cost more than the fold itself (700 scattered edges, 1.3 ms). A
         // size change moves no edge vertex: edges run between centers.
         let mut edges = Vec::new();
         for &i in &flipped {

@@ -51,12 +51,11 @@ pub struct PolicyVerdict {
     /// workspace-bound shell tool it runs as a confined command, like a
     /// build, which a worker with a declared write scope may issue.
     pub granted: bool,
-    /// For a shell script judged command by command (decision 0094, amended
-    /// 2026-10-02) that was not granted: the command the mode did not grant,
+    /// For a shell script judged command by command (decision 0094) that was not granted: the command the mode did not grant,
     /// or why the script was not judged. The approval question quotes it.
     pub script_note: Option<String>,
-    /// Allowed as a script judged command by command (decision 0094,
-    /// amended 2026-10-02): the shell tool checks the script's `cd` target
+    /// Allowed as a script judged command by command (decision 0094):
+    /// the shell tool checks the script's `cd` target
     /// and its allowlisted cargo commands on disk before it runs
     /// (decision 0084's checks, made in the directory each command runs in).
     pub script_checked: bool,
@@ -79,12 +78,12 @@ pub struct ExecPolicy {
     /// Decision 0094: the user's live permission mode, read on every
     /// evaluation, so a mode change reaches a running worker's next command.
     live: Option<LivePermissions>,
-    /// Decision 0087, amended 2026-10-09: the commands run in a disposable
+    /// Decision 0087: the commands run in a disposable
     /// remote environment, so a package download is the task's own and is
     /// decided like any command. Off, a download is refused
     /// ([`super::package_fetch`]).
     package_downloads: bool,
-    /// Decision 0094, amended 2026-10-06: where the files a command's
+    /// Decision 0094: where the files a command's
     /// programs run (a recipe, a script) are read from. None by default, so
     /// every such command is granted by nothing.
     reading: crate::permissions::ReadContext,
@@ -127,8 +126,7 @@ impl ExecPolicy {
         }
     }
 
-    /// Note the files the review of `argv` read (decision 0094, amended
-    /// 2026-10-06). Called by the approval hook when it judges a command, so
+    /// Note the files the review of `argv` read (decision 0094). Called by the approval hook when it judges a command, so
     /// the tool can tell, when the command runs, whether another call of the
     /// round rewrote what the judgment rested on.
     pub fn note_reviewed(&self, argv: &[String]) {
@@ -145,7 +143,7 @@ impl ExecPolicy {
 
     /// Why `argv` must not run now: a file its review read (a recipe, a
     /// script) has changed since, or one appeared or went away, so the
-    /// judgment no longer holds (decision 0094, amended 2026-10-06). `None`
+    /// judgment no longer holds (decision 0094). `None`
     /// when nothing changed, or the command was never reviewed here.
     pub fn files_changed_since_review(&self, argv: &[String]) -> Option<String> {
         self.reading.root.as_ref()?;
@@ -187,8 +185,8 @@ impl ExecPolicy {
 
     /// Read the files a command's programs run (a Makefile recipe, a
     /// `package.json` script, a script given to an interpreter) from the
-    /// worktree `root`, where the shell runs its commands (decision 0094,
-    /// amended 2026-10-06). A grant covers such a command only when it
+    /// worktree `root`, where the shell runs its commands (decision 0094).
+    /// A grant covers such a command only when it
     /// covers every program the file makes it run. The user's home
     /// directory, for git's configuration, is read from `HOME`.
     pub fn with_working_dir(self, root: &std::path::Path) -> Self {
@@ -240,7 +238,7 @@ impl ExecPolicy {
         // A script granted command by command is a grant of each program the
         // mode granted, never of the shell that runs them.
         // A command is a grant of every program it runs that the mode
-        // granted (decision 0094, amended 2026-10-06).
+        // granted (decision 0094).
         let mode_granted = |words: &[String], out: &mut Vec<String>| {
             for p in self.granted_by_grants(words).unwrap_or_default() {
                 if !self.granted.contains(&p)
@@ -295,8 +293,7 @@ impl ExecPolicy {
     }
 
     /// Let a command that downloads packages (`pip install`, `npm ci`,
-    /// `cargo fetch`) be decided like any other (decision 0087, amended
-    /// 2026-10-09). Only for a run whose commands execute in a disposable
+    /// `cargo fetch`) be decided like any other (decision 0087). Only for a run whose commands execute in a disposable
     /// remote environment, never on the user's machine: there, the host
     /// fetches dependencies with the project's consent, and a worker's
     /// download is refused in every mode. An unrestricted shell
@@ -428,7 +425,7 @@ impl ExecPolicy {
                 script_checked: false,
             },
             AllowlistMatch::NotListed => {
-                // Decision 0087, amended 2026-10-09: a package download is
+                // Decision 0087: a package download is
                 // refused before any grant is read, so no mode, allow set or
                 // contract grant turns it into a confined command. An
                 // allowlisted build (the user's own configured commands
@@ -453,8 +450,7 @@ impl ExecPolicy {
                 // command keeps its own classification and confinement.
                 // Every program the command runs needs a grant, from the
                 // contract or the mode: a grant of `env`, `xargs` or `sh`
-                // covers nothing they run (decision 0094, amended
-                // 2026-10-06).
+                // covers nothing they run (decision 0094).
                 let needed = self.granted_by_grants(argv);
                 let listed = needed
                     .as_ref()
@@ -513,7 +509,7 @@ impl ExecPolicy {
     /// words where its program may stand
     /// ([`crate::permissions::command_starts`]).
     fn forbidden_after_prefix(&self, argv: &[String]) -> Option<PolicyVerdict> {
-        // Every command the call runs (decision 0094, amended 2026-10-06):
+        // Every command the call runs (decision 0094):
         // a script's commands and what a program runs from its arguments
         // (`sh -c 'git push --force'`, `find -exec`, `ssh HOST CMD`), each
         // from every place its program may stand. The call's own first word
@@ -592,8 +588,7 @@ impl ExecPolicy {
         })
     }
 
-    /// The script constructs the user turned on (decision 0094, amended
-    /// 2026-10-02), read from the live control on every evaluation; none
+    /// The script constructs the user turned on (decision 0094), read from the live control on every evaluation; none
     /// without one.
     fn script_constructs(&self) -> crate::permissions::ScriptConstructs {
         self.live
@@ -626,7 +621,7 @@ impl ExecPolicy {
     /// grant (`env curl x` with `env` granted), the note the approval
     /// question carries: the programs that still lack a grant, the innermost
     /// first, so the user, and a shortfall report, name the program that
-    /// runs and not only its wrapper (decision 0094, amended 2026-10-06).
+    /// runs and not only its wrapper (decision 0094).
     /// `None` when nothing is granted, or the command runs one program.
     fn lacking_note(&self, argv: &[String]) -> Option<String> {
         let ps = crate::permissions::programs_to_grant_in(argv, &self.reading).ok()?;
@@ -664,13 +659,13 @@ impl ExecPolicy {
                 .is_some_and(|l| l.0.policy_grants_program(program).is_some())
     }
 
-    /// Decision 0094, amended 2026-10-02: a `sh -c` script of simple
+    /// Decision 0094: a `sh -c` script of simple
     /// commands ([`crate::permissions::script_commands`]) is allowed when
     /// every command is covered, as Claude Code allows a compound command
     /// when each subcommand is allowed. A command is covered by a grant of
     /// every program it runs ([`crate::permissions::programs_to_grant`]:
-    /// a wrapper and the program it runs each need one, decision 0094,
-    /// amended 2026-10-06), by the build and test allowlist's cargo rules (decision
+    /// a wrapper and the program it runs each need one, decision 0094),
+    /// by the build and test allowlist's cargo rules (decision
     /// 0084), or, once per script, by a `cd` into the worktree
     /// ([`worktree_cd`]). A script of allowlisted cargo commands, with or
     /// without that `cd`, is a build; one that needs a grant is granted. A
@@ -680,7 +675,7 @@ impl ExecPolicy {
     /// which. `None` when this is not a script, or when nothing grants named
     /// programs and the allowlist is empty (the call is asked as before).
     ///
-    /// Why the allowlist and `cd` count (decision 0094, amended again 2026-10-02):
+    /// Why the allowlist and `cd` count (decision 0094):
     /// a planner writes an acceptance as `cd crate && cargo check`, and a
     /// worker runs it as `sh -c`. That script was asked about whole, and an
     /// unattended run denied the worker the very check its contract named,
@@ -883,10 +878,10 @@ impl ExecPolicy {
     /// says yes. A real deployment replaces this list (it is a
     /// starting point, not a substitute for the operator's own rules).
     ///
-    /// **`git` is not on the read-only allow list.** `apply_patch` used to be able to rewrite `.git`
-    /// (the gitlink, `.git/config`, a hook). [`crate::fs_safety`] now refuses
-    /// that outright, but a reproduction also showed the
-    /// other half of the chain: an *approval-free*, read-only-classified
+    /// **`git` is not on the read-only allow list.** a tool that could rewrite `.git` (the gitlink,
+    /// `.git/config`, a hook) would be a way in. [`crate::fs_safety`] now refuses that outright,
+    /// but that leaves the other half of the chain: an *approval-free*,
+    /// read-only-classified
     /// `git status` will still read and act on whatever `.git/config` already
     /// says, including a planted `core.fsmonitor` that runs on every
     /// invocation. Two defenses were possible: keep `git` allow-listed and
@@ -913,7 +908,7 @@ impl ExecPolicy {
 }
 
 /// Whether a script's command is a directory change a script judged command
-/// by command may hold (decision 0094, amended again 2026-10-02): `None` when
+/// by command may hold (decision 0094): `None` when
 /// it is not `cd`; `Some(Ok(dir))` for `cd DIR` with `DIR` one relative path
 /// that stays inside the worktree by its words alone (no `..`, no absolute
 /// path, no `~`, glob or option, not the `.git` directory or kGraf's state);
@@ -1052,7 +1047,7 @@ mod tests {
             );
         }
         // The exact shape inside a script is the shape, and is refused
-        // (decision 0094, amended 2026-10-06), naming the script's command.
+        // (decision 0094), naming the script's command.
         let verdict = policy.evaluate(&argv(&["sh", "-c", "rm -rf /"]));
         assert_eq!(verdict.decision, Decision::Forbidden, "{verdict:?}");
         assert!(
@@ -1175,7 +1170,7 @@ mod tests {
         argv(&["sh", "-c", script])
     }
 
-    /// Decision 0087, amended 2026-10-09: a command that downloads packages
+    /// Decision 0087: a command that downloads packages
     /// is refused in every mode, under every grant (Bypass, Auto's allow set,
     /// a contract's grant of the program), as the call itself, behind a
     /// wrapper and inside a script, and the refusal says why and what allows
@@ -1253,7 +1248,7 @@ mod tests {
 
     /// A worktree holding the scripts these tests run, each starting no
     /// program: a grant of `python3` covers a script only when kGraf can
-    /// read it (decision 0094, amended 2026-10-06).
+    /// read it (decision 0094).
     fn scripts_tree() -> (tempfile::TempDir, crate::permissions::ReadContext) {
         let dir = tempfile::tempdir().expect("dir");
         for name in ["fetch.py", "gen.py", "a.py", "b.py", "x.py", "tools/gen.py"] {
@@ -1337,7 +1332,7 @@ mod tests {
         assert!(!q.contains("permission mode runs"), "{q}");
     }
 
-    /// Decision 0094, amended 2026-10-02: in Auto, a script is granted when
+    /// Decision 0094: in Auto, a script is granted when
     /// the allow set grants the program of every command, as Claude Code
     /// allows a compound command when each subcommand is allowed. A worker
     /// was denied a script of `mkdir` and `cp`, both allowed and both used.
@@ -1460,7 +1455,7 @@ mod tests {
         );
     }
 
-    /// Decision 0094, amended 2026-10-02: each script-construct switch, off,
+    /// Decision 0094: each script-construct switch, off,
     /// leaves a script using it asked about with the "not judged" note, as
     /// before; on, Auto grants it when every program kGraf can see is in
     /// the allow set, and the grant names the switches. A program granted

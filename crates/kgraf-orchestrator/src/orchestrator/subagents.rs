@@ -2032,6 +2032,7 @@ impl RunLoop {
                 error: outcome_error(&d.result.outcome),
                 last_stop: d.result.last_stop,
                 tool_calls: d.result.tool_calls,
+                transcript: Some(crate::store::RunFiles::worker_transcript_rel(id.as_str())),
             })
             .await;
         if let Err(e) = traced {

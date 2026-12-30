@@ -1,14 +1,10 @@
 //! `kgraf`: command-line access to the code graph and the provider layer.
 //!
-//! The desktop shell does not exist yet. This binary exists so the
-//! two components that do exist are usable and demonstrable now, rather than only
-//! through their test suites. It is a thin surface over the libraries: `anyhow` at
-//! this boundary, `thiserror` inside them, per the project's conventions.
+//! The command line over the libraries. It is a thin surface over the libraries: `anyhow` at this
+//! boundary, `thiserror` inside them, per the project's conventions.
 //!
-//! It is deliberately not a second interface. Once the graph view exists, the
-//! standing rule against a second place to look applies to anything this
-//! grows into, so it stays at the level of "run the indexer, ask the index a
-//! question, read the ledger".
+//! It is deliberately not a second interface. The graph view is the one place to look, so this
+//! stays at the level of "run the indexer, ask the index a question, read the ledger".
 
 mod deps_cmd;
 mod diag_cmd;
@@ -314,6 +310,12 @@ enum Command {
         /// call its tool (`embed`, `rerank`, `decide`). Nothing calls it by default.
         #[arg(long = "model-route")]
         model_routes: Vec<String>,
+        /// A decision point that consults a decider, as `point=route:model`, for
+        /// example `triage=systemone:jev-latest` (decision 0102). The route must
+        /// be a `--model-route typed-decision=...`. The decider is asked beside
+        /// the existing path and its answer is recorded, never acted on.
+        #[arg(long = "consult")]
+        consult: Vec<String>,
         /// A text file holding the instruction, verbatim.
         #[arg(long, conflicts_with = "resume")]
         instruction: Option<PathBuf>,
@@ -1038,7 +1040,7 @@ fn parse_mode(s: &str) -> std::result::Result<kgraf_tools::PermissionMode, Strin
     s.parse()
 }
 
-/// `--script-constructs`' value (decision 0094, amended 2026-10-02).
+/// `--script-constructs`' value (decision 0094).
 fn parse_constructs(
     s: &str,
 ) -> std::result::Result<kgraf_tools::permissions::ScriptConstructs, String> {
@@ -1339,6 +1341,7 @@ fn run_cli() -> Result<()> {
             routes,
             planner,
             model_routes,
+            consult,
             instruction,
             resume,
             run,
@@ -1447,6 +1450,7 @@ fn run_cli() -> Result<()> {
                     routes,
                     planner,
                     model_routes,
+                    consult,
                     instruction,
                     resume,
                     run,
@@ -1792,14 +1796,12 @@ fn run_cli() -> Result<()> {
 /// how long a user waits for the process to actually exit either way.
 const DIAG_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// The most specific `KG-nnnn` code and component this `anyhow` chain names
-/// (requirement 3, "the specific codes are never used"): walks every cause
-/// looking for a type that implements [`kgraf_diag::DiagCode`], returning the
-/// first (closest to the top) match. Falls back to this crate's own catch-all
-/// when nothing in the chain is a type this binary knows how to downcast to
-/// (a library error kind not yet given an `impl DiagCode`, or a chain made
-/// entirely of `anyhow::anyhow!`/`.context()` strings, which carry no typed
-/// cause at all).
+/// The most specific `KG-nnnn` code and component this `anyhow` chain names: walks every cause
+/// looking for a type that implements [`kgraf_diag::DiagCode`], returning the first (closest to the
+/// top) match. Falls back to this crate's own catch-all when nothing in the chain is a type this
+/// binary knows how to downcast to (a library error kind not yet given an `impl DiagCode`, or a
+/// chain made entirely of `anyhow::anyhow!`/`.context()` strings, which carry no typed cause at
+/// all).
 fn diag_code_for(err: &anyhow::Error) -> (&'static str, &'static str) {
     use kgraf_diag::DiagCode;
     macro_rules! try_downcast {

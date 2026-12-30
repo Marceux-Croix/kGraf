@@ -1,110 +1,39 @@
-# Decision 0019: Every major node carries a gate, and done includes tests
+# Decision 0019: Every parent node has a check, and done includes tests
 
-**Status:** Accepted. Refines decision 0018's gate cadence, which was
-configurable and time-based. The rest of decision 0018 stands.
-**Amends:** 0018 (gate cadence)
-**Related:** decisions 0007, 0013, 0014, 0018
+**Status:** Accepted
+
+**Amends:** [0018](0018-continuous-merge-and-gate-nodes.md) (when checks run)
+
+**Related:** [0007](0007-persistence-and-event-spine.md), [0013](0013-document-corpus-seeds-the-graph.md), [0014](0014-work-node-hierarchy-and-execution-control.md), [0018](0018-continuous-merge-and-gate-nodes.md)
+
+## In short
+
+A **gate** is a test command that must pass. A gate runs wherever child tasks join into their parent in the plan. Work counts as done only when the code exists and has passing tests. So "done" on screen means tested.
 
 ## Context
 
-Leaving gate cadence as a configurable interval with orchestrator
-discretion is workable, but attaching gates to the hierarchy instead is
-both simpler and more predictable: gate cost scales with the shape of the
-plan rather than with elapsed time, and a reader of the graph can see where
-validation will happen without knowing a timer's setting.
-
-Writing tests for what you build is ordinary practice and needs no
-justification here. Two of its consequences in this system are not
-ordinary, and those are what this record exists to fix.
-
-### It resolves an apparent conflict with decision 0013
-
-Decision 0013 requires that gates be discovered and never invented: a
-project with no discoverable validation commands gets no gate and is told
-so.
-
-That appears to conflict with workers producing tests, which looks like
-kGraf creating gate material. The distinction reconciles them: the runner
-is discovered, the content is produced. kGraf never fabricates a plausible
-test command; it learns the command from the project and fills it with
-work its agents did.
-
-For a greenfield project with no test infrastructure at all, establishing
-that infrastructure is itself a work node, visible on the graph like any
-other, not something conjured silently at gate time.
-
-### It changes how doneness derives
-
-Under decisions 0007 and 0014, doneness is derived and never stored. If
-done means code plus passing tests, derivation must check test existence
-and status, not merely whether code exists.
-
-This lands on a simple rule: code with passing tests derives as complete;
-code without tests derives as partial. The status word is not a label
-someone applies but a consequence of what is on disk.
+A timed gate is hard to predict and invisible in the plan. Gates tied to the plan's shape are visible before the run. Writing tests is normal practice, but it must fit the rule that kGraf never invents a check ([0013](0013-document-corpus-seeds-the-graph.md)).
 
 ## Decision
 
-**Every major node carries a gate.** A major node is one with children:
-gates sit at the joins of the work hierarchy, firing when a node's children
-complete. Leaf tasks do not each carry a full gate; their parent's gate
-covers them.
+- Every node with children carries a gate, which runs when the children are done. Tasks with no children rely on their parent's gate. A timed gate can be added for long work.
+- A **worker** (the model agent doing the task) writes tests for what it built, as part of its task.
+- **The test runner is discovered; the test content is produced.** For a project with no test setup, building one is a visible work node.
+- Done is computed: code with passing tests is complete; code without tests is partial. A worker that cannot test its work says so and reports it as partial.
 
-Cadence is therefore structural, not temporal. A timed gate remains
-available as a supplement for long-running work, but the hierarchy is the
-mechanism.
+## Why
 
-**A work node is not done when its code exists. It is done when its code
-exists and has passing tests.** Producing tests for what it produced is
-part of a worker's brief.
+Deferred tests do not get written, and calling untested work done makes computed progress false.
 
-**The test runner is discovered; the test content is produced.** Discovery
-comes from the corpus under decision 0013. What the runner executes comes
-from the workers.
+## Options rejected
 
-## Consequences
+- Timed gates as the main mechanism.
+- A full gate on every task with no children: too costly.
+- Tests as a later phase.
 
-**Gate count is a function of hierarchy shape**, known once the plan is
-decomposed. A wide shallow plan gates more often than a narrow deep one,
-and that is visible in advance rather than emerging from a timer.
+## Consequences and limits
 
-**Gates still compete for the concurrency budget** under decision 0017, so
-a plan with many major nodes spends more of its budget on validation. This
-is a real tradeoff and it is exposed, not hidden.
-
-**Resuming work on an existing repository requires distinguishing finished
-work from work that is merely written.** A documented status of complete
-over untested code is a discrepancy kGraf reports.
-
-**The test is that the gate runs and blocks**, not that a gate node exists
-in the graph. A gate that is present and never enforces is the same
-advisory-limit failure described in decision 0017.
-
-**A worker that cannot test what it produced must say so**, rather than
-returning done. Some work is genuinely hard to unit test, and the honest
-outcome is a node reporting partial with the reason, not a node reporting
-complete because the tests were skipped.
-
-## Open
-
-What counts as a major node in a deep hierarchy is not fully settled. Every
-node with children is the current reading, but a five-level decomposition
-would then carry four levels of gates, which may be more validation than
-the work warrants. Whether gates should attach only above a certain depth,
-or only where a node's children touch more than one region of the code
-graph, is an open question.
-
-## Alternatives considered
-
-**Timed gate cadence**, as decision 0018 had it. Rejected as the primary
-mechanism: its cost is unpredictable, it is invisible in the plan's
-structure, and it has no principled value.
-
-**A gate on every node including leaves.** Rejected on cost. A full
-validation run per leaf task would dominate the work, and a leaf's
-correctness is covered by its parent's gate.
-
-**Tests as a separate phase or a follow-up node.** Rejected. Deferred tests
-are tests that do not get written, and a node that reports done without
-them would make derived doneness a lie. Keeping tests inside the brief
-keeps the derivation honest.
+- Gates share the concurrency limit, so a plan with many parents spends more on validation.
+- On an existing project, untested code documented as complete is reported as a discrepancy.
+- A gate must actually run and block.
+- A deep plan carries many levels of gates. Whether that is too much is open.

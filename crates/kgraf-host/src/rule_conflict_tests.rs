@@ -76,7 +76,7 @@ fn warning_traces(trace: &str) -> usize {
 }
 
 /// Setting on, verify runs a denied program: one line is said and traced, with
-/// the owner's wording, and the run goes on and completes (the command runs).
+/// the expected wording, and the run goes on and completes (the command runs).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_denied_verify_program_is_said_and_traced_and_the_run_still_completes() {
     let (said, trace, report) = run_warned(

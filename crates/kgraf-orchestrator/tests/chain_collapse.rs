@@ -1,8 +1,7 @@
 //! A straight chain of a fresh plan is one contract when its steps run on one
-//! route and one worker can carry it (decision 0014, amendment of
-//! 2026-10-14). Observed in the evidence runs: plans of two to five contracts,
-//! each waiting on the one before, spent most of the run in interface asks,
-//! handshakes and re-plans on edges that gained no parallelism.
+//! route and one worker can carry it (decision 0014). Observed in real runs: plans of two to five
+//! contracts, each waiting on the one before, spent most of the run in interface asks, handshakes
+//! and re-plans on edges that gained no parallelism.
 //!
 //! The planner and the workers are fake providers through the real ledger.
 //! Each test drives the whole loop and reads what was dispatched.
@@ -11,7 +10,8 @@ mod support;
 
 use kgraf_core::RunId;
 use kgraf_orchestrator::{
-    Orchestrator, OrchestratorConfig, RunReport, RunStatus, RunStore, TraceEvent, TraceLog,
+    Orchestrator, OrchestratorConfig, RunReport, RunStatus, RunStore, TraceEvent, TraceFault,
+    TraceLog,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -639,4 +639,78 @@ async fn a_mixed_chain_splits_only_at_the_qualifying_link() {
         kept[0].starts_with("straight chain a -> b -> c: link a -> b kept split"),
         "{kept:?}"
     );
+}
+
+/// A process that ends after a chain's `chain_collapsed` record and before
+/// the plan is saved leaves the record and no plan. The resumed run plans
+/// again and merges the same chain; its record from before the restart
+/// stands, so the trace holds one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resume_after_the_record_and_before_the_save_records_the_chain_once() {
+    let dir = tempfile::tempdir().expect("dir");
+    // a -> b merges. x -> y -> z is kept (three large document steps over one
+    // worker's plan target), and its notice is written after a -> b's record.
+    let step = "pad ".repeat(6_000);
+    let plan = plan_json(&[
+        c("a", "make a", "src/a.rs", &[]),
+        c("b", "make b", "src/b.rs", &["a"]),
+        c("x", &step, "docs/x.md", &[]),
+        c("y", &step, "docs/y.md", &["x"]),
+        c("z", &step, "docs/z.md", &["y"]),
+    ]);
+    let first = plan.clone();
+    let p1 = Parts::open_with(
+        dir.path(),
+        move |_| first.clone(),
+        |_| SERVES.into(),
+        Duration::from_millis(5),
+        true,
+    );
+    let mut services = p1.services(100_000);
+    services.routes.truncate(1);
+    // The write after the record fails: the run ends there, as a killed
+    // process would, with the plan not saved.
+    let fault = TraceFault::when(|e| {
+        matches!(e, TraceEvent::Notice { detail, .. }
+            if detail.contains("x -> y -> z kept as planned"))
+    });
+    let ended = Orchestrator::new(config(), services)
+        .expect("orchestrator")
+        .with_trace_fault(fault)
+        .start(RunId::new("r1"), "make the files".into())
+        .await;
+    assert!(ended.is_err(), "the faulted write ends the run: {ended:?}");
+    drop(p1);
+    let before = trace(dir.path()).await;
+    assert_eq!(collapsed(&before).len(), 1, "the record was written");
+    assert!(
+        !before
+            .iter()
+            .any(|e| matches!(e, TraceEvent::PlanAccepted { .. })),
+        "no plan was taken"
+    );
+
+    let p2 = Parts::open_with(
+        dir.path(),
+        move |_| plan.clone(),
+        |_| SERVES.into(),
+        Duration::from_millis(5),
+        true,
+    );
+    let mut services = p2.services(100_000);
+    services.routes.truncate(1);
+    let report = Orchestrator::new(config(), services)
+        .expect("orchestrator")
+        .resume(RunId::new("r1"))
+        .await
+        .expect("resume");
+    assert_eq!(report.status, RunStatus::Completed, "{report:?}");
+    let events = trace(dir.path()).await;
+    assert_eq!(
+        collapsed(&events),
+        [("a".into(), vec!["a".into(), "b".into()], "alpha".into())],
+        "{:?}",
+        notices(&events)
+    );
+    assert_eq!(ids(&events), ["a", "x", "y", "z"]);
 }

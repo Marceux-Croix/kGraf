@@ -21,6 +21,7 @@ pub mod diag;
 pub mod direct_marks;
 pub mod edit_card;
 pub mod error;
+pub mod error_feed;
 pub mod file_activity;
 pub mod icon;
 pub mod icons;
@@ -266,12 +267,12 @@ pub fn run_with_host(
     // Decision 0062: a project whose state is still under the former name
     // (`.haustoria`) is moved before anything below reads its state.
     if let Some(project) = &opts.project
-        && let Some(report) =
-            kgraf_host::migrate_state_dir(project).map_err(ShellError::StateMigration)?
+        && let Some(report) = kgraf_host::migrate_state_dir(project)
+            .map_err(|e| ShellError::StateMigration(Box::new(e)))?
     {
         eprintln!("{}", report.notice());
     }
-    let window_icon = icon::asset(WINDOW_ICON_PX);
+    let window_icon = icon::window(WINDOW_ICON_PX);
     let viewport = egui::ViewportBuilder::default()
         .with_title("kGraf")
         .with_app_id(APP_ID)
@@ -364,7 +365,7 @@ pub fn run_with_host(
                 None
             } else {
                 // Created here, inside the running event loop, as macOS requires.
-                Some(Tray::new(&icon::asset(TRAY_ICON_PX), cc.egui_ctx.clone())?)
+                Some(Tray::new(&icon::tray(TRAY_ICON_PX), cc.egui_ctx.clone())?)
             };
             // A project's scheduler loop (0052) starts with or without a tray:
             // failed scheduled runs show as cards from its history read, and
@@ -476,7 +477,6 @@ pub fn run_with_host(
 #[cfg(test)]
 mod scheduler_start_tests {
     use super::*;
-    use chrono::{TimeZone, Utc};
     use kgraf_schedule::ScheduleDefinition;
     use kgraf_schedule::node_store::{self, EventKind, NodeChoice, OwnedRunRecord};
 
@@ -491,7 +491,8 @@ mod scheduler_start_tests {
         let state = project.join(kgraf_graph::snapshot::STATE_DIR);
         std::fs::create_dir_all(&state).expect("state dir");
         let graph = kgraf_graph::GraphStore::open(&state.join("graph.db"), project).expect("graph");
-        let due = Utc.with_ymd_and_hms(2026, 9, 27, 3, 0, 0).unwrap();
+        // 2026-09-27T03:00:00Z.
+        let due = jiff::Timestamp::from_second(1_790_478_000).unwrap();
         let def = ScheduleDefinition::recurring("nightly", "Nightly build", "0 0 3 * * *", "UTC")
             .expect("valid");
         node_store::add(&graph, &def, NodeChoice::FromInstruction, due).expect("add");

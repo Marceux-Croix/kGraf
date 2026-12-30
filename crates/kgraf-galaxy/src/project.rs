@@ -14,10 +14,10 @@
 //!   [`AGENT_LIFT`] above the centroid of what they act on. An agent's live edges run
 //!   to the nodes it holds (0.85) and has touched in its task (0.3), and to its task.
 //! - **Work items**: every task a live agent is working, as a magenta square at an
-//!   anchor hashed from the task id (the roadmap's rule for work nodes: a position from
-//!   identity, not a solve), linked to the agents working it. (Recorded task writes
-//!   are not drawn: `task_writes` has no change-log trigger, so they could not stay
-//!   live.) Leases past their expiry are not live (0048).
+//!   anchor hashed from the task id (a work node's position comes from its identity, not a solve),
+//!   linked to the agents working it. (Recorded task writes are not drawn: `task_writes` has no
+//!   change-log trigger, so they could not stay live.) Leases past their expiry are not live
+//!   (0048).
 //!
 //! - **Proxies** (decision 0068, [`crate::tree`]): one gray ring per directory (single-
 //!   child chains merged) and per group of more than `fold::MAX_FANOUT` siblings, at a
@@ -42,6 +42,7 @@ use kgraf_graph::snapshot::{
 };
 use kgraf_graph::{EdgeKind, NodeKind};
 
+use crate::agent_name::agent_name;
 use crate::error::GalaxyError;
 use crate::fold::Hierarchy;
 use crate::galaxy::Galaxy;
@@ -239,7 +240,7 @@ pub struct ProjectModel {
     clusters: HashMap<String, u32>,
     /// Graph edge id to scene slot. The id is shared with the slot's
     /// [`EdgeKey::Code`]: one allocation per edge, not two (the build's edge maps were
-    /// half of it, measured 2026-09-27).
+    /// half of it, as measured).
     edges: HashMap<Arc<str>, u32>,
     pub(crate) edge_keys: HashMap<u32, EdgeKey>,
     agents: HashMap<String, u32>,
@@ -343,7 +344,7 @@ impl ProjectModel {
         model.nodes = index.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
         let mut contains = Vec::new();
         // Sized once: growing these maps edge by edge rehashed them about 17 times at
-        // 100,000 nodes, and the edge maps were half the build (measured 2026-09-27).
+        // 100,000 nodes, and the edge maps were half the build (measured).
         model.edges.reserve(snapshot.edges.len());
         model.edge_keys.reserve(snapshot.edges.len());
         for (slot, e) in snapshot.edges.iter().enumerate() {
@@ -568,10 +569,11 @@ impl ProjectModel {
                 .filter(|a| &a.agent == agent)
                 .map(|a| a.task.as_str())
                 .collect();
-            let mut tasks: Vec<&str> = tasks.into_iter().collect();
+            let mut tasks: Vec<&str> = tasks.into_iter().map(agent_name).collect();
             tasks.sort_unstable();
             return Some(format!(
-                "agent {agent} (task {}): holds {}, touched {}",
+                "agent {} (task {}): holds {}, touched {}",
+                agent_name(agent),
                 tasks.join(", "),
                 count(&|a| mine(a, ActivityKind::Holds)),
                 count(&|a| mine(a, ActivityKind::Touched)),

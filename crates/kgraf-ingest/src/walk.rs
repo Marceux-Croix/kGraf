@@ -5,9 +5,9 @@
 //! handlebars, tiktoken-rs, rayon, csv and colored for its own CLI
 //! prompt-templating job; none of that is wanted here, and pulling it in
 //! would mean carrying five-plus transitive dependencies for one function
-//! call. `ignore` gives the exact capability the spec asks for -- respecting
+//! call. `ignore` gives the exact capability needed -- respecting
 //! `.gitignore`, `.ignore` and hidden-file conventions -- with nothing else
-//! attached (reuse existing code).
+//! attached.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -22,7 +22,7 @@ use crate::error::IngestError;
 ///
 /// Directories, symlinks-to-directories and anything `.gitignore`/`.ignore`
 /// excludes are not returned at all; they are not "failures" because they
-/// were never meant to be read; the standing rule is about files a document
+/// were never meant to be read; the no-silent-drop rule is about files a document
 /// walker is asked to parse and then drops, not about respecting an ignore
 /// file the user wrote on purpose.
 #[cfg(test)]
@@ -45,8 +45,8 @@ pub fn walk_corpus_excluding(
     let mut builder = WalkBuilder::new(root);
     // `ignore` only honors `.gitignore` inside an actual git repository by
     // default (it looks for `.git`). A document corpus is frequently not a
-    // git checkout at all, and the spec asks for gitignore-aware walking
-    // unconditionally, so that requirement is turned off here.
+    // git checkout at all, and ignore files apply there too, so the git-repository requirement is
+    // turned off here.
     builder.require_git(false);
     if !dir_paths.is_empty() {
         let (paths, base) = (dir_paths.clone(), root.to_path_buf());

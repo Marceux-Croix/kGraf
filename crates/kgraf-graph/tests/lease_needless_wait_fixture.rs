@@ -1,14 +1,14 @@
 //! Decision 0049's over-serialization measurement, reproduced and then compared
 //! against what the real registry mechanism computes (test the mechanism, not the setting).
 //!
-//! **The first version of this file was not comparable to
-//! 0049's 47.9% at all**, for three independent reasons, each corrected here:
+//! **A naive measurement is not comparable to 0049's 47.9% at all**, for three independent reasons,
+//! each handled here:
 //!
 //! 1. `merged_range` joined every hunk in a file into one `(min, max)` span before
 //!    comparing. That is coarser than 0049's per-hunk comparison, so it overlaps more
 //!    readily and understates the needless-wait rate for reasons that have nothing to
 //!    do with the registry being better -- it is a different, coarser question.
-//! 2. The old test's denominator was **per shared-file handoff** (whatever
+//! 2. A naive denominator is **per shared-file handoff** (whatever
 //!    `needless_wait_fraction` counts), while 0049's 47.9% is **per commit pair**: a
 //!    pair with three shared files and one genuine overlap is one "collided" pair to
 //!    0049, not two collided handoffs and one needless one.

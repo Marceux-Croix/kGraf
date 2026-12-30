@@ -1,11 +1,10 @@
 //! Regression test for an on-disk growth defect: the per-grant
 //! `MAX(generation) WHERE path = ?` lookup in `lease_history` was indexed on `path`
 //! alone, so SQLite scanned every historical row for a path to find the maximum
-//! instead of seeking to the end of a `(path, generation)` ordering. Measured before
-//! this fix, on disk, acquiring and releasing the same path repeatedly: 111us/op at
-//! 2,000 rows of accumulated history, 377us/op at 10,000 -- growing with history size
-//! rather than staying flat, which is the signature of a missing index, not of the
-//! mechanism itself being slow.
+//! instead of seeking to the end of a `(path, generation)` ordering. Measured without the index, on
+//! disk, acquiring and releasing the same path repeatedly: 111us/op at 2,000 rows of accumulated
+//! history, 377us/op at 10,000 -- growing with history size rather than staying flat, which is the
+//! signature of a missing index, not of the mechanism itself being slow.
 //!
 //! `lease_history_path_generation` and `node_lease_history_node_generation`
 //! (`crates/kgraf-graph/src/store.rs`) are the fix. This test reproduces the

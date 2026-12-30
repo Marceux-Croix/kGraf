@@ -163,7 +163,7 @@ impl ParallelismSlider {
 
     /// What the slider control shows: the user's own choice if pinned,
     /// otherwise the current maximum. This is *not* clamped to the current
-    /// maximum on its own (design: "the slider says so" when the maximum has
+    /// maximum on its own (decision 0067: "the slider says so" when the maximum has
     /// fallen below it, which needs the un-clamped value to say anything
     /// meaningful); see [`ParallelismSlider::effective`] for the number a
     /// caller actually enforces.
@@ -177,7 +177,7 @@ impl ParallelismSlider {
     }
 
     /// The number actually in force: `value()`, clamped down to `max()` when
-    /// a pinned value now exceeds it (design: "If the maximum falls below
+    /// a pinned value now exceeds it (decision 0067: "If the maximum falls below
     /// the slider value, the effective limit is the maximum ... and running
     /// agents keep running", this method names what a fresh admission is
     /// bound by; it does not itself kill anything already running).
@@ -199,7 +199,7 @@ impl ParallelismSlider {
     }
 
     /// The note to show next to the slider when it is clamped, or `None`
-    /// when it is not (design: "the slider says so").
+    /// when it is not (decision 0067: "the slider says so").
     pub fn clamp_note(&self) -> Option<String> {
         self.is_clamped().then(|| {
             format!(
@@ -565,11 +565,9 @@ pub struct Settings {
     /// Discrete GPU first instead of integrated first. Read at launch, when the
     /// adapter is chosen.
     pub prefer_high_performance_gpu: bool,
-    /// Retired as a user-facing control (2026-09-28, item 5;
-    /// design consequence, "The work-item cap as a user control is gone").
-    /// Kept only so a settings file this build saves round-trips through the
-    /// legacy `max_work_items`/`max_live_agents` keys in a build that
-    /// predates the slider (`to_toml_string`); neither `cap_controls` nor
+    /// Not a user-facing control. Kept only so a settings file this build saves round-trips through
+    /// the legacy `max_work_items`/`max_live_agents` keys in a build that predates the slider
+    /// (`to_toml_string`); neither `cap_controls` nor
     /// `apply_caps` (both removed) reads or writes it from the UI anymore.
     /// [`Settings::parallelism`] is the sole source of the live-agent
     /// ceiling every open project's admission actually enforces.
@@ -586,7 +584,7 @@ pub struct Settings {
     pub limits: RunLimitSliders,
     /// Set by [`Settings::from_toml_str`] when a legacy `max_work_items` or
     /// `max_live_agents` key drove [`Settings::parallelism`]'s initial pin
-    /// (design: "A warning names the migration"). Never persisted (not a
+    /// (decision 0067: "A warning names the migration"). Never persisted (not a
     /// `SettingsFile` field): it is a one-time load-time notice, not stored
     /// state.
     pub migration_warning: Option<String>,
@@ -621,7 +619,7 @@ pub struct Settings {
     /// live worker, a stopped run or a pending merge needs is kept either way.
     pub delete_worker_worktrees: bool,
     /// The hosts each package manager's sandboxed install may reach
-    /// (decision 0087, amended 2026-10-07): the built-in lists unless the
+    /// (decision 0087): the built-in lists unless the
     /// user changed one. Only a changed list is written to the file; the
     /// host reads the file when an install is about to run.
     pub install_registries: kgraf_host::deps::InstallHosts,
@@ -788,8 +786,8 @@ struct SettingsFile {
     /// loads correctly in a build that predates the slider.
     max_work_items: Option<i64>,
     /// Legacy: see `max_work_items`'s doc comment. `Settings::parallelism`'s
-    /// initial pin, once, when `parallelism_agents` is absent (design:
-    /// "`max_live_agents` becomes the slider value if it is in range").
+    /// initial pin, once, when `parallelism_agents` is absent (decision 0067: `max_live_agents`
+    /// becomes the slider value if it is in range).
     max_live_agents: Option<i64>,
     /// The parallelism slider's pinned value (decision 0067). Absent
     /// means "follow the machine's current maximum", exactly as
@@ -911,7 +909,7 @@ impl Settings {
         // A file from before this key existed (`parallelism_managed` absent,
         // the serde default `false`) migrates its `max_live_agents` into the
         // slider's initial pin once, with a warning naming the migration
-        // (design: "Old settings files with `max_work_items` or
+        // (decision 0067: "Old settings files with `max_work_items` or
         // `max_live_agents` are read once ... A warning names the
         // migration"). "In range" here means positive: an old file's value
         // above today's still-unmeasured default maximum is not rejected,
@@ -1364,7 +1362,7 @@ mod tests {
 
     /// "If the maximum falls below the slider value, the effective limit is
     /// the maximum, the slider says so, and running agents keep running"
-    /// (design). This unit only states the fact (`effective`/`clamp_note`);
+    /// (decision 0067). This module only states the fact (`effective`/`clamp_note`);
     /// "running agents keep running" is `AdmissionGate`/`MachineGate`'s own
     /// pre-flight-only behavior, tested in `kgraf-orchestrator::admission`.
     #[test]
@@ -1503,7 +1501,7 @@ mod tests {
         assert!(Settings::from_toml_str("[reasoning]\nall = \"none\"\n").is_err());
     }
 
-    /// The install host lists (decision 0087, amended 2026-10-07): built-in
+    /// The install host lists (decision 0087): built-in
     /// unless changed; only a changed list is written, and the host's own
     /// reader reads what the window wrote.
     #[test]

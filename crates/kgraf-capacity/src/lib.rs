@@ -6,7 +6,7 @@
 //! place that reads the real machine. Everything else in the workspace wires
 //! these two functions to its own state.
 //!
-//! **Reuse.** Searched crates.io 2026-09-27 for a maintained,
+//! **Reuse.** Searched crates.io for a maintained,
 //! cross-platform machine-measurement crate: `heim` (unmaintained since
 //! 2021, its own README says so), `psutil` (Linux-only bindings), `sys-info`
 //! (last release 2019, open soundness issues). `sysinfo` (MIT, license read
@@ -52,7 +52,7 @@ pub enum LimitSource {
     /// [`LearnedRate`]).
     Learned,
     /// No known limit at all: the route contributes the fallback of 4
-    /// agents (design, "The per-machine maximum", point 1).
+    /// agents (decision 0067).
     Unmeasured,
 }
 
@@ -65,7 +65,7 @@ pub struct RouteInputs {
     /// Tokens per minute and where that number came from.
     pub tpm: Option<(u64, LimitSource)>,
     /// Median round-trip time for one round on this route, from the ledger.
-    /// `None` until the route has 20 rounds (design: 20 s is the default
+    /// `None` until the route has 20 rounds (decision 0067: 20 s is the default
     /// until then).
     pub round_ms: Option<u64>,
     /// Median input-plus-output tokens per round on this route.
@@ -73,7 +73,7 @@ pub struct RouteInputs {
     /// Present only for a local model server: its configured parallel slot
     /// count. A local route ignores `rpm`/`tpm` entirely (there is no vendor
     /// limit to derive from), and contributes this count, or 1 if it is
-    /// `Some(0)` or absent-but-local (design, point 1).
+    /// `Some(0)` or absent-but-local (decision 0067).
     pub local_slots: Option<u32>,
 }
 
@@ -93,12 +93,11 @@ impl RouteInputs {
 }
 
 /// The default round time until a route has 20 rounds of ledger history
-/// (design, "The per-machine maximum", point 1).
+/// (decision 0067).
 pub const DEFAULT_ROUND_MS: u64 = 20_000;
 /// A route with no known rate limit contributes this many agents.
 pub const UNMEASURED_ROUTE_AGENTS: u32 = 4;
-/// The headroom factor applied to every route's derived rate (design's
-/// `0.8 *`).
+/// The headroom factor applied to every route's derived rate (decision 0067's `0.8 *`).
 pub const HEADROOM: f64 = 0.8;
 
 /// The machine facts [`compute`] turns into bounds. Every field here is a
@@ -127,20 +126,20 @@ pub struct MachineInputs {
     pub fd_per_agent: u64,
 }
 
-/// 64 MiB: the default `mem_per_agent` until it is measured (design).
+/// 64 MiB: the default `mem_per_agent` until it is measured (decision 0067).
 pub const DEFAULT_MEM_PER_AGENT: u64 = 64 * 1024 * 1024;
-/// 2 GiB: the default `mem_per_job` until it is measured (design).
+/// 2 GiB: the default `mem_per_job` until it is measured (decision 0067).
 pub const DEFAULT_MEM_PER_JOB: u64 = 2 * 1024 * 1024 * 1024;
-/// 32: the default `fd_per_agent` until it is measured (design).
+/// 32: the default `fd_per_agent` until it is measured (decision 0067).
 pub const DEFAULT_FD_PER_AGENT: u64 = 32;
-/// 2 GiB: the memory reserve floor (design: "the larger of 2 GiB and 20% of
+/// 2 GiB: the memory reserve floor (decision 0067: "the larger of 2 GiB and 20% of
 /// total memory").
 const MEM_RESERVE_FLOOR: u64 = 2 * 1024 * 1024 * 1024;
-/// 10 GiB: the disk reserve floor (design: "the larger of 10 GiB and 10% of
+/// 10 GiB: the disk reserve floor (decision 0067: "the larger of 10 GiB and 10% of
 /// the volume").
 const DISK_RESERVE_FLOOR: u64 = 10 * 1024 * 1024 * 1024;
 /// The descriptor headroom kGraf itself keeps for its own open files and
-/// sockets, before any agent's share (design's `- 256`).
+/// sockets, before any agent's share (decision 0067's `- 256`).
 const FD_HEADROOM: u64 = 256;
 
 /// One named bound in the breakdown: its value, where it came from, and a
@@ -157,7 +156,7 @@ pub struct Bound {
 /// The computed maximum and the breakdown behind it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Capacity {
-    /// `max(1, min(route, memory, fd))` (design: "cores do not bound
+    /// `max(1, min(route, memory, fd))` (decision 0067: "cores do not bound
     /// agents").
     pub max_agents: u32,
     pub max_writers: u32,
@@ -229,10 +228,10 @@ fn route_cap(route: &RouteInputs) -> (u32, LimitSource, String) {
 }
 
 /// Sum every route's contribution, subtracting the planner's own calls
-/// (design, point 1: "The planner route's own calls are subtracted").
+/// (decision 0067).
 /// `planner_route`, when it names one of `routes`, has one agent's worth of
 /// its own capacity removed, since the orchestrator's calls use route
-/// capacity but take no agent slot (decision 0067 item 7).
+/// capacity but take no agent slot (decision 0067).
 fn route_bound(routes: &[RouteInputs], planner_route: Option<&str>) -> (u32, LimitSource, String) {
     if routes.is_empty() {
         return (
@@ -265,7 +264,7 @@ pub fn compute(routes: &[RouteInputs], machine: &MachineInputs) -> Capacity {
 }
 
 /// As [`compute`], but with the planner's own route named so its calls are
-/// subtracted from that route's contribution (design, point 1).
+/// subtracted from that route's contribution (decision 0067).
 pub fn compute_for(
     routes: &[RouteInputs],
     machine: &MachineInputs,
@@ -372,6 +371,24 @@ fn human(bytes: u64) -> String {
 pub enum CapacityError {
     #[error("could not read the file-descriptor limit: {0}")]
     Rlimit(String),
+}
+
+kgraf_diag::impl_diag_code!(CapacityError, "kgraf-capacity", {
+    Rlimit => "KG-2001",
+});
+
+#[cfg(test)]
+mod diag_code_tests_capacity_error {
+    use super::*;
+
+    /// Every code the enum names is a glossary entry of this crate.
+    #[test]
+    fn every_capacity_error_code_is_a_glossary_entry_of_kgraf_capacity() {
+        assert_eq!(
+            kgraf_diag::unlisted_codes(CapacityError::DIAG_CODES, "kgraf-capacity"),
+            Vec::<String>::new()
+        );
+    }
 }
 
 /// Read the real machine: cores, memory, descriptors and disk, for the given
@@ -493,7 +510,7 @@ fn count_open_fds() -> u64 {
     0
 }
 
-/// A route's 429-driven learned rate (design, "Measured again"): halved on a
+/// A route's 429-driven learned rate (decision 0067): halved on a
 /// 429, recovered by 10% every 5 minutes without one, never above the known
 /// configured or header limit.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -503,11 +520,11 @@ pub struct LearnedRate {
     last_update_ms: i64,
 }
 
-/// How often the learned rate recovers, absent a 429 (design).
+/// How often the learned rate recovers, absent a 429 (decision 0067).
 pub const RECOVERY_INTERVAL_MS: i64 = 5 * 60 * 1000;
-/// How much it recovers per interval (design: "10%").
+/// How much it recovers per interval (decision 0067: "10%").
 pub const RECOVERY_FACTOR: f64 = 1.10;
-/// How much a 429 halves it by (design: "halves").
+/// How much a 429 halves it by (decision 0067: "halves").
 pub const BACKOFF_FACTOR: f64 = 0.5;
 
 impl LearnedRate {
@@ -520,7 +537,7 @@ impl LearnedRate {
     }
 
     /// Halve the learned rate from the rate observed over the last minute
-    /// (design: "based on the rate observed over the last minute"), never
+    /// (decision 0067: "based on the rate observed over the last minute"), never
     /// below one request per minute.
     pub fn on_429(&mut self, observed_rpm_last_minute: u32, at_ms: i64) {
         self.recover(at_ms);
@@ -551,9 +568,7 @@ impl LearnedRate {
     }
 }
 
-/// Debounces a changing [`Capacity`] so the slider does not jitter (design,
-/// "A new maximum takes effect only when it differs by more than 10% (or by
-/// 2) on three readings in a row"). Each of the three limits is tested on its
+/// Debounces a changing [`Capacity`] so the slider does not jitter (decision 0067). Each of the three limits is tested on its
 /// own: a change of writers or execution slots commits as a change of agents
 /// does, even when the agent maximum stays put.
 #[derive(Debug, Default)]
@@ -618,7 +633,7 @@ impl Hysteresis {
 /// A round-trip time helper for callers deriving `round_ms`/`tokens_per_round`
 /// from the ledger: the median of a small running sample is enough (the
 /// design asks for "the median", not a full distribution), and 20 samples
-/// (design's "until the route has 20 rounds") is a small, fixed cost to keep.
+/// (decision 0067's "until the route has 20 rounds") is a small, fixed cost to keep.
 #[derive(Clone, Debug, Default)]
 pub struct RollingMedian {
     samples: Vec<u64>,
@@ -758,7 +773,7 @@ mod tests {
         assert_eq!(route_bound.source, LimitSource::Configured);
     }
 
-    /// A local route with no configured count contributes 1 (design).
+    /// A local route with no configured count contributes 1 (decision 0067).
     #[test]
     fn a_local_route_with_no_configured_count_gives_one() {
         let mut r = RouteInputs::unmeasured("local-llama");

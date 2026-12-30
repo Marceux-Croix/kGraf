@@ -1,131 +1,60 @@
-# Decision 0088: Worker worktrees and their builds are deleted after use unless the user chooses to keep them
+# Decision 0088: Worker worktrees and their builds are deleted after use unless you keep them
 
 **Status:** Accepted
-**Related:** decisions 0017, 0056, 0060, 0067, 0073
+**Related:** [decision 0056](0056-long-running-tasks-resume-from-a-run-state-record.md), [decision 0060](0060-each-worktree-builds-into-its-own-target-directory.md), [decision 0067](0067-every-agent-is-an-addressable-session.md), [decision 0073](0073-merge-conflicts-get-a-resolver-worker.md)
+
+## In short
+
+Each **worker** (an agent doing one task) edits code in its own git worktree (a separate checkout). Each worktree has its own build folder, which can be several gigabytes. By default kGraf deletes a worktree once nothing needs it, and may keep a few build folders to save build time. You can choose to keep every worktree.
+
+Words used on this page:
+
+- A **gate** is a step that runs your tests on merged work.
+- A **lease** is a lock that lets one worker at a time write a file.
+- An **attempt** is one try at a task.
+- A **held** task is paused until you act.
+- A worker **hands back** when it returns the unfinished part of its task to be split.
+- A **child** is the new task made from a handed-back part.
+- The **shared prefix** is the identical text every worker's request starts with.
+- A **subagent** is a helper that a worker starts.
+- A **sandbox** is a set of operating system limits on what a command can do.
 
 ## Context
 
-Each worker builds in its own git worktree inside the project, and a compiled project builds its
-own full build folder there (a Rust `target/` folder can be several gigabytes). Worktrees that
-stay on disk after their attempt fill a user's disk. Someone may still want every build, so the
-choice is the user's.
+Worktrees left on disk fill it. Some users want to inspect every build, so the choice is yours.
 
 ## Decision
 
-1. **One setting, two states.** `WorktreeRetention` is `Delete` (the default) or `Keep`.
-   `Delete` removes a worker's worktree, and everything in it, once nothing needs it. `Keep`
-   leaves every worker's worktree on disk, with its build output, for the user to inspect or
-   reuse; `kgraf clean <worktree>` removes one. There is no option that keeps the tree and
-   deletes only build folders: which folders are build output differs by project and
-   toolchain, and a list kGraf guessed could miss the large one or delete tracked files.
-2. **Where it is set, one source per surface.** `kgraf orchestrate --keep-worktrees` and
-   `kgraf schedule run-now --keep-worktrees` (the commands do not read `.kgraf/run.json`). In
-   the desktop app, Settings > General > "Delete worker worktrees after use"
-   (`delete_worker_worktrees`, on by default) for every run the app starts, box and scheduled.
-   `run.json` does not choose it: a run file that sets `worktrees` fails to load, naming the
-   switch and the flag, rather than being silently overridden. The host reads the policy when
-   it builds a run: a change applies to runs that start after it.
-3. **What each setting does with an attempt.** `Delete` removes, once nothing needs it, the
-   worktree of every attempt: merged (with the merge), losing, refused by merge-back, a
-   conflict its resolver settled, empty (selected or refused), failed without a commit, failed
-   its acceptance command, and a merged writer subagent's. `Keep` leaves all of those with their
-   build output. A kept attempt's refs are deleted, so it cannot be reopened as live work. A
-   kept worktree stays registered with git, and startup cleanup under `Keep` spares it.
-4. **Removed under both settings,** because keeping would break correctness or keeps no
-   attempt: the earlier worktree of a subagent id a fresh spawn reuses (its stale result must
-   never be applied), a spawn that never started, conversation worktrees, and the gate, probe
-   and interface-stub worktrees kGraf makes for itself. `kgraf worker` is unchanged: it commits
-   and removes its worktree, and keeps one whose commit was refused.
-5. **Never deleted under either setting:** a worktree released to be continued (a stopped run, a
-   lost lease, a voided pass), one a run record still names for a resume, the winner until its
-   merge, and the worktree of a live worker.
-6. **A worktree an open contract names is released only when the last one is done.** A handoff
-   child continues in its parent's worktree, which holds the parent's uncommitted work; so do
-   the child's retry and any later child of the same handoff. A conflict resolver cites the
-   attempt kept in its worktree. The orchestrator releases such a worktree for good only once no
-   open contract names it. Each child records the inherited worktree's handle, so its next
-   attempt, in this process or after a resume, reopens it with the parent's work; one that is
-   gone or not intact is refused, never replaced by a fresh one. A merged or empty integration
-   ends the sharing: the contracts that continued in it start from the integration tip, which
-   holds its work. A resolver records the conflicted worktree's handle too, so a run stopped
-   before its resolver settles keeps that worktree, and the run that settles it later removes
-   it (`Delete`) or deletes only its refs (`Keep`).
-7. **A removal or discard that fails is reported, once.** The run's report carries one warning
-   naming the worktree and the reason, for worker, conflict and conversation worktrees alike.
-   The worktree stays, and `kgraf clean` removes it. A merge whose worktree cleanup failed is a
-   merge with a warning, never a refusal that would redo merged work.
+### The setting
 
-## Consequences
+- Two states: **delete** (default) or **keep**. Keep leaves every worktree and its build output; `kgraf clean <name>` removes one. There is no "keep the code, delete the build" mode. Which folders are build output differs by project, and a guess could delete tracked files.
+- Set it with `--keep-worktrees` on `kgraf orchestrate` and `kgraf schedule run-now`, or in the desktop app under Settings, General. A `run.json` that sets `worktrees` fails to load and names the flag.
 
-- A failed attempt's worktree is gone by default. A user who inspects failures, or wants every
-  build, sets `Keep`.
-- Merge-back offers the choice for a merged attempt as `MergeBack::merge_then` with
-  `MergedWorktree::Keep` or `Remove`.
-- An empty attempt whose worktree cannot be removed yet, because a process still runs in it,
-  stays open, so its commit can be retried.
-- Under `Delete`, a worktree a process still runs in is not removed, including one a daemon
-  that left its process group or session keeps busy: removal retries for about one second,
-  then reports the worktree once. It stays registered and locked, and the next startup
-  cleanup (or `kgraf clean`) removes it once its processes have ended. kGraf does not kill
-  such a process: finding it means matching every process's session or working directory,
-  and a working-directory match could hit a shell of the user's own open in the worktree.
-  Stop the process, then run `kgraf clean`.
-- A `run.json` written with the `worktrees` key must drop it.
+### What is removed
 
+- Under delete: the worktree of every attempt, merged or not, once nothing needs it. A kept attempt's refs are deleted, so it cannot be reopened as live work.
+- Under both settings: the earlier worktree of a reused subagent ID, a spawn that never started, conversation worktrees and kGraf's own check worktrees.
+- Never: a worktree held for resume (stopped run, lost lease, voided pass), one a run record names, the winner until merged, or a live worker's.
+- An open task may use an earlier worktree: a hand-back child continuing uncommitted work, or a resolver. That worktree is released only when no open task names it. A missing or damaged one is refused, never silently replaced.
+- A removal that fails is reported once and does not undo a merge. A worktree a process still runs in is not removed; kGraf retries for about a second, then reports it. It does not kill the process. Stop it and run `kgraf clean`.
 
-## Amendment (2026-09-30): the graph reads merged files from the integration view
+### Reuse and a warm pool (under delete)
 
-Under `Delete`, merge-back removed the winner's worktree during the merge, and the reindex
-that followed read that missing tree. The indexer took each missing file for a deleted one,
-so every merged file and its nodes left the graph, and the first dependent contract failed
-at spawn on a slice node that no longer existed.
+- One released worktree with a build folder per run is kept for the next attempt. Before reuse it must pass checks: locked by this kGraf process, no program still running in it, git files intact. It is then reset and cleaned. Every tracked source file gets the current time, so your own crates rebuild; only third-party build output carries over. Any failed check makes a fresh tree and warns.
+- A pool of at most 2 build folders per project keeps builds across runs, not grown with under 32 GiB free. A new attempt clones the newest matching one, where the filesystem supports copy-on-write. Only Cargo's build subfolders are kept, with links and special files removed. Outputs no Cargo record accounts for are dropped, and only the 3 newest variants of each build target are kept.
+- Reuse and the pool are off where the sandbox cannot fully confine writes (Windows always; Linux without Landlock).
+- A check sequence or a quality gate shares one build folder between its own checks.
 
-- **An integration view.** `Workspaces::integration_view` gives a tree holding the
-  integration tip's files. `GitWorkspaces` keeps one detached worktree per run (name
-  `view-<nanos>`, a kGraf-made worktree that startup cleanup removes), made at the first
-  call and moved in place to each new tip (`git checkout --detach`, attributes read from the
-  tip). One tree moved in place keeps every file's recorded source root valid across merges
-  and rewrites only changed files; a fresh worktree per merge would check out the whole
-  repository each time and orphan the roots recorded for earlier merges. It holds no build
-  and no worker's work. Dropped with the run's `GitWorkspaces`: removed under `Delete`, left
-  under `Keep`.
-- **The reindex after a merge reads the view**, under both settings, and slices of merged
-  code read it back. A provider without a view (plain directories) has its merged worktree
-  read, as before, and must keep it.
-- **The indexer refuses a missing root.** `Indexer::index_paths` returns an error when its
-  source root (or the store's root) is not an existing directory, and reads and removes
-  nothing. A walk of a missing root already errored and kept every file.
-- The merged worktree's removal under `Delete` is unchanged: it happens with the merge.
+### Other effects
 
-## Amendment: `kgraf clean` finds the worktrees `kgraf worker` keeps
+- After a merge, the graph is re-indexed from one extra worktree per run that follows the run's branch. So deleting worktrees does not erase merged files from the graph. The indexer refuses a missing source folder rather than deleting files.
+- `kgraf clean` finds both orchestrated worktrees (`.kgraf/worktrees`) and `kgraf worker` ones (`.kgraf/workspaces`). A name in both needs the prefix. A worktree a run record names needs `--force`.
+- Hold files are removed with their workspace. A kept worktree is named in the run output.
 
-- **Two places hold kept worktrees** under the state directory: an orchestrated run's under
-  `.kgraf/worktrees`, and `kgraf worker`'s under `.kgraf/workspaces`
-  (`kgraf_host::WORKTREE_BASES`). `kgraf clean <name>` looked only in the first, so a worktree
-  `kgraf worker` kept could not be removed with it.
-- **`kgraf clean <name>` looks in both.** The repository's registered worktrees are listed once
-  (`git worktree list`, the host runner) and matched by directory. A name found in one is
-  removed there with the checks as before (a run record naming it needs `--force`; a live owner
-  or a process still running in it is refused). A name found in both is refused until the user
-  names one: `kgraf clean worktrees/<name>` or `kgraf clean workspaces/<name>`. A name found in
-  neither is refused, listing every kept worktree in both as `worktrees/<name>` and
-  `workspaces/<name>` (or `none`).
+## Options rejected
 
-Tests: `kgraf-host` `clean_finds_kept_worktrees_of_runs_and_of_kgraf_worker` (kept worktrees in
-both places: an unknown name is refused listing all four, a name in both is refused naming the
-two forms, each is removed from its own place, and the prefixed form removes only that one),
-`clean_refuses_a_worktree_a_record_names_unless_forced` (unchanged).
+Deleting only build folders; keeping everything by default.
 
-## Amendment: hold files go with their workspace; kGraf's own directories are tidied; a kept worktree is named
+## Consequences and limits
 
-- **`.holds` and `.scratch` under `.kgraf/worktrees` are the worktree manager's own
-  bookkeeping, not worktrees**: one hold file per workspace (every sandboxed command takes it
-  shared) and one scratch directory per workspace (`CARGO_TARGET_DIR`, decision 0060).
-- **A leak, fixed.** The hold file was never removed with its workspace. `remove` and `clean`
-  now delete it and its session log while holding it, and startup cleanup removes holds no
-  registered worktree uses.
-- **Tidied at the end of a run.** `WorkspaceManager::tidy` removes unused holds, then `.holds`
-  and `.scratch` when no kGraf worktree is registered and they are empty, under the manager's
-  exclusive lock. A run that kept nothing leaves only the marker file.
-- **A kept worktree is named** in the run output (a `kept` line with how to resume or remove
-  it).
+A failed attempt is gone unless you keep worktrees. A worktree still needed by a daemon stays until you stop it. A build variant still in use but older than 3 newer ones is recompiled.

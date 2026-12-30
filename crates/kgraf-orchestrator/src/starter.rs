@@ -18,7 +18,7 @@
 
 use crate::orchestrator::{Orchestrator, OrchestratorError, RunReport};
 use crate::readiness::ReadinessFailure;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use kgraf_core::RunId;
 use kgraf_schedule::{DisableReason, FailureClass, RunStartOutcome, RunStarter, ScheduleError};
 use std::collections::BTreeMap;
@@ -28,9 +28,8 @@ use std::sync::{Arc, Mutex};
 /// Builds an orchestrator per run (a run consumes its orchestrator) and checks
 /// readiness before one is built.
 ///
-/// This splits what used to be one `ready()` check into two,
-/// because they answer different questions and a schedule store must treat their
-/// failures differently:
+/// Readiness is two separate checks, because they answer different questions and a schedule store
+/// must treat their failures differently:
 /// - [`configured`](Self::configured) is whole-process: can this build run *any*
 ///   scheduled work at all (are routes even set up)? A caller (`SchedulerLoop`)
 ///   checks this once per tick, before claiming anything, so a build with nothing
@@ -92,10 +91,10 @@ impl ScheduledRuns {
     }
 
     /// The run id for an occurrence.
-    pub fn run_id(schedule_id: &str, due_at: DateTime<Utc>) -> RunId {
+    pub fn run_id(schedule_id: &str, due_at: Timestamp) -> RunId {
         RunId::new(crate::plan::sanitize_id(&format!(
             "sched-{schedule_id}-{}",
-            due_at.timestamp()
+            kgraf_schedule::instant::to_secs(due_at)
         )))
     }
 
@@ -139,7 +138,7 @@ impl RunStarter for ScheduledRuns {
     async fn start_run(
         &self,
         schedule_id: &str,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
     ) -> Result<RunStartOutcome, ScheduleError> {
         let Some(instruction) = self
             .instructions

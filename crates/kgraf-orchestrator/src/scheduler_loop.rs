@@ -14,12 +14,11 @@
 //!
 //! ## Steady state versus wake
 //!
-//! An earlier version of this module treated *every* tick as a "wake" evaluation:
-//! `Schedule::resolve_wake`'s policy (`Skip` or `RunOnceOnWake`) applied uniformly,
-//! which meant a `Skip`-policy schedule ticked continuously, right across its own due
-//! time, never fired at all - `resolve_wake` under `Skip` only ever returns a
-//! catch-up when something was *missed*, and a schedule ticked every few seconds is
-//! never missing anything at the moment it becomes due.
+//! Treating *every* tick as a "wake" evaluation: `Schedule::resolve_wake`'s policy (`Skip` or
+//! `RunOnceOnWake`) applied uniformly, which meant a `Skip`-policy schedule ticked continuously,
+//! right across its own due time, never fired at all - `resolve_wake` under `Skip` only ever
+//! returns a catch-up when something was *missed*, and a schedule ticked every few seconds is never
+//! missing anything at the moment it becomes due.
 //!
 //! This version keeps `Schedule::latest_occurrence_since` (policy-neutral: "the
 //! latest occurrence in this range, whatever the policy says to do about it") as the
@@ -42,14 +41,12 @@
 //!
 //! `ScheduleStore::tick_schedule` reads `last_seen`, lets this module decide what (if
 //! anything) is due, and - only if it decided to act - advances `last_seen` to
-//! exactly that occurrence and claims it, all inside one transaction. The previous
-//! design advanced `last_seen` to `now` unconditionally, before claiming, as a
-//! separate statement: a crash in between stranded the occurrence (nobody had
-//! claimed it, but `last_seen` already said it was accounted for) with no path back
-//! to it, and left `claim_occurrence`'s own lease-expiry reclaim logic unreachable,
-//! since nothing ever asked to claim that occurrence again. See `tick_schedule`'s own
-//! doc for the full argument, including the boundary race this same transaction
-//! closes.
+//! exactly that occurrence and claims it, all inside one transaction. Advancing `last_seen` to
+//! `now` unconditionally, before claiming, as a separate statement, would let a crash in between
+//! strand the occurrence (nobody had claimed it, but `last_seen` already says it is accounted for)
+//! with no path back to it, and leave `claim_occurrence`'s own lease-expiry reclaim logic
+//! unreachable, since nothing ever asked to claim that occurrence again. See `tick_schedule`'s own
+//! doc for the full argument, including the boundary race this same transaction closes.
 //!
 //! ## A schedule's first-ever evaluation is not "nothing missed"
 //!
@@ -64,7 +61,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use kgraf_core::RunId;
 use kgraf_schedule::{
@@ -88,14 +85,14 @@ pub struct TrackedSchedule {
     pub enabled: bool,
     /// When this schedule was added. Used as the fallback baseline for
     /// `last_seen` on this schedule's first-ever evaluation; see the module doc.
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 /// One claimed-but-not-yet-settled occurrence, kept until
 /// [`ScheduledRuns::take_finished`] reports it.
 struct Pending {
     schedule_id: String,
-    due_at: DateTime<Utc>,
+    due_at: Timestamp,
     claimant: String,
     generation: i64,
 }
@@ -108,7 +105,7 @@ pub enum TickEvent {
     /// An occurrence was claimed and handed to `ScheduledRuns`; it is running.
     Started {
         schedule_id: String,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
     },
     /// An occurrence whose previous claimant's lease had expired (a crash or a hang)
     /// was reclaimed and is running again ("each tick reclaim claimed rows whose
@@ -117,12 +114,12 @@ pub enum TickEvent {
     /// noticeable, not indistinguishable from ordinary firings).
     Reclaimed {
         schedule_id: String,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
     },
     /// A previously started occurrence finished successfully.
     Completed {
         schedule_id: String,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
     },
     /// An occurrence did not succeed: a readiness failure, a run failure, or a
     /// capacity refusal. `disabled` is `true` exactly when this failure disabled the
@@ -130,7 +127,7 @@ pub enum TickEvent {
     /// counting toward its consecutive-failure threshold.
     Failed {
         schedule_id: String,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
         detail: String,
         disabled: bool,
     },
@@ -144,10 +141,10 @@ pub enum TickEvent {
     ClockAnomaly { schedule_id: String, detail: String },
     /// This process cannot run any scheduled work at all right now - a desktop build with no route
     /// configuration yet, say. Reported once per enabled schedule without ever attempting to claim
-    /// its occurrence: the previous behavior claimed anyway and let the readiness failure disable
-    /// each schedule one at a time, which meant an environment fact unrelated to any one schedule's
-    /// own health permanently paused every schedule in the file, with no path back short of `kgraf
-    /// schedule enable` for each of them once the environment fact stopped being true.
+    /// its occurrence: claiming anyway would let the readiness failure disable each schedule one at
+    /// a time, so an environment fact unrelated to any one schedule's own health would permanently
+    /// pause every schedule in the file, with no path back short of `kgraf schedule enable` for
+    /// each of them once the environment fact stopped being true.
     NotRunnable { schedule_id: String, detail: String },
     /// A capacity refusal: the scheduler is over its
     /// own concurrency cap right now. Distinct from `Failed` because it is not one -
@@ -156,7 +153,7 @@ pub enum TickEvent {
     /// a later tick; `deferred_count` is how many times so far.
     Deferred {
         schedule_id: String,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
         detail: String,
         deferred_count: u32,
     },
@@ -167,7 +164,7 @@ pub enum TickEvent {
     /// abandoned.
     StartedAfterDeferral {
         schedule_id: String,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
         deferred_count: u32,
     },
     /// This instance's own lease on a still-
@@ -180,7 +177,7 @@ pub enum TickEvent {
     /// this instance's claim on it.
     LeaseLost {
         schedule_id: String,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
     },
     /// A capacity refusal, deferred past a
     /// reasonable bound (the on-time window under `MissedRunPolicy::Skip`, or a
@@ -190,18 +187,18 @@ pub enum TickEvent {
     /// all.
     Dropped {
         schedule_id: String,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
         detail: String,
     },
     /// The run id `start_run` actually
     /// started could not be recorded against its occurrence (a store error at
     /// exactly the wrong moment). The run itself is unaffected and keeps running;
     /// only this occurrence's spend attribution in `schedule list` is at risk of
-    /// being reported as unattributed rather than under its own schedule - visible,
-    /// rather than the previous version's silently ignored error.
+    /// being reported as unattributed rather than under its own schedule - visible, rather than a
+    /// silently ignored error.
     RunIdNotRecorded {
         schedule_id: String,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
         detail: String,
     },
 }
@@ -216,7 +213,7 @@ pub const DEFAULT_LEASE: Duration = Duration::from_secs(15 * 60);
 /// rather than "missed" - generous relative to any sane tick cadence (the
 /// desktop shell ticks every 20s; a caller with a coarser cadence should call
 /// [`SchedulerLoop::with_on_time_window`] with its own interval plus grace).
-pub const DEFAULT_ON_TIME_WINDOW: TimeDelta = TimeDelta::minutes(2);
+pub const DEFAULT_ON_TIME_WINDOW: SignedDuration = SignedDuration::from_mins(2);
 
 /// Default wall time between lease renewals inside one tick
 /// ([`SchedulerLoop::with_renew_every`]): a minute, far inside [`DEFAULT_LEASE`].
@@ -241,7 +238,7 @@ pub struct SchedulerLoop {
     starter: Arc<ScheduledRuns>,
     claimant: String,
     lease: Duration,
-    on_time_window: TimeDelta,
+    on_time_window: SignedDuration,
     /// Wall time between lease renewals inside one tick ([`Self::with_renew_every`]).
     renew_every: Duration,
     pending: BTreeMap<RunId, Pending>,
@@ -282,7 +279,7 @@ impl SchedulerLoop {
     /// Sets the on-time window. A caller ticking on a real interval should pass
     /// that interval plus some grace (a slow tick, GC pause, or similar must not be
     /// misread as "the app was closed").
-    pub fn with_on_time_window(mut self, window: TimeDelta) -> Self {
+    pub fn with_on_time_window(mut self, window: SignedDuration) -> Self {
         self.on_time_window = window;
         self
     }
@@ -300,16 +297,12 @@ impl SchedulerLoop {
     /// Never returns an error: a failure evaluating or starting *one* schedule (a
     /// pathological recurrence rule, a transient store error) becomes that
     /// schedule's own `TickEvent::Failed` and the tick continues with the rest.
-    /// The previous version used `?` throughout the per-schedule loop body, so one
+    /// With `?` throughout the per-schedule loop body, one
     /// bad schedule - a `croner` pattern whose backward search failed, a stale
-    /// pattern imported from an old format - silently starved every other schedule
+    /// pattern imported from an old format - would silently starve every other schedule
     /// in the same tick, forever, since the failing one is evaluated first every
     /// time.
-    pub async fn tick(
-        &mut self,
-        schedules: &[TrackedSchedule],
-        now: DateTime<Utc>,
-    ) -> Vec<TickEvent> {
+    pub async fn tick(&mut self, schedules: &[TrackedSchedule], now: Timestamp) -> Vec<TickEvent> {
         let mut events = self.drain_finished();
 
         // Heartbeat every still-pending run's lease before it can expire. A
@@ -360,8 +353,11 @@ impl SchedulerLoop {
                 }),
             }
             if renewed.elapsed() >= self.renew_every {
-                let elapsed = TimeDelta::from_std(started.elapsed()).unwrap_or(TimeDelta::zero());
-                events.extend(self.renew_pending_leases(now + elapsed));
+                let elapsed =
+                    SignedDuration::try_from(started.elapsed()).unwrap_or(SignedDuration::ZERO);
+                // Elapsed is seconds of a tick; only an instant at the end of the range
+                // could overflow, and then the tick start is the safe stand-in.
+                events.extend(self.renew_pending_leases(now.checked_add(elapsed).unwrap_or(now)));
                 renewed = std::time::Instant::now();
             }
         }
@@ -374,7 +370,7 @@ impl SchedulerLoop {
     async fn tick_one(
         &mut self,
         tracked: &TrackedSchedule,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<Vec<TickEvent>, ScheduleError> {
         let id = tracked.schedule.id.clone();
         let mut events = Vec::new();
@@ -399,7 +395,8 @@ impl SchedulerLoop {
             events.push(TickEvent::ClockAnomaly {
                 schedule_id: id.clone(),
                 detail: format!(
-                    "last_seen was ahead of {now}; clamped back (a forward clock jump?)"
+                    "last_seen was ahead of {}; clamped back (a forward clock jump?)",
+                    kgraf_schedule::instant::display_utc(now)
                 ),
             });
         }
@@ -429,7 +426,7 @@ impl SchedulerLoop {
             // window is a missed run: dropped, never run late.
             if expired.held_for_manual_run
                 && tracked.schedule.missed_run_policy == MissedRunPolicy::Skip
-                && now.signed_duration_since(expired.due_at) > self.on_time_window
+                && now.duration_since(expired.due_at) > self.on_time_window
             {
                 self.lock_store()
                     .drop_held_for_manual_run(&id, expired.due_at, now)?;
@@ -468,19 +465,19 @@ impl SchedulerLoop {
         }
 
         // On-time is judged from the occurrence's own due time, not from when
-        // this schedule was last ticked - a heartbeat-based measure (an earlier
-        // version of this module) reported "on time" for an occurrence that was
-        // actually missed by hours, as long as the loop itself had ticked recently.
+        // this schedule was last ticked - a heartbeat-based measure would report "on time" for an
+        // occurrence that was actually missed by hours, as long as the loop itself had ticked
+        // recently.
         let schedule = &tracked.schedule;
         let created_at = tracked.created_at;
         let policy = schedule.missed_run_policy;
         let on_time_window = self.on_time_window;
-        let decide = move |last_seen: Option<DateTime<Utc>>| -> Result<Option<(DateTime<Utc>, bool)>, ScheduleError> {
+        let decide = move |last_seen: Option<Timestamp>| -> Result<Option<(Timestamp, bool)>, ScheduleError> {
             let baseline = last_seen.unwrap_or(created_at);
             let Some(due) = schedule.latest_occurrence_since(baseline, now)? else {
                 return Ok(None);
             };
-            let on_time = now.signed_duration_since(due) <= on_time_window;
+            let on_time = now.duration_since(due) <= on_time_window;
             let should_claim = on_time || policy == MissedRunPolicy::RunOnceOnWake;
             Ok(Some((due, should_claim)))
         };
@@ -517,11 +514,11 @@ impl SchedulerLoop {
     async fn start_and_track(
         &mut self,
         tracked: &TrackedSchedule,
-        due: DateTime<Utc>,
+        due: Timestamp,
         generation: i64,
         found_via_expired_scan: bool,
         deferred_count: u32,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<Vec<TickEvent>, ScheduleError> {
         let schedule_id = tracked.schedule.id.as_str();
         let is_reclaim = found_via_expired_scan || generation > 1;
@@ -660,10 +657,10 @@ impl SchedulerLoop {
     fn decide_deferral(
         &self,
         tracked: &TrackedSchedule,
-        due: DateTime<Utc>,
-        now: DateTime<Utc>,
+        due: Timestamp,
+        now: Timestamp,
     ) -> DeferralDecision {
-        let on_time = now.signed_duration_since(due) <= self.on_time_window;
+        let on_time = now.duration_since(due) <= self.on_time_window;
         if tracked.schedule.missed_run_policy == MissedRunPolicy::Skip && !on_time {
             return DeferralDecision::Drop;
         }
@@ -687,11 +684,11 @@ impl SchedulerLoop {
     /// `renew_lease` is itself fenced (claimant and generation must still match).
     ///
     /// **A renewal failure is never ignored.**
-    /// The first version silently dropped it, which hid a real defect: a suspend
+    /// Dropping it silently hides a real defect: a suspend
     /// longer than the lease (the desktop sleeping, the process paused) means the
     /// lease has *already* expired by the time this runs, so `renew_lease` itself
     /// refuses (its own fencing requires the lease not to have already lapsed) - and
-    /// with the error ignored, this instance's own still-live run looked abandoned to
+    /// with the error ignored, this instance's own still-live run looks abandoned to
     /// the very next `expired_claims` scan in the same tick, which reclaimed it and
     /// called `start_run` a *second* time for the same run id. The orchestrator's own
     /// run lease then refused that second start, and *that* refusal - not the real
@@ -710,7 +707,7 @@ impl SchedulerLoop {
     /// conflict, not just this instance's own lapsed lease - is the entry dropped
     /// from `self.pending` and a visible `TickEvent::LeaseLost` emitted: this
     /// occurrence's own eventual result is no longer this instance's to record.
-    fn renew_pending_leases(&mut self, now: DateTime<Utc>) -> Vec<TickEvent> {
+    fn renew_pending_leases(&mut self, now: Timestamp) -> Vec<TickEvent> {
         let mut events = Vec::new();
         let mut lost = Vec::new();
         let lease = self.lease;
@@ -760,15 +757,14 @@ impl SchedulerLoop {
     /// Releases every occurrence still genuinely pending after collecting whatever
     /// has already finished.
     ///
-    /// **Order matters.** The first version released every pending occurrence
-    /// without ever checking whether `ScheduledRuns` had already finished it: a run
-    /// that completed just before shutdown but had not yet been drained was released,
-    /// handed back as reclaimable, instead of recorded as `done`/`failed`, so its real,
-    /// already-known outcome was thrown away and replaced with "abandoned, reclaim
-    /// me". Draining first means only what is *still actually running* ever reaches
-    /// the release loop below.
+    /// **Order matters.** Releasing every pending occurrence without checking whether
+    /// `ScheduledRuns` had already finished it: would release a run that completed just before
+    /// shutdown but was not yet drained, handing it back as reclaimable instead of recording as
+    /// `done`/`failed`, so its real, already-known outcome was thrown away and replaced with
+    /// "abandoned, reclaim me". Draining first means only what is *still actually running* ever
+    /// reaches the release loop below.
     ///
-    /// **Status stays `claimed`.** The first version set `status = 'pending'`, which
+    /// **Status stays `claimed`.** Setting `status = 'pending'` would not work, since
     /// `expired_claims` (the only scan that ever looks for an abandoned-looking
     /// occurrence) never selects - it only looks at rows still `claimed`. A released
     /// occurrence was reachable by no future tick, on this instance or any other, at
@@ -780,7 +776,7 @@ impl SchedulerLoop {
     /// occurrence was released just means its own eventual `record_outcome` call is
     /// fenced off as stale (harmless: whoever reclaimed it in the meantime already
     /// owns it).
-    pub fn release_pending(&mut self, now: DateTime<Utc>) -> Vec<TickEvent> {
+    pub fn release_pending(&mut self, now: Timestamp) -> Vec<TickEvent> {
         let events = self.drain_finished();
         let store = self.lock_store();
         for pending in self.pending.values() {
@@ -800,7 +796,7 @@ impl SchedulerLoop {
     /// Whether `(schedule_id, due)` is one of this instance's own still-pending
     /// occurrences - used to keep the `expired_claims` scan from ever
     /// proposing this instance's own still-live run back to itself as abandoned.
-    fn is_pending(&self, schedule_id: &str, due: DateTime<Utc>) -> bool {
+    fn is_pending(&self, schedule_id: &str, due: Timestamp) -> bool {
         self.pending
             .values()
             .any(|p| p.schedule_id == schedule_id && p.due_at == due)
@@ -810,9 +806,9 @@ impl SchedulerLoop {
     /// records each outcome in the claim table, fenced by the `(claimant,
     /// generation)` pair recorded when it was claimed.
     ///
-    /// One run's settlement failing to record (a store error here used to drop
-    /// every *other* finished run still waiting in the same batch, via `?`) is now
-    /// its own visible `TickEvent::Failed` and the loop moves on to the rest.
+    /// One run's settlement failing to record (a `?` here would drop every *other* finished run
+    /// still waiting in the same batch) is its own visible `TickEvent::Failed` and the loop moves
+    /// on to the rest.
     fn drain_finished(&mut self) -> Vec<TickEvent> {
         let mut events = Vec::new();
         for (run_id, result) in self.starter.take_finished() {

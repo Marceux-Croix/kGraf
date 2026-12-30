@@ -227,16 +227,14 @@ pub fn describe(c: &Change) -> ActivityRow {
             // Decision 0064: a node presumed from the roadmap; an update records
             // that its source stopped listing it or that real work adopted it.
             let node = c.row_id.clone();
+            let name = presumed_name(&node);
             let text = match c.op {
-                ChangeOp::Insert => {
-                    let section = field(c, "section").unwrap_or("the roadmap");
-                    format!("presumed {node} from {section}")
-                }
+                ChangeOp::Insert => format!("lists {name}"),
                 ChangeOp::Update => match field(c, "adopted_by") {
-                    Some(by) => format!("{node} adopted by {by}"),
-                    None => format!("{node} no longer listed in its source"),
+                    Some(by) => format!("{name} adopted by {by}"),
+                    None => format!("{name} no longer listed in its source"),
                 },
-                ChangeOp::Delete => format!("removed presumed {node}"),
+                ChangeOp::Delete => format!("removed {name}"),
             };
             ("roadmap".to_owned(), text, Target::Work(node))
         }
@@ -253,6 +251,17 @@ pub fn describe(c: &Change) -> ActivityRow {
         text,
         target,
     }
+}
+
+/// The readable end of a presumed node's id: `next/order-refunds` from
+/// `presumed/roadmap/ROADMAP.md/item/next/order-refunds`, and the document's
+/// own name for its root node.
+fn presumed_name(id: &str) -> &str {
+    ["/item/", "/component/"]
+        .iter()
+        .find_map(|kind| id.split_once(kind).map(|(_, name)| name))
+        .or_else(|| id.splitn(3, '/').nth(2))
+        .unwrap_or(id)
 }
 
 /// The events the card shows: what agents, the plan and the
@@ -490,19 +499,44 @@ fn fault_row(f: &ChangeFault) -> ActivityRow {
 
 /// `HH:MM:SS` in local time.
 pub fn clock(ts_ms: i64) -> String {
-    use chrono::TimeZone;
-    chrono::Local
-        .timestamp_millis_opt(ts_ms)
-        .single()
-        .map_or_else(
-            || "--:--:--".to_owned(),
-            |t| t.format("%H:%M:%S").to_string(),
-        )
+    clock_in(ts_ms, &jiff::tz::TimeZone::system())
+}
+
+/// `HH:MM:SS` for `ts_ms` in the zone `tz`; `--:--:--` when out of range.
+fn clock_in(ts_ms: i64, tz: &jiff::tz::TimeZone) -> String {
+    jiff::Timestamp::from_millisecond(ts_ms).map_or_else(
+        |_| "--:--:--".to_owned(),
+        |t| {
+            t.to_zoned_datetime(tz.clone())
+                .strftime("%H:%M:%S")
+                .to_string()
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_formats_a_fixed_instant_as_pinned_hms() {
+        let utc = &jiff::tz::TimeZone::UTC;
+        assert_eq!(clock_in(1_700_000_000_000, utc), "22:13:20");
+        assert_eq!(clock_in(0, utc), "00:00:00");
+        assert_eq!(clock_in(1_700_000_000_999, utc), "22:13:20");
+        let minus5 = jiff::tz::offset(-5).to_time_zone();
+        assert_eq!(clock_in(1_700_000_000_000, &minus5), "17:13:20");
+        assert_eq!(clock_in(i64::MAX, utc), "--:--:--");
+    }
+
+    #[test]
+    fn a_roadmap_row_names_the_item_and_not_its_internal_id() {
+        assert_eq!(
+            presumed_name("presumed/roadmap/ROADMAP.md/item/next/order-refunds"),
+            "next/order-refunds"
+        );
+        assert_eq!(presumed_name("presumed/roadmap/ROADMAP.md"), "ROADMAP.md");
+    }
 
     fn change(table: &str, op: ChangeOp, row: &str, payload: serde_json::Value) -> Change {
         Change {

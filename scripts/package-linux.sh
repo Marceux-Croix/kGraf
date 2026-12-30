@@ -81,11 +81,10 @@ if [[ -z "$version" ]]; then
 fi
 
 # --- shared payload: binaries, desktop entry, icon, LICENSE/notices --------
-# LICENSE and THIRD_PARTY_NOTICES.md exist at the repository root but were never
-# actually staged into either Linux artifact. `share/doc/kgraf/` is the standard
-# location Debian packaging (and FHS generally) expects a package's own license/notices
-# text at, so the tarball uses the same layout for consistency even though it has no
-# package-manager convention of its own to satisfy.
+# Both Linux artifacts carry LICENSE and THIRD_PARTY_NOTICES.md. `share/doc/kgraf/` is the standard
+# location Debian packaging (and FHS generally) expects a package's own license/notices text at, so
+# the tarball uses the same layout for consistency even though it has no package-manager convention
+# of its own to satisfy.
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/share/applications" \
   "$STAGE_DIR/share/icons/hicolor/256x256/apps" \
@@ -201,7 +200,7 @@ deb_path="$DIST_DIR/kgraf_${version}_${deb_arch}.deb"
 dpkg-deb --build --root-owner-group "$deb_root" "$deb_path"
 echo "deb: $deb_path ($(du -h "$deb_path" | cut -f1))"
 
-# C3: verify LICENSE/THIRD_PARTY_NOTICES.md actually landed in both artifacts, not just
+# Verify LICENSE/THIRD_PARTY_NOTICES.md actually landed in both artifacts, not just
 # that the staging cp calls above did not error (dpkg-deb/tar could in principle drop an
 # empty-looking path some other way; check the built artifacts themselves).
 echo "==> Verifying LICENSE/THIRD_PARTY_NOTICES.md are present in both artifacts"
@@ -209,8 +208,7 @@ echo "==> Verifying LICENSE/THIRD_PARTY_NOTICES.md are present in both artifacts
 # `set -o pipefail` (this script's own shebang line), `grep -q`'s early exit on a
 # match can SIGPIPE the producer (`tar`/`dpkg-deb`) before it finishes writing, and
 # pipefail then reports the whole pipeline as failed on that SIGPIPE exit status even
-# though `grep` found the match -- a real, reproducible flake this exact pattern hit
-# in scripts/package-windows.sh's equivalent zip-listing check during this task.
+# though `grep` found the match, which makes the check flaky.
 TAR_LISTING="$(tar -tzf "$DIST_DIR/${tar_name}.tar.gz")"
 echo "$TAR_LISTING" | grep -q "share/doc/kgraf/LICENSE.txt" || {
   echo "tarball is missing share/doc/kgraf/LICENSE.txt" >&2

@@ -50,8 +50,7 @@
 //! schema mismatch, are both error lines, never a silent skip. All of it goes to the project's one
 //! text surface (the box, `orchestrator_box::Line`); the graph's own change-log rows carry
 //! everything that did write (0063's activity card already shows them), so nothing here duplicates
-//! that as a second list
-//!.
+//! that as a second list.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -370,7 +369,7 @@ impl PresumeWatcher {
     /// A notice from a failed read, shown only when its text differs from the
     /// last one shown: a forced retry that fails the same way
     /// again must not restate it, or it repeats every backoff step forever
-    /// (about 30 times an hour at the 120 s step - the bug this fixes).
+    /// (about 30 times an hour at the 120 s step).
     fn note_error(&mut self, n: PresumeNotice) {
         if self.last_error.as_deref() == Some(n.text.as_str()) {
             return;
@@ -738,9 +737,9 @@ mod tests {
         );
     }
 
-    /// A failed read (here, a schema mismatch that the fix keeps failing
-    /// forever on its own) is retried with backoff, not latched. This double
-    /// checks the mechanism directly rather than waiting out the real 5 s step.
+    /// A failed read (here, a schema mismatch that keeps failing forever on its own) is retried
+    /// with backoff, not latched. This double checks the mechanism directly rather than waiting out
+    /// the real 5 s step.
     #[test]
     fn a_failed_read_is_retried_not_latched() {
         let dir = tempfile::tempdir().expect("dir");

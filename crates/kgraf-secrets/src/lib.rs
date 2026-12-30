@@ -2,14 +2,12 @@
 //! the shell: worker transcripts (`.kgraf/runs/<run>/`, `kgraf-session::transcript`),
 //! run traces, agent-to-agent messages, and the ledger (decision 0071).
 //!
-//! **Two paths, not one.** An earlier version of
-//! this crate scrubbed pattern rules into everything, including the text a
-//! worker's model is shown. That corrupted real code: `generic-api-key`,
-//! ported without gitleaks' own entropy floor and allowlist, matched
-//! `stats.code_tokens = code_spent;` in 50 of this repository's own 651
-//! tracked files. A `read` tool's output feeding `apply_patch` context, or a
-//! full-file rewrite, would then write `[redacted:generic-api-key]` to disk in
-//! place of real source. There are now two independent scrub paths:
+//! **Two paths, not one.** Scrubbing pattern rules into everything, including the text a worker's
+//! model is shown, would corrupt what the model reads. That corrupted real code: `generic-api-key`,
+//! ported without gitleaks' own entropy floor and allowlist, matched `stats.code_tokens =
+//! code_spent;` in 50 of this repository's own 651 tracked files. A `read` tool's output feeding
+//! `apply_patch` context, or a full-file rewrite, would then write `[redacted:generic-api-key]` to
+//! disk in place of real source. There are now two independent scrub paths:
 //!
 //! - **Model-facing** ([`Scrubber::scrub_model_facing`]): the text a tool's
 //!   output or input puts in front of the model (`WorkerEvent::ToolCallFinished`'s
@@ -2416,9 +2414,8 @@ mod tests {
         );
     }
 
-    /// The persist path's false-positive regression: real lines that matched
-    /// under the earlier design (every one a `generic-api-key` hit). With the entropy gate and allowlist restored,
-    /// none of these lines redact.
+    /// The persist path's false-positive regression: real lines that match the `generic-api-key`
+    /// pattern on their own. With the entropy gate and allowlist, none of these lines redact.
     #[test]
     fn persist_path_false_positive_regression_list_stays_unchanged() {
         let s = fresh();
@@ -2532,9 +2529,8 @@ mod tests {
     }
 
     /// Any
-    /// `[redacted:` in ordinary text used to switch scrubbing off up to the
-    /// next `]`, so a string literal holding the marker prefix hid a real
-    /// token on the lines after it.
+    /// `[redacted:` in ordinary text must not switch scrubbing off up to the next `]`, or a string
+    /// literal holding the marker prefix would hide a real token on the lines after it.
     #[test]
     fn a_marker_prefix_in_source_text_does_not_hide_a_later_secret() {
         let s = fresh();
@@ -3172,8 +3168,8 @@ mod tests {
         assert!(!model.contains("abc123xyz9"), "{model}");
     }
 
-    /// C: the marker scan is linear. 1 MB of openers with no `;` used to take
-    /// over a second in release.
+    /// C: the marker scan is linear. A quadratic scan takes over a second in release on 1 MB of
+    /// openers with no `;`.
     #[test]
     fn a_megabyte_of_marker_openers_scans_fast() {
         let s = fresh();

@@ -48,7 +48,14 @@ use crate::error::WorkspaceError;
 use crate::git::{Git, WorktreeEntry};
 use kgraf_core::flock::HeldLock;
 
+mod keep_build;
+mod recycle;
+mod source_times;
 mod spare;
+mod tree_state;
+pub use keep_build::KeepBuild;
+pub use recycle::{BUILD_DIR, Reuse, workspace_build_dir};
+pub use source_times::SourcesMarked;
 pub use spare::{FreshReason, SpareClaim, SpareStatus};
 
 /// Prefix of every lock reason this crate writes. Orphan cleanup only touches
@@ -356,6 +363,10 @@ pub enum OrphanCause {
     /// A directory under the base with no worktree registration (crash between
     /// directory creation and registration, or a leftover scratch directory).
     Unregistered,
+    /// Found to remove (any of the causes above) but it could not be deleted,
+    /// even with write permission restored; it is left, and cleanup goes on
+    /// with the rest.
+    NotRemoved { reason: String },
 }
 
 /// The exclusive hold [`WorkspaceManager::quiesce`] took: while it lives, no
@@ -825,7 +836,14 @@ impl WorkspaceManager {
                 }
                 _ => None,
             };
-            self.purge(&entry.path)?;
+            // One worktree that will not go must not stop the rest, nor the
+            // start: it is said and left.
+            let cause = match self.purge(&entry.path) {
+                Ok(()) => cause,
+                Err(e) => OrphanCause::NotRemoved {
+                    reason: e.to_string(),
+                },
+            };
             removed.push(OrphanRemoval {
                 path: entry.path.clone(),
                 cause,
@@ -834,30 +852,23 @@ impl WorkspaceManager {
 
         let registered: HashSet<PathBuf> = self.list()?.into_iter().map(|e| e.path).collect();
         for dir in read_subdirs(&self.base)? {
-            if dir
-                .file_name()
-                .is_some_and(|n| n == SCRATCH || n == HOLDS || n == CHECKS)
-                || registered.contains(&dir)
+            if dir.file_name().is_some_and(|n| {
+                n == SCRATCH || n == HOLDS || n == CHECKS || n == crate::warm_pool::WARM_DIR
+            }) || registered.contains(&dir)
             {
                 continue;
             }
             self.check_not_foreign(&dir)?;
-            remove_dir_if_exists(&dir)?;
-            removed.push(OrphanRemoval {
-                path: dir,
-                cause: OrphanCause::Unregistered,
-            });
+            let cause = removal_cause(remove_leftover(&dir));
+            removed.push(OrphanRemoval { path: dir, cause });
         }
         for dir in read_subdirs(&self.base.join(SCRATCH))? {
             let Some(name) = dir.file_name() else {
                 continue;
             };
             if !registered.contains(&self.base.join(name)) {
-                remove_dir_if_exists(&dir)?;
-                removed.push(OrphanRemoval {
-                    path: dir,
-                    cause: OrphanCause::Unregistered,
-                });
+                let cause = removal_cause(remove_leftover(&dir));
+                removed.push(OrphanRemoval { path: dir, cause });
             }
         }
         // Check folders whose process has ended (a check cut short by a crash).
@@ -2783,6 +2794,26 @@ fn remove_dir_if_exists(path: &Path) -> Result<(), WorkspaceError> {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(WorkspaceError::io(path, e)),
+    }
+}
+
+/// Delete a leftover folder no live process uses (an orphan, an old scratch
+/// folder); absent is no error. A folder a worker left without write
+/// permission (a Go module cache does that) is still deleted:
+/// [`crate::build_folder::remove_tree`] gives folders their permission back,
+/// never through a link. A live worktree's removal keeps the plain delete,
+/// which reports such a folder instead.
+fn remove_leftover(path: &Path) -> Result<(), WorkspaceError> {
+    crate::build_folder::remove_tree(path).map_err(|e| WorkspaceError::io(path, e))
+}
+
+/// The cause startup cleanup records for an unregistered folder.
+fn removal_cause(removed: Result<(), WorkspaceError>) -> OrphanCause {
+    match removed {
+        Ok(()) => OrphanCause::Unregistered,
+        Err(e) => OrphanCause::NotRemoved {
+            reason: e.to_string(),
+        },
     }
 }
 

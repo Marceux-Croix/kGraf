@@ -46,7 +46,7 @@
 //! Written new, with the search recorded in each module: work-block sizing from the
 //! ledger, the plan and grounding prompts, the loop-shape detector, the run store.
 //! Durable step replay was evaluated against `duroxide` 0.1.30 (MIT,
-//! microsoft/duroxide, read 2026-09-26) as the roadmap asks, and not taken:
+//! microsoft/duroxide), and not taken:
 //! - its SQLite provider is `sqlx` 0.8 with `libsqlite3-sys` bundled and
 //!   `native-tls`; the workspace links SQLite through `rusqlite` and uses rustls,
 //!   and two crates linking `sqlite3` at different versions do not build together;
@@ -66,6 +66,7 @@ mod asks;
 mod box_port;
 pub mod cache_report;
 mod call_intent;
+mod chain_record;
 mod challenge;
 mod challenge_tool;
 mod check_history;
@@ -73,6 +74,7 @@ mod check_runner;
 mod checks;
 mod clock;
 pub mod cluster_cap;
+pub mod consult;
 mod consumer_tests;
 mod coordination;
 pub mod delta;
@@ -81,9 +83,14 @@ pub mod delta_stream;
 mod delta_stream_tests;
 pub mod demand;
 mod derive_interface;
+mod diag_codes;
 pub mod direct_change;
 mod direct_report_refusal;
+pub mod disk_admission;
+#[cfg(test)]
+mod disk_admission_tests;
 mod envelope;
+pub mod failpoints;
 mod gates;
 mod guards;
 mod handback_fit;
@@ -95,6 +102,7 @@ mod interface_test;
 pub mod land_flow;
 pub mod land_record;
 pub mod land_suggest;
+pub mod late_notices;
 pub mod latency;
 pub mod line_route;
 pub mod local_priority;
@@ -103,6 +111,7 @@ pub mod local_priority_ratio;
 mod message_tool;
 pub mod model_kinds;
 pub mod occupancy;
+pub mod occupancy_gate;
 mod orchestrator;
 mod outside_error;
 mod own_check;
@@ -112,6 +121,8 @@ mod plan;
 mod plan_chain;
 mod plan_repo;
 // Whether a repository refusal of a change's plan is its streamed contract's doing.
+mod attempt_drain;
+mod limit_overrun;
 mod plan_repo_cause;
 mod plan_shapes;
 mod plan_stream;
@@ -122,6 +133,7 @@ mod planner_budget;
 pub mod planner_context;
 mod port;
 mod question_route;
+mod rate_limit_snapshots;
 mod readiness;
 mod reports;
 mod review_desk;
@@ -218,6 +230,7 @@ pub use interface_review::{
     RoutedInterfaceReviewer,
 };
 pub use interface_test::InterfaceTest;
+pub use late_notices::{LateNoticeSlot, LateNotices};
 pub use model_kinds::ModelKindCalls;
 pub use orchestrator::sessions::{
     AnswerOutput, AnswerRequest, ConnectionRequest, ConnectionVerdict, JudgeOutput, JudgeRequest,

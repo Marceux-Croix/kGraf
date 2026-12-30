@@ -28,17 +28,14 @@
 //!   [`MAX_SHORTFALL_REDISPATCHES`] times; a grant that did not help, or a
 //!   second `instructions` report, holds it. Under Orchestrator decides these
 //!   are the orchestrator's refusals: it never asks the user.
-//! - **Grounded in the refusal record** (amended 2026-10-01). A permission
-//!   report is resolved against the calls a policy actually refused this
-//!   worker ([`ground`], reading the run's [`RefusalDirectory`]); the
-//!   worker's `need` only picks among them, or names one when it is a single
-//!   clean token. A report nothing refused, or one naming several refused
-//!   subjects, is answered to the worker, which keeps working: nothing is
-//!   granted or held. So is a path the contract may already write, and a
-//!   path another contract owns (disjoint writes, in every mode). A worker
-//!   answered [`MAX_ANSWERED_SHORTFALLS`] times that reports again ends as
-//!   stuck. A user deny or ask rule the grant would meet again holds or asks
-//!   in every mode, Bypass included.
+//! - **Grounded in the refusal record**. A permission report is resolved against the calls a
+//!   policy actually refused this worker ([`ground`], reading the run's [`RefusalDirectory`]); the
+//!   worker's `need` only picks among them, or names one when it is a single clean token. A report
+//!   nothing refused, or one naming several refused subjects, is answered to the worker, which
+//!   keeps working: nothing is granted or held. So is a path the contract may already write, and a
+//!   path another contract owns (disjoint writes, in every mode). A worker answered
+//!   [`MAX_ANSWERED_SHORTFALLS`] times that reports again ends as stuck. A user deny or ask rule
+//!   the grant would meet again holds or asks in every mode, Bypass included.
 //!
 //! ```text
 //!   report(permission) --ground--> nothing refused | ambiguous --> answered (worker continues)
@@ -165,8 +162,7 @@ pub enum Grant {
     Program(String),
     /// Every program one command runs that still lacks a grant, the one
     /// the report named first (`curl`, `env` for `env curl x`): a grant of
-    /// one of them alone would leave the command refused (decision 0094,
-    /// amended 2026-10-06).
+    /// one of them alone would leave the command refused (decision 0094).
     Programs(Vec<String>),
     Path(String),
 }
@@ -345,7 +341,7 @@ pub enum Grounding {
 /// ran to scope command: both name what was refused.
 fn subjects_of(scope: RequestScope, c: &RefusedCall) -> Vec<String> {
     // A command that runs several programs offers each one a grant must
-    // name (decision 0094, amended 2026-10-06): a worker refused `env curl
+    // name (decision 0094): a worker refused `env curl
     // x` may name `curl` or `env`.
     let mut out: Vec<String> = subject_of(scope, c).into_iter().collect();
     if scope == RequestScope::Command && c.tool == "shell" && c.path.is_none() {
@@ -895,7 +891,7 @@ pub fn decide(
 /// `with`: for a command report, the other programs the refused command
 /// runs ([`Grounding::Refused`]); the grant names each of them that the
 /// contract and the mode do not already grant, with `need`, so the command
-/// runs on the next attempt (decision 0094, amended 2026-10-06).
+/// runs on the next attempt (decision 0094).
 #[allow(clippy::too_many_arguments)]
 pub fn decide_in_plan(
     kind: ShortfallKind,
@@ -1260,7 +1256,7 @@ pub fn own_check_counts(contract: &OpenContract, by: &str) -> bool {
 }
 
 /// What an accepted attempt's check and its worker's refusals say about it
-/// (decision 0093 point 8, amended 2026-10-05).
+/// (decision 0093 point 8).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AcceptedStanding {
     /// Why kGraf could not confirm the work, if it could not: reported as
@@ -1552,7 +1548,7 @@ fn restriction_answer(tool: &str, refusal: &str, record: &RefusalRecord) -> Grou
 }
 
 /// The held reason for a permission report grounded in a refused package
-/// download (decision 0087, amended 2026-10-09): the command policy refuses
+/// download (decision 0087): the command policy refuses
 /// it whatever is granted, so the contract is held with the refusal, which
 /// says what allows the work, instead of being granted `program`.
 pub fn package_fetch_hold(program: &str, refusal: &str) -> String {
@@ -3018,8 +3014,8 @@ mod tests {
 
     /// A vacuous check is unverified, with an unretried refusal in its
     /// reason; a real check that passed is verified, and an unretried
-    /// refusal beside it is a notice, never dropped (decision 0093, amended
-    /// 2026-10-05). The shape seen in a real run: a worker refused
+    /// refusal beside it is a notice, never dropped (decision 0093). A shape that occurs:
+    /// a worker refused
     /// `grep` of its own edit ran `cargo test`, which passed, and the
     /// contract was reported unverified.
     #[test]

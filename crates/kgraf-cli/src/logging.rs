@@ -49,6 +49,25 @@ pub enum LogFilterError {
     Builtin(String),
 }
 
+kgraf_diag::impl_diag_code!(LogFilterError, "kgraf-cli", {
+    Invalid => "KG-1001",
+    Builtin => "KG-1002",
+});
+
+#[cfg(test)]
+mod diag_code_tests_log_filter_error {
+    use super::*;
+
+    /// Every code the enum names is a glossary entry of this crate.
+    #[test]
+    fn every_log_filter_error_code_is_a_glossary_entry_of_kgraf_cli() {
+        assert_eq!(
+            kgraf_diag::unlisted_codes(LogFilterError::DIAG_CODES, "kgraf-cli"),
+            Vec::<String>::new()
+        );
+    }
+}
+
 /// The user's filter, the lock, and the user directives that have no effect.
 pub struct LogFilter {
     user: EnvFilter,

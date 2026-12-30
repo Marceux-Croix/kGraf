@@ -45,7 +45,7 @@ pub enum ShellError {
     /// The project's state could not be moved from its former name
     /// (`.haustoria`, decision 0062), or both names exist.
     #[error("the project's state directory: {0:#}")]
-    StateMigration(#[source] kgraf_host::Error),
+    StateMigration(#[source] Box<kgraf_host::Error>),
 
     #[error("settings file {path}: {source}")]
     Io {
@@ -54,45 +54,40 @@ pub enum ShellError {
     },
 }
 
-impl kgraf_diag::DiagCode for ShellError {
-    fn diag_code(&self) -> &'static str {
-        match self {
-            ShellError::NoAdapter { .. } => "KG-0901",
-            ShellError::Config(_) => "KG-0902",
-            _ => kgraf_diag::catch_all_for("kgraf-shell").code,
-        }
-    }
-
-    fn diag_component(&self) -> &'static str {
-        "kgraf-shell"
-    }
-}
+// One code per variant, no catch-all arm: a new variant must get a code to build.
+kgraf_diag::impl_diag_code!(ShellError, "kgraf-shell", {
+    NoAdapter => "KG-0901",
+    Config => "KG-0902",
+    CompactionOutOfRange => "KG-0903",
+    CapOutOfRange => "KG-0904",
+    Icon => "KG-0905",
+    Tray => "KG-0906",
+    Window => "KG-0907",
+    StateMigration => "KG-0908",
+    Io => "KG-0909",
+});
 
 #[cfg(test)]
 mod diag_code_tests {
     use super::*;
     use kgraf_diag::DiagCode;
 
-    /// Every `diag_code` branch resolves to a real glossary entry. One instance per named branch,
-    /// plus one unnamed variant for the catch-all.
+    /// Every variant has its own code, and each is a kgraf-shell glossary entry.
     #[test]
-    fn every_diag_code_branch_names_a_real_glossary_entry() {
-        let instances: Vec<ShellError> = vec![
-            ShellError::NoAdapter {
-                policy: AdapterPolicy::SoftwareOnly,
-                seen: "x".into(),
-                hint: "x",
-            },
-            ShellError::Config("x".into()),
-            // Not named in `diag_code`'s match: exercises the catch-all arm.
-            ShellError::Icon("x".into()),
-        ];
-        for e in &instances {
-            let code = e.diag_code();
-            assert!(
-                kgraf_diag::GLOSSARY.iter().any(|spec| spec.code == code),
-                "{e:?} names code {code}, which is not in kgraf_diag::GLOSSARY"
-            );
+    fn every_shell_error_variant_has_its_own_glossary_code() {
+        assert_eq!(
+            kgraf_diag::unlisted_codes(ShellError::DIAG_CODES, "kgraf-shell"),
+            Vec::<String>::new()
+        );
+        let mut seen = std::collections::HashSet::new();
+        for code in ShellError::DIAG_CODES {
+            assert!(seen.insert(*code), "{code} is used by two variants");
         }
+        assert_eq!(ShellError::Icon("x".into()).diag_code(), "KG-0905");
+        assert_eq!(
+            ShellError::CompactionOutOfRange { percent: 1 }.diag_code(),
+            "KG-0903"
+        );
+        assert_eq!(ShellError::Tray("x".into()).diag_component(), "kgraf-shell");
     }
 }

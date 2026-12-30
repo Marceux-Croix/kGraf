@@ -160,8 +160,7 @@ impl BuildAllowlist {
     /// What a project that does not configure one gets: the five cargo
     /// commands and every other language's build and test commands
     /// ([`ToolCommand`]), each under its argument rules. A project in any
-    /// supported language can build and test its own work (decision 0084,
-    /// amended 2026-10-06).
+    /// supported language can build and test its own work (decision 0084).
     pub fn standard() -> Self {
         ToolCommand::ALL
             .into_iter()
@@ -1106,7 +1105,7 @@ mod tests {
         }
     }
 
-    /// Decision 0084, amended 2026-10-06: the default list runs every
+    /// Decision 0084: the default list runs every
     /// language's build and test commands under their rules; the cargo-only
     /// list, the old default, runs none of them unasked.
     #[test]

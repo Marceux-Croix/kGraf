@@ -615,7 +615,7 @@ fn the_output_cap_scales_with_the_contracts_named() {
     assert_eq!(output_cap(&r, &c), 3 * DELTA_TOKENS_PER_CONTRACT);
 }
 
-/// Acceptance 8: the held-plan re-plan bound counts per change. Applying a
+/// The held-plan re-plan bound counts per change. Applying a
 /// change sets the base to the re-plans taken so far.
 #[test]
 fn the_replan_bound_counts_from_the_newest_change() {
@@ -860,4 +860,11 @@ fn a_check_is_dropped_with_own_checks_off() {
     apply(&mut copy, &p, "r1", false, 1);
     assert_eq!(copy.plan_specs["d1.x"].check, None);
     assert!(copy.contract("d1.x").expect("x").contract_checks.is_empty());
+}
+
+#[test]
+fn a_change_names_its_added_ids_with_its_number() {
+    assert_eq!(change_prefix(3), "d3.");
+    assert_eq!(change_id(3, "build"), "d3.build");
+    assert!(change_id(12, "x").starts_with(&change_prefix(12)));
 }

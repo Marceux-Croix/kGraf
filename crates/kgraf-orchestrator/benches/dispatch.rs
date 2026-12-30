@@ -30,7 +30,7 @@
 //!
 //! `memory_ledger` isolates the orchestrator's own cost; `disk_ledger` is the
 //! shipped configuration, whose `synchronous = FULL` commits dominate and vary by
-//! about 2x run to run. Budgets are the medians measured on 2026-09-26 (Apple
+//! about 2x run to run. Budgets are the medians measured (Apple
 //! silicon, release profile) with headroom of about 2.5x.
 //! Run: `cargo bench -p kgraf-orchestrator --bench dispatch`.
 
@@ -52,7 +52,7 @@ use support::*;
 const CONTRACTS: usize = 48;
 const HELD: usize = 256;
 
-/// Measured medians on 2026-09-26: first dispatch 816 us (memory ledger) and
+/// Measured medians: first dispatch 816 us (memory ledger) and
 /// 1.70 ms (disk ledger); throughput 401 us and 752 us per contract with 256
 /// leases held; restart to resume 4.67 ms. Budgets are those times 2.5,
 /// rounded up.
@@ -71,9 +71,9 @@ const BUDGETS: &[(&str, Duration)] = &[
         "restart_to_resume/disk_ledger",
         Duration::from_micros(12_000),
     ),
-    // Measured 2026-09-28 (Apple silicon, release): one loop pass 19.5 us and
-    // a direct note 4.24 ms with 48 live sessions; the earlier uncached re-check's
-    // store reads alone took 6.06 ms per pass. Budgets are 2.5x, rounded up.
+    // Measured (Apple silicon, release): one loop pass 19.5 us and
+    // a direct note 4.24 ms with 48 live sessions; an uncached re-check's store reads alone take
+    // 6.06 ms per pass. Budgets are 2.5x, rounded up.
     ("sessions/status_48_live", Duration::from_micros(50)),
     ("sessions/note_48_live", Duration::from_micros(11_000)),
 ];

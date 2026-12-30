@@ -1,40 +1,59 @@
 # Model support: what is verified and what is not
 
-kGraf reaches models through **routes**. A route is one catalog entry: one vendor, one wire
-(the request and response format), one address. This page lists every route and model kind
-that the code builds, and says which ones have exchanged a real request and response with the
-real service.
+This page is for anyone choosing a model to run with kGraf, the tool that runs AI coding
+workers on your code. It tells you which connections have worked against the real service, which
+have not been tried, and what is known to go wrong.
 
-Read it before you pick a route for work that matters. A route marked BUILT, UNTESTED has
-passed tests against recorded replies only. It may fail on its first live call.
+A **route** is one way to reach a model: one vendor, one request format (the **wire**) and one
+address. You name a route as `--route <route id>:<model name>`. Setup and commands are in the
+[usage guide](USAGE.md).
 
-## How the catalog agrees with this page
+## The short version
 
-- `kgraf providers` prints a confidence word for each route (`verified`, `documented`,
-  `unverified`). A generative route is `verified` there only where the table below marks
-  it VERIFIED. The test `the_catalog_confidence_matches_the_recorded_live_exchanges` in
-  `kgraf-fleet` fails if the catalog and the table disagree.
-- A route moves to VERIFIED by one recorded live exchange. [CONTRIBUTING.md](../CONTRIBUTING.md)
-  gives the steps.
+- **Verified for orchestrator and worker models** (the orchestrator plans the work; workers do it): `anthropic`, `openai`, `kimi-anthropic`, `kimi`,
+  `ollama`.
+- **Verified for embeddings:** `openai`.
+- **Everything else is built and untested.** It passes tests against recorded replies only and
+  may fail on its first live call.
+- Verified means one real exchange was recorded. It does not cover every model or feature on
+  that route.
+- `kgraf providers` shows the confidence of each route. `kgraf providers --verified-only`
+  lists the verified ones.
+
+## What the statuses mean
+
+**VERIFIED.** One request and one response were exchanged with the real service, through the
+same code a run uses, and recorded: the request, the reply, the model the service named, the
+token usage it reported, and the matching entry in the **ledger** (kGraf's local record of
+every model call). It does not cover other models on the route, features the record does not
+name (streaming, caching, reasoning summaries) or later code changes.
+
+**BUILT, UNTESTED.** The code for the route exists. Its tests use replies written from the
+vendor's documentation or copied from the vendor's source. Such a test repeats the assumption
+the code was written from, so it cannot show that the service answers that way.
+
+On the first live call of an untested route, check the recorded token usage. Services have been
+seen to accept a setting and ignore it with a success reply, to replace a model name without
+saying so, and to report usage in a shape that differs from their documentation. kGraf refuses
+some of these cases (a different model name in the reply, missing usage). The ledger then has no
+settled cost for that call. `kgraf unreconciled` lists such calls, and
+`kgraf unreconciled resolve <call-id>` closes one with your provider's figures.
 
 ## Model kinds
 
-A route serves one or more **model kinds** (decision
-[0089](decisions/0089-models-of-every-kind-are-routes.md)).
+A route serves one or more **model kinds**. It serves a kind other than generative only where
+the vendor documents that endpoint at the route's address.
 
 | Kind | What it returns |
 |---|---|
-| generative | Prose and tool calls. Runs workers and the planner. |
-| typed-decision | A value inside a declared answer space, with a probability. |
+| generative | Text and tool calls. Runs the orchestrator and the workers. |
+| typed-decision | One value from a set of allowed answers, with a probability. |
 | embedding | One vector per text. |
 | rerank | A relevance score for each document against a query. |
 
-A route with no claim for a kind does not serve it. A route serves a non-generative kind only
-where the vendor documents that endpoint at the route's address.
+## Verified routes
 
-## The table
-
-Rows are grouped by kind. "Wire" is the request format. Dates are UTC.
+Dates are UTC.
 
 | Kind | Route id | Vendor | Wire | Status |
 |---|---|---|---|---|
@@ -43,6 +62,12 @@ Rows are grouped by kind. "Wire" is the request format. Dates are UTC.
 | generative | `kimi-anthropic` | Moonshot (Kimi) | `anthropic-messages` | VERIFIED, recorded live exchange, 2026-09-26 |
 | generative | `kimi` | Moonshot (Kimi) | `openai-chat-completions` | VERIFIED, recorded live exchange, 2026-09-26 |
 | generative | `ollama` | Local (Ollama) | `openai-chat-completions` | VERIFIED, recorded live exchange, 2026-09-28 |
+| embedding | `openai` | OpenAI | OpenAI `/embeddings` | VERIFIED, recorded live exchange, 2026-09-29 |
+
+## Built and untested routes
+
+| Kind | Route id | Vendor | Wire | Status |
+|---|---|---|---|---|
 | generative | `deepseek` | DeepSeek | `openai-chat-completions` | BUILT, UNTESTED |
 | generative | `kimi-code` | Moonshot (Kimi Code subscription) | `openai-chat-completions` | BUILT, UNTESTED |
 | generative | `zai` | z.ai (GLM) | `openai-chat-completions` | BUILT, UNTESTED |
@@ -59,7 +84,6 @@ Rows are grouped by kind. "Wire" is the request format. Dates are UTC.
 | generative | `meta` | Meta (Meta Model API) | `openai-responses` | BUILT, UNTESTED |
 | generative | `together` | Together (Llama hosting) | `openai-chat-completions` | BUILT, UNTESTED |
 | generative | `llama-cpp` | Local (llama.cpp server) | `openai-chat-completions` | BUILT, UNTESTED |
-| embedding | `openai` | OpenAI | OpenAI `/embeddings` | VERIFIED, recorded live exchange, 2026-09-29 |
 | embedding | `google` | Google (Gemini, OpenAI-compatible layer) | OpenAI `/embeddings` | BUILT, UNTESTED |
 | embedding | `ollama` | Local (Ollama) | Ollama native `/api/embed` | BUILT, UNTESTED |
 | embedding | `llama-cpp` | Local (llama.cpp server) | OpenAI `/embeddings` | BUILT, UNTESTED |
@@ -71,166 +95,143 @@ Rows are grouped by kind. "Wire" is the request format. Dates are UTC.
 | rerank | `tei` | Local (Text Embeddings Inference) | TEI native `/rerank` | BUILT, UNTESTED |
 | typed-decision | `systemone` | Local (`systemone` server) | `systemone` (`/v1/systemone`) | BUILT, UNTESTED |
 
-Count by status: 6 VERIFIED (5 generative, 1 embedding) and 26 BUILT, UNTESTED (16
-generative, 6 embedding, 3 rerank, 1 typed-decision).
+## Notes on single routes
 
-Notes on single rows:
-
-- `openai` embedding: one call of one text. Request batching, the vector-width check and
-  per-model rate-limit header recording were added after it. Recorded replies test those.
-- Rate-limit answers (hosted wires with an HTTP status): an adapter reads `retry-after-ms`, or
-  `retry-after` in seconds, from a failed response (capped at 24 hours; an HTTP-date, a negative
-  or a non-numeric value is not read), and the failed call keeps it with the HTTP status on its
-  ledger row (`http_status`, `retry_after_ms`), beside the time the call waited for a rate-limit
-  slot (`queued_ms`). The per-route limits the OpenAI-style and Anthropic-style header readers
-  record are unchanged by it. Tested against recorded headers and a stub vendor; no route's
-  status above changed, since none was re-verified live for this.
-- `anthropic`: plain call, streamed call, tool round trip, prompt caching (cold write, then
-  warm read), rate-limit headers, and a note injected after tool results all passed.
-- `ollama`: the first exchange used `qwen2.5-coder:7b`, which returned its tool call as plain
-  text (see "Known limits"). Later streamed and buffered calls with `qwen3.6:35b` are recorded
-  in `crates/kgraf-provider-openai/tests/fixtures/`. The adapter keeps the thinking text Ollama
-  sends as `reasoning` and records `cached_tokens` as cache reads.
-- `systemone`: a local server that answers with a value from a declared set. The route has no
-  live exchange. The client talked to a real server once, in a probe recorded under decision
-  [0045](decisions/0045-the-local-decider-loses-to-the-frontier-and-the-seam-stays.md). That does
-  not verify the route.
-- `kimi-code`, `zai`, `qwen`, `grok-chat`, `meta`, `together`: the catalog and the record
-  agree. Nobody has run them.
-- `kimi`: Moonshot refuses a tool whose schema has a node with no `type`. kGraf checks its
-  own tools for this. A tool from an MCP server keeps the server's schema, so such a tool
-  fails the call with a message that names the refusal.
+- `openai` embedding: the recorded exchange is one call with one text. Request batching, the
+  vector width check and the recording of rate-limit headers are tested with recorded replies.
+- `anthropic`: the recorded exchange covers a plain call, a streamed call, a tool round trip,
+  prompt caching (a cache write, then a cache read), rate-limit headers, and a note added after
+  tool results.
+- `ollama`: recorded with `qwen2.5-coder:7b` and `qwen3.6:35b`. kGraf keeps the thinking text
+  Ollama sends and records cached tokens as cache reads. See [Known limits](#known-limits).
+- `kimi`: Moonshot refuses a tool whose schema has a node with no `type`. kGraf checks its own
+  tools for this. A tool from an MCP (Model Context Protocol) server keeps that server's
+  schema, so such a tool fails the call with a message that names the refusal.
+- `systemone`: a local server that answers with a value from a declared set. With `--plan auto`, one
+  short model call, the **triage** call, decides whether a request needs a full plan. The option
+  `--consult triage=systemone:<model>` also asks `systemone` the same question. kGraf records its
+  answer and never acts on it. That path is tested against a stand-in server only.
+- Rate limits, all hosted routes: from a failed response, kGraf reads `retry-after-ms`, or
+  `retry-after` in seconds (up to 24 hours; other forms are ignored), and stores it with the
+  HTTP status in the ledger. This is tested against recorded headers only.
 
 ## Streamed calls
 
-The orchestrator streams its first plan call (so the first contract can start while the plan
-arrives) only on a route with a recorded live streamed exchange. On any other route the plan
-call is a complete call, and the run's trace says so. A route joins this table only with its
-recorded exchange. The test `the_code_list_and_the_document_table_agree` in `kgraf-provider`
-fails if this table and `streamed_routes.rs` disagree.
+kGraf can stream the orchestrator's first planning call, so that work starts while the plan is
+still arriving. It does this only on a route with a recorded live streamed exchange. On any other route the plan arrives as
+one complete reply, and the run's trace (its log of events) says so.
 
 | Route id | Streamed exchange |
 |---|---|
 | `anthropic` | Streamed call, recorded live exchange, 2026-09-28 |
 | `ollama` | Streamed calls with `qwen3.6:35b`, recorded in `crates/kgraf-provider-openai/tests/fixtures/` |
 
-The table names a route id at its catalog endpoint, not any server. The recorded exchange is with
-Ollama itself, and a server that does not send the usage chunk at the end of a stream is not covered
-by it. So when `KGRAF_OLLAMA_BASE_URL` (or a local endpoint set in the app) moves the `ollama` route
-to another server, the plan call does not stream: it is one complete call, as for a route with no
-record.
-
-## What the statuses mean
-
-### VERIFIED
-
-One request and one response were exchanged with the real service, through the adapter as a
-run builds it, and the exchange was recorded. The record shows the request, the reply, the
-model the service named, the raw usage the service reported, and the ledger row settled.
-
-VERIFIED covers what the record shows. It does not cover other models on the same route, other
-features of the route (streaming, caching, reasoning summaries) that the record does not
-name, or later code changes. The row notes say where a record is narrow.
-
-### BUILT, UNTESTED
-
-The adapter exists. Its tests use replies written from the vendor's documentation or copied
-from the vendor's source. A mock repeats the assumption the adapter was written from, so
-these tests cannot show that the service answers the way the documentation says.
-
-Expect to check the raw usage the route records on the first live call. Three failure kinds
-have been found on other routes: a field accepted and ignored with HTTP 200, a model name
-silently replaced, and a usage shape that differs from the documentation. kGraf refuses
-some of these before or after the call (model echo check, missing usage), and the call then
-stays open in the ledger until you settle it with `kgraf unreconciled`.
+The `ollama` record was made with Ollama itself. If `KGRAF_OLLAMA_BASE_URL` (or a local address
+set in the desktop app) points the route at another server, the plan call does not stream.
 
 ## Known limits
 
-Each item is a documented limit of a route that has no live exchange, unless it says
+Each limit comes from documentation or code and has no live confirmation, unless it says
 otherwise.
 
-- **A buffered generative call waits for its whole answer** (every generative route). The
-  time bound is the larger of the route's timeout and the output cap at 20 tokens per
-  second (3,200 seconds at a 64,000-token cap). No live call has waited this long.
-- **Google embeddings truncate silently** (`google`, embedding). Keep each text within the
-  model's limit. Decision [0089](decisions/0089-models-of-every-kind-are-routes.md).
-- **Google's OpenAI-compatible layer ignores unsupported parameters** (`google`,
-  generative). Treat a capability there as not honored until a live call proves it.
-  Decision [0090](decisions/0090-google-adapters.md).
-- **Vertex schema and name questions are open** (`vertex-gemini`, `vertex-anthropic`). The
-  tool-schema conversion, the 64-character function-name limit and the model echo come from
-  the documentation. A live call has to confirm them.
-- **Bedrock does not name the model** (`bedrock`). The echo check has nothing to compare.
-  Decision [0091](decisions/0091-bedrock-converse-adapter.md).
-- **Azure supports only the `api-key` header** (`azure-openai`, `azure-openai-responses`).
-  Entra ID, sovereign clouds, Foundry project hosts, auto-updating deployments and
-  model-router deployments do not work. Decision
-  [0092](decisions/0092-azure-openai-transport.md).
-- **Cohere rerank is not supported.** It bills in search units, which the token ledger
-  cannot price.
-- **Together embeddings are not claimed.** Its documented reply has no token count.
-- **Text Embeddings Inference names no model** (`tei`), so the echo check cannot run.
-- **The `ollama` route is verified against Ollama 0.34.4.** A model that needs a newer
-  server fails the run. An older or unversioned server gets a notice and the run goes on.
-- **Some local models return tool calls as text** (`ollama`). `qwen2.5-coder:7b` writes its
-  tool call as JSON inside the reply. kGraf reads that as a finished reply, so a worker on
-  that model has nothing to run.
-- **A server can drop a tool call it cannot parse and answer 200** (`ollama`, seen with
-  `qwen3.6:35b`). kGraf detects the lost output from the token count, tells the model its
-  reply did not arrive complete, and allows two such replies an attempt.
-- **Reasoning tokens are not split out on `ollama`.** Reports show "not reported", never a
-  reasoning count of zero.
-- **Reasoning level support differs by route** (the `reasoning` setting, see
-  [USAGE.md](USAGE.md)). Measured on `ollama` with `qwen3.6:35b`, three requests per form
-  (2026-10-08): `off` removed all reasoning (4 completion tokens, 0 reasoning characters);
-  `low`, `medium` and `high` changed nothing. kGraf refuses those three levels there
-  before any call. Every other route and model is BUILT, UNTESTED for every level: the
-  level is sent and the run start says `UNVERIFIED`.
-- **A forced tool choice is not honored on `ollama`.** After a worker ends a turn with no
-  tool call on a contract that writes files, kGraf asks the next request to require a tool
-  call. Ollama 0.34.4 drops the field (read from its source, 2026-10-10), so kGraf does not
-  send it there and the worker relies on a notice that names the tool. Chat Completions and
-  Anthropic Messages routes send it (BUILT, UNTESTED). Responses, Bedrock and Gemini
-  refuse it.
-- **The cache layout of a change request is BUILT, UNTESTED on every route.** With
-  `--cache-layout` (see [USAGE.md](USAGE.md)), the `replan_delta` call sends its plan block in
-  contract id order and ends it with a cache mark, then the state, instruction log and change as
-  a second block. No live exchange has shown a cache read from this layout.
-  - *Anthropic Messages* (`anthropic`, `kimi-anthropic`, where the route
-    honors cache control): the plan block's mark, the existing mark on the last block, the
-    lookback anchor and a marked system block stay within the four breakpoints the API allows
-    (adapter test). A mark the cache layout placed (the request says so) whose prefix is shorter
-    than the model's minimum cacheable length is not sent, and the adapter logs why at debug
-    level; every other request's marks, a worker's for one, go out unchanged. The minimums are data in the adapter
-    (`MIN_CACHEABLE_TOKENS`): 4096 tokens for names containing `opus-4-5` or `haiku-4-5`, 2048 for
-    `haiku-3`, 1024 for every other model. **UNVERIFIED**: they were written without a check
-    against the vendor's current table, and a wrong figure drops a useful mark or keeps a
-    useless one. A mark is also left out when the run's previous change request is older than
-    the route's cache lifetime, so a write is not paid for a read that cannot come. The lifetime
-    is adapter data per route (`AnthropicAdapter::with_cache_ttl`), 5 minutes by default; no
-    route sets another yet.
-  - *OpenAI Responses* (`openai`, `grok`, `meta`, `azure-openai-responses`): the request
-    carries `prompt_cache_key` = `run:<run id>`. There is no mark on this wire.
-  - *Chat Completions*: the key is sent only for a route named in the run file's
-    `prompt_cache_key_routes` (catalog route ids). Unset, none is. Each name must be a route of
-    the run and on a Chat Completions wire, or the run file is refused. A server that does not
-    know the field may refuse the request.
-  - Every other route ignores the key and takes no mark; the plan block is still byte-stable
-    and in id order.
-  The run report prints, per call kind, the share of input read from the cache and the write
-  premium paid, or "not reported" for a vendor whose usage carries no cache field. Where only some
-  calls of a kind report cache fields, the share is taken over those calls and the line says how
-  many reported.
-- **A model name is not a verified model.** A VERIFIED row covers the models named in its
-  record. DeepSeek is known to replace an unsupported model name with a cheaper one and
-  return HTTP 200. The model echo check exists to catch this.
+### All routes
 
-## References
+- **A call that is not streamed waits for the whole answer** (every generative route). kGraf
+  waits at least as long as the largest allowed answer takes at 20 tokens per second. For 64,000
+  tokens that is 3,200 seconds. No live call has waited that long.
+- **A model name is not a verified model.** A VERIFIED row covers the models in its record.
+  DeepSeek is known to replace an unsupported model name with a cheaper one and report success.
+  kGraf compares the model name in the reply with the one it asked for to catch this.
 
-- Catalog and kind claims: `crates/kgraf-fleet/src/lib.rs` (`CATALOG`, `KIND_CLAIMS`).
-- Decisions: [0006](decisions/0006-provider-layer-shape.md),
+### Vendors
+
+- **Google embeddings cut off long text without an error** (`google`). Keep each text within
+  the model's limit.
+- **Google's OpenAI-compatible layer ignores parameters it does not support** (`google`,
+  generative). Treat a feature there as not working until a live call proves it.
+- **Vertex tool schemas and model names are unconfirmed** (`vertex-gemini`,
+  `vertex-anthropic`). The schema conversion, the 64-character limit on function names and the
+  model name check come from the documentation.
+- **Bedrock does not name the model** in its reply, so kGraf cannot check it.
+- **Azure supports only the `api-key` header.** Entra ID, sovereign clouds, Foundry project
+  hosts, auto-updating deployments and model-router deployments do not work.
+- **Cohere rerank is not supported.** It bills in search units, which the ledger cannot price.
+- **Together embeddings are not offered.** The documented reply has no token count.
+- **Text Embeddings Inference names no model** (`tei`), so kGraf cannot check it.
+
+### Ollama
+
+- **The `ollama` route is verified against Ollama 0.34.4.** A model that needs a newer server
+  fails the run. An older server, or one that reports no version, gets a notice and the run
+  goes on.
+- **Some local models return tool calls as text.** `qwen2.5-coder:7b` writes its tool call as
+  JSON inside the reply. kGraf reads that as a finished reply, so a worker on that model has
+  nothing to run.
+- **Ollama can drop a tool call it cannot parse and still report success** (seen with
+  `qwen3.6:35b`). kGraf detects the lost output from the token count, tells the model that its
+  reply did not arrive complete, and allows two such replies per attempt.
+- **Reasoning tokens are not counted separately.** Reports show "not reported", never zero.
+
+### Reasoning level by route
+
+The `reasoning` setting (`off`, `low`, `medium`, `high`; see the [reference](REFERENCE.md#reasoning-level))
+controls how much a model thinks before it answers. If you do not set it, kGraf sends nothing.
+
+| Wire | `off` | `low`, `medium`, `high` |
+|---|---|---|
+| Chat Completions (`ollama`, `llama-cpp` and others) | Sent. A reply that still contains reasoning fails the call, after it is recorded in the ledger. | Sent. kGraf cannot tell from a reply whether the level worked, so see the table below. |
+| Responses (`openai` and others) | Refused before sending. | Sent. |
+| Gemini | Refused before sending. | Converted to a thinking budget or level by model family. |
+| Anthropic, Bedrock | Refused before sending. | Refused before sending. |
+
+| Route and model | `off` | `low`, `medium`, `high` |
+|---|---|---|
+| `ollama`, `qwen3.6:35b` | VERIFIED: turns reasoning off | No effect, so kGraf refuses these levels before any call |
+| Every other route and model that the first table does not refuse | BUILT, UNTESTED | BUILT, UNTESTED: sent, and the run start says `UNVERIFIED` |
+
+The `ollama` result was measured on 2026-10-08 with Ollama 0.34.4, three requests per setting.
+`off` produced 4 completion tokens and no reasoning; the other levels changed nothing.
+
+### Forced tool choice
+
+When a worker ends its turn without calling a tool, and its task needs a file change, kGraf
+asks the next reply to use a tool where the wire allows it.
+
+- **Ollama drops this request** (read from the Ollama 0.34.4 source). kGraf does not send it
+  there, and the worker gets a written notice that names the tool instead.
+- Other Chat Completions routes and the Anthropic wire send it (BUILT, UNTESTED).
+- Responses, Bedrock and Gemini have no such request.
+
+### Prompt caching on a plan change
+
+When you change a running plan, kGraf asks the model to revise it. The option
+[`--cache-layout`](REFERENCE.md#prompt-cache-layout) orders that request so that the unchanged
+part can be served from the vendor's prompt cache. **No route has shown a cache read from this
+layout.**
+
+- Anthropic wire (`anthropic`, `kimi-anthropic`): kGraf marks the plan block for caching. It
+  leaves the mark out when the block is shorter than the model's minimum or when the previous
+  request is older than the cache lifetime (5 minutes). The minimums it uses (4,096 tokens for
+  `opus-4-5` and `haiku-4-5`, 2,048 for `haiku-3`, 1,024 for others) are **UNVERIFIED** against
+  the vendor's current table.
+- Responses wire (`openai`, `grok`, `meta`, `azure-openai-responses`): kGraf sends
+  `prompt_cache_key`.
+- Chat Completions wire: the key is sent only for routes listed under
+  `prompt_cache_key_routes` in the project's run file, `.kgraf/run.json`. A server that does not know the field may refuse the request.
+- Other routes take neither.
+
+The run report shows the share of input read from the cache, or "not reported" where the vendor
+reports no cache fields.
+
+## For contributors
+
+- A route becomes VERIFIED through one recorded live exchange.
+  [CONTRIBUTING.md](../CONTRIBUTING.md#verifying-a-route) gives the steps.
+- Tests read this page. `kgraf-fleet` checks the generative rows against the route catalog
+  (`crates/kgraf-fleet/src/lib.rs`, `CATALOG` and `KIND_CLAIMS`), and `kgraf-provider` checks
+  the "Streamed calls" table against `streamed_routes.rs`.
+- Design reasons are in decisions [0006](decisions/0006-provider-layer-shape.md),
   [0089](decisions/0089-models-of-every-kind-are-routes.md),
   [0090](decisions/0090-google-adapters.md),
-  [0091](decisions/0091-bedrock-converse-adapter.md),
+  [0091](decisions/0091-bedrock-converse-adapter.md) and
   [0092](decisions/0092-azure-openai-transport.md).
-- Provider setup and commands: [USAGE.md](USAGE.md).

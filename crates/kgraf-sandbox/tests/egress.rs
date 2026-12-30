@@ -1,8 +1,7 @@
-//! The network a dependency install gets (decision 0087, amended
-//! 2026-10-07): only kGraf's egress proxy, which reaches only the allowed
-//! hosts; and the folder an install may not touch inside the tree it writes
-//! (`SandboxPolicy::hide`). Against the real backend: Seatbelt on macOS, the
-//! network and mount namespaces on Linux.
+//! The network a dependency install gets (decision 0087): only kGraf's egress proxy, which reaches
+//! only the allowed hosts; and the folder an install may not touch inside the tree it writes
+//! (`SandboxPolicy::hide`). Against the real backend: Seatbelt on macOS, the network and mount
+//! namespaces on Linux.
 //!
 //! What it shows: through the proxy a command reaches an allowed origin and
 //! is refused, with the host named, for any other; without the proxy it

@@ -320,8 +320,9 @@ async fn connect(
                 .with_context(|| format!("cannot read the stored token for `{}`", server.name()))?
             {
                 bail!(
-                    "MCP server `{}` requires OAuth and no token is stored for it; \
-                     authorize it once, then run the worker again",
+                    "MCP server `{}` requires an OAuth sign-in, and kGraf has no \
+                     sign-in command yet; if the server accepts a token, set `\"oauth\": false` \
+                     and an `Authorization` header for it in `.kgraf/worker.json`",
                     server.name()
                 );
             }
@@ -573,7 +574,7 @@ pub async fn assemble(a: Assembly) -> Result<Assembled> {
     // permission mode, read on every call (Bypass, Auto's allow set, Accept
     // edits' file programs). Either runs a command as a confined one, which a
     // declared write scope accepts; a `forbid` rule still wins.
-    // Decision 0094, amended 2026-10-06: the files a command's programs run
+    // Decision 0094: the files a command's programs run
     // (a recipe, a script) are read from the worktree the shell runs in, so
     // a grant covers such a command only when it covers what the file runs.
     let policy = base_policy

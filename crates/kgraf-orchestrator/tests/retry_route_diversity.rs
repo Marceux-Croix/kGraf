@@ -1,21 +1,18 @@
 //! Regression for decision 0085: a contract's redispatch after its whole
 //! flight failed must not land back on the exact route that just failed it.
 //!
-//! Before the fix, `try_dispatch` always asked `attempt_route` for attempt
-//! index `0` on a fresh flight, no matter how many times the same contract
-//! had already failed (`contract.failures`, already tracked for the
-//! `max_retries` hold decision, was never read by routing). Attempt `0`
-//! never escalates (`attempt_route`'s own early return), so a stalled
-//! worker's contract, redispatched from `Planned`, was routed exactly like
-//! its first, failed attempt -- seen live in 4 of 18
-//! orchestrated runs, where a gate
-//! remediation's two allowed attempts always landed on the identical model
-//! and repeated the identical failure (see
+//! A `try_dispatch` that always asks `attempt_route` for attempt index `0` on a fresh flight
+//! ignores how many times the same contract has already failed (`contract.failures`, tracked for
+//! the `max_retries` hold decision). Attempt `0` never escalates (`attempt_route`'s own early
+//! return), so a stalled worker's contract, redispatched from `Planned`, was routed exactly like
+//! its first, failed attempt -- seen live in 4 of 18 orchestrated runs, where a gate remediation's
+//! two allowed attempts always landed on the identical model and repeated the identical failure
+//! (see
 //! `docs/decisions/0085-retry-route-diversity.md`).
 //!
 //! Both routes here are `StallFake`: whichever the first dispatch picks
 //! stalls (the runtime's own stall detector fires well inside the step
-//! budget), forcing a retry. With the fix, the retry's route differs from the first attempt's,
+//! budget), forcing a retry. The retry's route must differ from the first attempt's,
 //! so both fakes see exactly one call each; without it, one fake would see
 //! both calls and the other none.
 

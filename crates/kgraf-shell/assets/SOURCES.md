@@ -29,11 +29,21 @@ License: Apache 2.0, `icons/MaterialSymbols-Apache-2.0.txt`.
 
 ## The kGraf mark
 
-Drawn in code (`src/chrome.rs`, `kgraf_mark`): a "k" as graph edges with one `--accent`
-node (AST-2). The in-window mark has no image file.
+A "k" made of four strokes around one hub: the orchestrator and its workers. In the window it is
+drawn in code (`src/chrome.rs`, `kgraf_mark`) in the text color, with the hub in `--accent` (AST-2).
+Its image file is `app-icon/mark.svg`.
 
 ## The app icon (`app-icon/`)
 
-`icon-16.png` to `icon-1024.png` (eight sizes) are the icon of the window, the tray and the
-installers (`src/icon.rs`; the packaging scripts copy the same files). The kGraf project made
-them. They are part of this repository and fall under its Apache 2.0 license.
+The mark in white on a `#6D3FE0` tile. The SVG files are the source, and each PNG is rendered
+from one of them at its own size:
+
+| Files | Source | Used by |
+|---|---|---|
+| `icon-32.png` to `icon-1024.png` | `icon.svg` | the window and tray on Linux and Windows, the Linux and Windows packages |
+| `icon-16.png` | `icon-small.svg`, a larger mark | the same, at 16 px |
+| `macos/icon-*.png` | `icon-macos.svg`, with the margin of the macOS icon grid | the macOS window and app bundle |
+| `tray-template-44.png` | `tray-template.svg`, black on transparent | the macOS menu bar |
+
+The repository's `.github/assets/logo.png` and `social-preview.png` use the same mark. The kGraf
+project made all of these. They are part of this repository and fall under its Apache 2.0 license.

@@ -25,24 +25,11 @@
 # starting work early enough to remove the sandbox user and write the report
 # before the job limit. The budget is the job limit, less the minutes the job
 # already used when the bundle starts, less the minutes the steps after the
-# bundle need. Measured (runs of 2026-10-10 and 2026-10-11): the steps before
-# the bundle took 20 to 22.5 minutes (cache restore, native build, copy); the
-# steps after it took about 9 minutes (the firewall test 5 s, the AppContainer
-# DNS probe 86 s, since removed, the upload 3 s, the cache save 7 minutes 10 s). A complete
-# bundle run took 78 minutes in the faster of two measured runs. The slower
-# one was at 78 minutes with one re-run of the sandbox user phase still
-# running and two to go (baseline 48 minutes), which projects to about 113
-# minutes. A full run of 2026-10-11 took 102.5 minutes in the bundle (22.5
-# before it, 2.5 after) and still left the contract_checks re-run unstarted:
-# whole re-runs took 2,489 s of its 2,668 s sandbox user phase. The re-run now
-# runs only the tests that failed in the baseline of each binary that is not a
-# sandbox test binary; timed per test on a development machine, those tests
-# are 66 % of kgraf_host#rest, 18 % of contract_flow, 74 % of contract_checks
-# and 93 % of the bench-briefs library, which projects that run to 97 to 107
-# minutes of bundle with contract_checks included (its whole re-run measured
-# 600 s and 1,463 s). With the steps before and after, a complete run needs
-# 122 to 139 minutes of the job. The limit is 165, so the slower case keeps a
-# margin of about 20 minutes; a job uses only the minutes it runs.
+# bundle need. Measured: the steps before the bundle (cache restore, native
+# build, copy) take 20 to 22.5 minutes; the steps after it take about 9
+# minutes, most of it the cache save. A complete bundle run takes about 80 to
+# 107 minutes, so a complete job needs up to about 140 minutes. The limit is
+# 165; a job uses only the minutes it runs.
 #
 # Two things differ from a standard user's machine, so read the results with
 # them in mind:

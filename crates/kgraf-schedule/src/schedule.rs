@@ -2,14 +2,13 @@
 //!
 //! "A scheduled run is an orchestrator run started by the clock. It is either
 //! recurring, on an RFC 5545 recurrence rule, or one-shot, at an instant."
-//! `croner`'s cron syntax stands in for RFC 5545 here per decision 0055
-//! : both name a recurring calendar pattern, and the roadmap names `croner`
-//! specifically as the recurrence engine.
+//! `croner`'s cron syntax stands in for RFC 5545 here per decision 0055:
+//! both name a recurring calendar pattern.
 
 use std::time::Instant;
 
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 use crate::error::ScheduleError;
 use crate::recurrence::{DEFAULT_EXPANSION_BUDGET, RecurrenceRule};
@@ -19,7 +18,7 @@ use crate::timezone::parse_time_zone;
 #[derive(Debug, Clone)]
 pub enum ScheduleKind {
     /// Fires exactly once, at `at`.
-    OneShot { at: DateTime<Utc> },
+    OneShot { at: Timestamp },
     /// Fires on a recurrence rule. Boxed: `RecurrenceRule` carries a parsed `Cron`
     /// pattern, which is far larger than `OneShot`'s single timestamp, and clippy's
     /// `large_enum_variant` is right that every `ScheduleKind` value should not pay
@@ -29,9 +28,8 @@ pub enum ScheduleKind {
 
 /// What happens to occurrences that were due while the app was not running.
 ///
-/// Decision 0052 requires this policy be defined, tested and configurable, and the
-/// roadmap names the default in the same breath it warns against the alternative: "run
-/// once on wake, not a backlog storm."
+/// Decision 0052 requires this policy be defined, tested and configurable, and the default is the
+/// alternative to a backlog storm: "run once on wake, not a backlog storm."
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum MissedRunPolicy {
     /// Every missed occurrence is dropped; only the next future occurrence is kept.
@@ -54,7 +52,7 @@ pub const HARD_MAX_SCAN: u32 = 10_000;
 #[derive(Debug, Clone)]
 pub struct Schedule {
     pub id: String,
-    pub zone: Tz,
+    pub zone: TimeZone,
     pub kind: ScheduleKind,
     pub missed_run_policy: MissedRunPolicy,
 }
@@ -67,8 +65,8 @@ pub struct Schedule {
 /// digits then read as later than its own stored occurrence, and
 /// `SchedulerLoop::decide_deferral` gave up the deferral as "a later occurrence is
 /// already due".
-pub fn to_whole_millis(t: DateTime<Utc>) -> DateTime<Utc> {
-    DateTime::from_timestamp_millis(t.timestamp_millis()).unwrap_or(t)
+pub fn to_whole_millis(t: Timestamp) -> Timestamp {
+    crate::instant::to_whole_millis(t)
 }
 
 impl Schedule {
@@ -79,7 +77,7 @@ impl Schedule {
     /// run time in.
     pub fn one_shot(
         id: impl Into<String>,
-        at: DateTime<Utc>,
+        at: Timestamp,
         zone: &str,
     ) -> Result<Self, ScheduleError> {
         let tz = parse_time_zone(zone)?;
@@ -118,7 +116,7 @@ impl Schedule {
     /// The next occurrence strictly after `after`.
     ///
     /// A one-shot schedule has exactly one occurrence: `None` once it is in the past.
-    pub fn next_after(&self, after: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, ScheduleError> {
+    pub fn next_after(&self, after: Timestamp) -> Result<Option<Timestamp>, ScheduleError> {
         match &self.kind {
             ScheduleKind::OneShot { at } => Ok((*at > after).then_some(*at)),
             ScheduleKind::Recurring { rule } => rule.next_after(after).map(Some),
@@ -139,9 +137,9 @@ impl Schedule {
     /// firing.
     pub fn latest_occurrence_since(
         &self,
-        after: DateTime<Utc>,
-        now: DateTime<Utc>,
-    ) -> Result<Option<DateTime<Utc>>, ScheduleError> {
+        after: Timestamp,
+        now: Timestamp,
+    ) -> Result<Option<Timestamp>, ScheduleError> {
         match &self.kind {
             ScheduleKind::OneShot { at } => Ok((*at > after && *at <= now).then_some(*at)),
             ScheduleKind::Recurring { rule } => {
@@ -155,28 +153,26 @@ impl Schedule {
     /// bookkeeping, `None` on first evaluation, meaning "nothing missed by
     /// definition"), applying `self.missed_run_policy`.
     ///
-    /// Two concerns that an earlier version of this method conflated are now
-    /// kept apart:
+    /// Two concerns are kept apart:
     ///
     /// - **The catch-up occurrence** (which single instant to run, under
     ///   `RunOnceOnWake`) is the latest occurrence at or before `now`
     ///   ([`RecurrenceRule::previous_at_or_before`]), computed directly and
-    ///   independently of `max_scan`. The earlier version took the last element of the
+    ///   independently of `max_scan`. Taking the last element of the
     ///   capped forward scan below, which meant two callers passing different
     ///   `max_scan` values (a small one, a large one) could compute *different* catch-up
     ///   instants for the same wake-up - a scan cap should only ever affect how
     ///   precisely the *count* is known, never which occurrence actually runs.
     /// - **The missed count** is a bounded forward scan from `last_seen`, capped at
     ///   `max_scan.min(HARD_MAX_SCAN)` occurrences *and* at one shared deadline
-    ///   (`DEFAULT_EXPANSION_BUDGET`) for the whole scan, not one per-call thread-backed
-    ///   budget the way the first version did (3,600 threads for one hour of a
-    ///   per-second schedule). Past either bound, the exact count is not knowable within
-    ///   budget and is reported as `MissedCount::AtLeast(n)` rather than a false-precision
-    ///   exact number.
+    ///   (`DEFAULT_EXPANSION_BUDGET`) for the whole scan, not one per-call thread-backed budget
+    ///   (3,600 threads for one hour of a per-second schedule). Past either bound, the exact count
+    ///   is not knowable within budget and is reported as `MissedCount::AtLeast(n)` rather than a
+    ///   false-precision exact number.
     pub fn resolve_wake(
         &self,
-        last_seen: Option<DateTime<Utc>>,
-        now: DateTime<Utc>,
+        last_seen: Option<Timestamp>,
+        now: Timestamp,
         max_scan: u32,
     ) -> Result<WakeResolution, ScheduleError> {
         let last_seen = match last_seen {
@@ -245,20 +241,19 @@ impl Schedule {
 /// occurrences and at one shared wall-clock deadline for the entire scan.
 ///
 /// Keeps only a running counter and the last occurrence seen - no growing `Vec` of
-/// every missed instant, which the first version of this scan built and then only ever
-/// read the last element of. Each `rule.next_after` call is already fast and
-/// thread-free (see the `recurrence` module doc); this function's own deadline is the
-/// *scan's* budget, checked once per iteration, not a new per-call budget.
+/// every missed instant, since only the last element is ever read. Each `rule.next_after` call is
+/// already fast and thread-free (see the `recurrence` module doc); this function's own deadline is
+/// the *scan's* budget, checked once per iteration, not a new per-call budget.
 ///
 /// Returns `(count, cursor)` where `cursor` is either the first occurrence found beyond
 /// `now` (ready to hand back as `next` without a second lookup) or the last occurrence
 /// counted, if the scan stopped before reaching `now`.
 fn scan_missed_count(
     rule: &RecurrenceRule,
-    last_seen: DateTime<Utc>,
-    now: DateTime<Utc>,
+    last_seen: Timestamp,
+    now: Timestamp,
     max_scan: u32,
-) -> Result<(MissedCount, DateTime<Utc>), ScheduleError> {
+) -> Result<(MissedCount, Timestamp), ScheduleError> {
     let cap = max_scan.min(HARD_MAX_SCAN);
     let deadline = Instant::now() + DEFAULT_EXPANSION_BUDGET;
     let mut cursor = last_seen;
@@ -306,10 +301,10 @@ pub struct WakeResolution {
     /// The single occurrence to run now to represent every missed firing, if the
     /// policy and the miss history call for one. Always the latest occurrence at or
     /// before `now`, independent of any scan cap.
-    pub catch_up: Option<DateTime<Utc>>,
+    pub catch_up: Option<Timestamp>,
     /// The next future occurrence to claim for, if any (`None` only for an exhausted
     /// one-shot).
-    pub next: Option<DateTime<Utc>>,
+    pub next: Option<Timestamp>,
     /// How many occurrences fell in `(last_seen, now]`.
     pub missed: MissedCount,
 }
@@ -317,35 +312,35 @@ pub struct WakeResolution {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::instant::utc;
 
     #[test]
     fn latest_occurrence_since_finds_the_one_in_range_regardless_of_policy() {
         let schedule = Schedule::recurring("s1", "0 0 * * * *", "UTC")
             .unwrap()
             .with_missed_run_policy(MissedRunPolicy::Skip);
-        let after = Utc.with_ymd_and_hms(2026, 1, 1, 3, 59, 40).unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 1, 1, 4, 0, 5).unwrap();
+        let after = utc(2026, 1, 1, 3, 59, 40).unwrap();
+        let now = utc(2026, 1, 1, 4, 0, 5).unwrap();
         // `resolve_wake` under Skip would report no catch-up at all; the policy-
         // neutral primitive still finds the 04:00 firing (a scheduler loop needs
         // this to tell "on time" from "missed" before a policy applies).
         assert_eq!(
             schedule.latest_occurrence_since(after, now).unwrap(),
-            Some(Utc.with_ymd_and_hms(2026, 1, 1, 4, 0, 0).unwrap())
+            Some(utc(2026, 1, 1, 4, 0, 0).unwrap())
         );
     }
 
     #[test]
     fn latest_occurrence_since_is_none_when_already_accounted_for() {
         let schedule = Schedule::recurring("s1", "0 0 * * * *", "UTC").unwrap();
-        let due = Utc.with_ymd_and_hms(2026, 1, 1, 4, 0, 0).unwrap();
+        let due = utc(2026, 1, 1, 4, 0, 0).unwrap();
         assert_eq!(schedule.latest_occurrence_since(due, due).unwrap(), None);
     }
 
     #[test]
     fn first_evaluation_has_nothing_missed() {
         let schedule = Schedule::recurring("s1", "0 0 * * * *", "UTC").unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 30, 0).unwrap();
+        let now = utc(2026, 1, 1, 0, 30, 0).unwrap();
         let resolution = schedule.resolve_wake(None, now, 1000).unwrap();
         assert_eq!(resolution.catch_up, None);
         assert_eq!(resolution.missed, MissedCount::Exactly(0));
@@ -358,18 +353,15 @@ mod tests {
         let schedule = Schedule::recurring("s1", "0 0 * * * *", "UTC")
             .unwrap()
             .with_missed_run_policy(MissedRunPolicy::Skip);
-        let last_seen = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 1, 1, 4, 30, 0).unwrap();
+        let last_seen = utc(2026, 1, 1, 0, 0, 0).unwrap();
+        let now = utc(2026, 1, 1, 4, 30, 0).unwrap();
         let resolution = schedule.resolve_wake(Some(last_seen), now, 1000).unwrap();
         assert_eq!(
             resolution.catch_up, None,
             "Skip must never produce a catch-up run"
         );
         assert_eq!(resolution.missed, MissedCount::Exactly(4));
-        assert_eq!(
-            resolution.next,
-            Some(Utc.with_ymd_and_hms(2026, 1, 1, 5, 0, 0).unwrap())
-        );
+        assert_eq!(resolution.next, Some(utc(2026, 1, 1, 5, 0, 0).unwrap()));
     }
 
     #[test]
@@ -377,20 +369,14 @@ mod tests {
         let schedule = Schedule::recurring("s1", "0 0 * * * *", "UTC")
             .unwrap()
             .with_missed_run_policy(MissedRunPolicy::RunOnceOnWake);
-        let last_seen = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 1, 1, 4, 30, 0).unwrap();
+        let last_seen = utc(2026, 1, 1, 0, 0, 0).unwrap();
+        let now = utc(2026, 1, 1, 4, 30, 0).unwrap();
         let resolution = schedule.resolve_wake(Some(last_seen), now, 1000).unwrap();
         // Four ticks (01:00..04:00) were missed; exactly one catch-up fires, at the
         // most recent missed tick, never four.
-        assert_eq!(
-            resolution.catch_up,
-            Some(Utc.with_ymd_and_hms(2026, 1, 1, 4, 0, 0).unwrap())
-        );
+        assert_eq!(resolution.catch_up, Some(utc(2026, 1, 1, 4, 0, 0).unwrap()));
         assert_eq!(resolution.missed, MissedCount::Exactly(4));
-        assert_eq!(
-            resolution.next,
-            Some(Utc.with_ymd_and_hms(2026, 1, 1, 5, 0, 0).unwrap())
-        );
+        assert_eq!(resolution.next, Some(utc(2026, 1, 1, 5, 0, 0).unwrap()));
     }
 
     #[test]
@@ -398,8 +384,8 @@ mod tests {
         let schedule = Schedule::recurring("s1", "0 0 * * * *", "UTC")
             .unwrap()
             .with_missed_run_policy(MissedRunPolicy::RunOnceOnWake);
-        let last_seen = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 30, 0).unwrap();
+        let last_seen = utc(2026, 1, 1, 0, 0, 0).unwrap();
+        let now = utc(2026, 1, 1, 0, 30, 0).unwrap();
         let resolution = schedule.resolve_wake(Some(last_seen), now, 1000).unwrap();
         assert_eq!(resolution.catch_up, None);
         assert_eq!(resolution.missed, MissedCount::Exactly(0));
@@ -407,10 +393,10 @@ mod tests {
 
     #[test]
     fn a_missed_one_shot_catches_up_once() {
-        let at = Utc.with_ymd_and_hms(2026, 1, 1, 3, 0, 0).unwrap();
+        let at = utc(2026, 1, 1, 3, 0, 0).unwrap();
         let schedule = Schedule::one_shot("s1", at, "UTC").unwrap();
-        let last_seen = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 1, 1, 6, 0, 0).unwrap();
+        let last_seen = utc(2026, 1, 1, 0, 0, 0).unwrap();
+        let now = utc(2026, 1, 1, 6, 0, 0).unwrap();
         let resolution = schedule.resolve_wake(Some(last_seen), now, 1000).unwrap();
         assert_eq!(resolution.catch_up, Some(at));
         assert_eq!(resolution.next, None);
@@ -424,25 +410,24 @@ mod tests {
         let schedule = Schedule::recurring("s1", "* * * * * *", "UTC")
             .unwrap()
             .with_missed_run_policy(MissedRunPolicy::Skip);
-        let last_seen = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 1, 1, 1, 0, 0).unwrap();
+        let last_seen = utc(2026, 1, 1, 0, 0, 0).unwrap();
+        let now = utc(2026, 1, 1, 1, 0, 0).unwrap();
         let resolution = schedule.resolve_wake(Some(last_seen), now, 10).unwrap();
         assert_eq!(resolution.missed, MissedCount::AtLeast(10));
     }
 
     #[test]
     fn the_catch_up_instant_does_not_depend_on_the_scan_cap() {
-        // The earlier defect: the first version's catch-up was
-        // the last element of the capped forward scan, so a small cap and a large cap
-        // computed *different* catch-up occurrences for the same wake-up over a long
-        // gap. A cap of 10 used to give 00:10 and a cap of 100 used to give 01:40 on a
-        // 24h gap for a per-minute schedule; both must now give the same, correct
-        // answer: the actual latest occurrence at or before `now`.
+        // The catch-up must not be the last element of the capped forward scan: a small cap and a
+        // large cap would compute *different* catch-up occurrences for the same wake-up over a long
+        // gap. A cap-dependent scan would give 00:10 with a cap of 10 and 01:40 with a cap of 100
+        // on a 24h gap for a per-minute schedule; both caps must give the same, correct answer: the
+        // actual latest occurrence at or before `now`.
         let schedule = Schedule::recurring("s1", "0 * * * * *", "UTC")
             .unwrap()
             .with_missed_run_policy(MissedRunPolicy::RunOnceOnWake);
-        let last_seen = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
-        let now = last_seen + chrono::Duration::hours(24);
+        let last_seen = utc(2026, 1, 1, 0, 0, 0).unwrap();
+        let now = last_seen + jiff::SignedDuration::from_hours(24);
         let expected_catch_up = now; // per-minute schedule: `now` itself is a firing.
 
         let small_cap = schedule.resolve_wake(Some(last_seen), now, 10).unwrap();
@@ -463,15 +448,14 @@ mod tests {
     #[test]
     fn a_large_gap_on_a_frequent_schedule_resolves_quickly_with_no_thread_per_occurrence() {
         // Regression proxy for the thread-per-call defect: a per-second schedule with
-        // a one-hour gap used to spawn 3,600 OS threads (one per `next_after` call) in
-        // the old implementation. The rewritten scan calls `next_after` directly, in a
-        // loop, with one shared deadline; this should complete in well under a second
-        // even with a scan cap far above the actual gap size.
+        // a one-hour gap would spawn 3,600 OS threads if each `next_after` call had its own thread.
+        // The scan calls `next_after` directly, in a loop, with one shared deadline; this should
+        // complete in well under a second even with a scan cap far above the actual gap size.
         let schedule = Schedule::recurring("s1", "* * * * * *", "UTC")
             .unwrap()
             .with_missed_run_policy(MissedRunPolicy::Skip);
-        let last_seen = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
-        let now = last_seen + chrono::Duration::hours(1);
+        let last_seen = utc(2026, 1, 1, 0, 0, 0).unwrap();
+        let now = last_seen + jiff::SignedDuration::from_hours(1);
         let started = Instant::now();
         let resolution = schedule
             .resolve_wake(Some(last_seen), now, HARD_MAX_SCAN)

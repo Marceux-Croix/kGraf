@@ -1,5 +1,4 @@
-//! Tests for the findings of the orchestrator review. Each fails on the
-//! code before its fix.
+//! Regression tests for orchestrator defects. Each fails without its fix.
 
 mod support;
 

@@ -1,12 +1,12 @@
-//! The commands of a Windows shell's script (decision 0094, amended
-//! 2026-10-06): `cmd /c` and `cmd /k`, and `powershell` or `pwsh` with
+//! The commands of a Windows shell's script (decision 0094): `cmd /c` and `cmd /k`, and
+//! `powershell` or `pwsh` with
 //! `-Command`, `-EncodedCommand` (base64 of UTF-16LE text, decoded here) or,
 //! for `powershell`, a script given as plain arguments. Each command is
 //! returned as an argv, so a rule, the `forbid` rules and a grant judge it
 //! like any other; what kGraf cannot place is unreadable.
 //!
 //! Written new: no Rust crate parses cmd or PowerShell syntax for this use
-//! (searched crates.io for cmd and PowerShell parsers on 2026-10-06; the
+//! (searched crates.io for cmd and PowerShell parsers; the
 //! PowerShell ones bind the .NET parser). The readers only find command
 //! words and refuse what they cannot place, as the POSIX script reader
 //! does:
@@ -27,7 +27,7 @@
 //!
 //! Both interpreters read their command line by their own rules, not the
 //! MSVC rules the Windows backend quotes it for, and their parsers do more
-//! than these readers model (decision 0094, amended 2026-10-07). So a script
+//! than these readers model (decision 0094). So a script
 //! is read as text only when the text checked is certainly the text the
 //! interpreter runs; otherwise it is unreadable, with the best-effort reading
 //! kept beside the reason so a deny rule and the `forbid` rules still see

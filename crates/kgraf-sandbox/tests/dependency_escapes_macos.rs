@@ -1,6 +1,6 @@
 //! Attempts to escape through the links kGraf makes to a checkout's
 //! installed dependencies, against the real macOS Seatbelt backend
-//! (decision 0084, amended 2026-10-06).
+//! (decision 0084).
 //!
 //! What it shows: a confined command cannot change the checkout's install
 //! through its link in any way (write, create, delete, rename, hard link,

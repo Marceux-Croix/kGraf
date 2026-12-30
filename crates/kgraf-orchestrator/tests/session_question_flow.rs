@@ -612,7 +612,7 @@ async fn an_answer_call_that_panics_or_hangs_still_sends_the_question_to_the_use
     }
 }
 
-/// Decision 0067, amendment of 2026-10-06: an answer that comes after the
+/// Decision 0067: an answer that comes after the
 /// worker stopped waiting is not lost. The worker passes its wait and is
 /// told to state its assumption; it goes on to its next round; the
 /// orchestrator's answer then arrives, is recorded as a `Notice` row, and is
@@ -1023,7 +1023,7 @@ async fn a_message_to_an_unknown_agent_is_refused_as_unknown() {
 // ------------------------------------------------------------------
 
 /// A judgment with no verdict for a pair refuses that pair with a reason,
-/// and the loop keeps running (it used to panic on `expect`).
+/// and the loop keeps running (it must not panic).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_judge_that_returns_no_verdict_refuses_the_pair_and_the_loop_lives() {
     let dir = tempfile::tempdir().expect("dir");

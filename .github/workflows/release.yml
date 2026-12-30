@@ -13,13 +13,11 @@
 # Note that the GitHub Release will be created with a generated
 # title/body based on your changelogs.
 
-# PATCH (hand-edited, coordinator review item 3): the workflow-level
-# `contents: write` dist generates is wider than needed -- only the `host`
-# job (which runs `gh release create`) touches the repository's releases.
-# Every other job, including `announce`, gets read-only `contents` below;
-# `announce` is deliberately NOT granted write (see item 1's finding, and the
-# comment on the `host` job's dist-host step) so it has no path to un-draft
-# the release even if a future publisher step tried to.
+# PATCH (hand-edited): the workflow-level `contents: write` dist generates is
+# wider than needed, since only the `host` job (which runs `gh release
+# create`) touches the repository's releases. Every other job, including
+# `announce`, gets read-only `contents` below, so `announce` has no path to
+# un-draft a release even if a publisher step is added to it.
 name: Release
 permissions:
   contents: read
@@ -53,23 +51,21 @@ permissions:
 # `dist generate --mode=ci` will drop this exclusion if it is ever rerun; redo
 # it then.
 #
-# Tightened per coordinator review (item 2): `!**-wip*` also excluded
-# `v0.5.0-wip-extra` and any other `-wip`-prefixed suffix, wider than
-# intended. Two exact patterns instead:
+# Two exact patterns, not `!**-wip*`, which would also exclude
+# `v0.5.0-wip-extra` and any other suffix that starts with `-wip`:
 #   - `!**-wip`   matches a tag ending exactly in `-wip` (v0.5.0-wip)
 #   - `!**-wip.*` matches `-wip` followed by a dot-separated build tag
 #                 (v0.5.0-wip.1), which SemVer prerelease numbering allows
 # GitHub Actions tag filters use `**`/`*` glob matching (not regex), applied
-# to the full ref name; verified by construction against this repo's own tag,
-# `v0.5.0-wip` (`git tag` output, this session):
+# to the full ref name:
 #   - v0.5.0        matches `**[0-9]+.[0-9]+.[0-9]+*` and no exclude -> runs
 #   - v0.5.0-wip    matches the include AND matches `!**-wip`   -> excluded
 #   - v0.5.1.2-wip  matches the include AND matches `!**-wip`   -> excluded
 #
-# PATCH: manual runs only. Pushing a tag no longer starts this workflow; start
+# PATCH: manual runs only. Pushing a tag does not start this workflow; start
 # it by hand (workflow_dispatch) with "Use workflow from" set to the version
 # tag. The first step of `plan` refuses a branch, a non-version ref and a -wip
-# tag, the same rules the tag filters above enforced.
+# tag, the same rules as the tag filters above.
 on:
   workflow_dispatch:
 
@@ -257,8 +253,8 @@ jobs:
       - build-global-artifacts
     # Only run if we're "publishing", and only if plan, local and global didn't fail (skipped is fine)
     if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.publishing == 'true' && (needs.build-global-artifacts.result == 'skipped' || needs.build-global-artifacts.result == 'success') && (needs.build-local-artifacts.result == 'skipped' || needs.build-local-artifacts.result == 'success') }}
-    # PATCH (coordinator review item 3): the only job in this workflow that
-    # touches GitHub Releases (`gh release create`, below) is this one.
+    # PATCH: the only job in this workflow that touches GitHub Releases
+    # (`gh release create`, below) is this one.
     permissions:
       contents: write
     env:
@@ -284,11 +280,10 @@ jobs:
           pattern: artifacts-*
           path: target/distrib/
           merge-multiple: true
-      # Coordinator review item 1, verified at the source (cargo-dist v0.32.0,
-      # github.com/axodotdev/cargo-dist): this `dist host --steps=upload
-      # --steps=release` call does NOT create or publish a GitHub Release
-      # itself. `src/host.rs:32-42` (`do_host`) matches on `HostingStyle` and
-      # for the Github case does nothing but leave a comment:
+      # Checked against the source (cargo-dist v0.32.0, github.com/axodotdev/cargo-dist): this `dist
+      # host --steps=upload --steps=release` call does NOT create or publish a GitHub Release
+      # itself. `src/host.rs:32-42` (`do_host`) matches on `HostingStyle` and for the Github case
+      # does nothing but leave a comment:
       #   src/host.rs:35-37:
       #     HostingStyle::Github => {
       #         // implemented in CI backend
@@ -297,8 +292,7 @@ jobs:
       # command dist writes into this file's own `backend/ci/github.rs:516`
       # (`format!("gh release {action} {}", ...)`) -- i.e. the one call at
       # "Create GitHub Release" below, which already carries `--draft`. There
-      # is exactly one release-creation point in this workflow; no
-      # restructuring was needed to keep it that way.
+      # is exactly one release-creation point in this workflow.
       - id: host
         shell: bash
         run: |
@@ -352,15 +346,11 @@ jobs:
     # "host" however must run to completion, no skipping allowed!
     if: ${{ always() && needs.host.result == 'success' }}
     runs-on: "ubuntu-22.04"
-    # DEVIATION from the coordinator review's literal item 3 (which listed
-    # `host` and `announce` as the jobs needing `contents: write`): this job
-    # currently only checks out the repo and has no publish step that writes
-    # anything. Item 1 asked to "make the announce job unable to un-draft"
-    # the release; the surest way to guarantee that is to not grant it write
-    # access at all, so it inherits the workflow-level `contents: read`
-    # instead. If a future publisher step here needs to push (e.g. a
-    # Homebrew tap update), add `contents: write` to only that job then, with
-    # a comment naming the step that needs it.
+    # No `contents: write` here: this job only checks out the repository and
+    # publishes nothing, so it cannot un-draft the release. It inherits the
+    # workflow-level `contents: read`. If a publisher step added here needs to
+    # push (a Homebrew tap update, for example), add `contents: write` to only
+    # this job, with a comment naming the step that needs it.
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:

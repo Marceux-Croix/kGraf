@@ -1,5 +1,5 @@
 //! A check or gate runs with the network open, and says so, on a backend
-//! that cannot deny the network (Windows; decision 0011, amended 2026-10-06).
+//! that cannot deny the network (Windows; decision 0011).
 //! These tests stand in for that backend with a [`CheckNetwork`] value, so
 //! they run on macOS and Linux; nothing here ran on Windows.
 //!

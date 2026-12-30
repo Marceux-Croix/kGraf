@@ -11,12 +11,10 @@
 //! reversing a hash now requires the key, which requires the machine (or a
 //! copy of the key file, which `kgraf diag export` never includes).
 //!
-//! The key is **not** "stable within one process" as an earlier version of
-//! this crate's documentation claimed; it is stable for the life of the
-//! install (persisted next to the diagnostics file), so two different runs,
-//! weeks apart, still hash the same repeated path to the same value, which is
-//! what makes "the same secret path shows up three times" visible in
-//! `kgraf diag show` without naming the path.
+//! The key is not only stable within one process; it is stable for the life of the install
+//! (persisted next to the diagnostics file), so two different runs, weeks apart, still hash the
+//! same repeated path to the same value, which is what makes "the same secret path shows up three
+//! times" visible in `kgraf diag show` without naming the path.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

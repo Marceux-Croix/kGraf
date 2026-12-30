@@ -10,6 +10,9 @@ authors.workspace = true
 
 # Explicit versions for third-party entries; the main session hoists them later.
 [dependencies]
+# Per-variant error codes for the local diagnostics file (decision 0069). No cycle: kgraf-diag
+# depends on neither this crate nor anything above it.
+kgraf-diag.workspace = true
 kgraf-core = { path = "../kgraf-core" }
 kgraf-graph = { path = "../kgraf-graph" }
 kgraf-provider = { path = "../kgraf-provider" }

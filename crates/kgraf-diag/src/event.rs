@@ -1,5 +1,5 @@
 //! The event vocabulary this crate records. See the crate root for the file
-//! format and the standing rule this satisfies (decision 0069).
+//! format and the rule this satisfies (decision 0069).
 
 use serde::{Deserialize, Serialize};
 
@@ -25,8 +25,8 @@ impl Record {
 
 /// Milliseconds since the Unix epoch. Never panics: a clock before 1970 (the
 /// only way `duration_since` fails) reports 0 rather than taking down the
-/// caller's hot path over a diagnostics timestamp (standing rule: fail loud
-/// only where the failure is load-bearing; a lost timestamp is not).
+/// caller's hot path over a diagnostics timestamp (fail loud only where the failure is
+/// load-bearing; a lost timestamp is not).
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

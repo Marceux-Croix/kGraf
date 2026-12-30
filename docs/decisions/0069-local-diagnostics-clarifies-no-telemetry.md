@@ -1,42 +1,29 @@
-# Decision 0069: Local-only diagnostics clarifies "no telemetry"
+# Decision 0069: Local-only diagnostics, and what "no telemetry" means
 
 **Status:** Accepted
-**Related:** kGraf's local-only standing rule; `crates/kgraf-diag`
+**Related:** [decision 0071](0071-transcript-secret-scrubbing.md)
+
+## In short
+
+kGraf sends no usage data or crash reports anywhere. It does keep a small local file of usage counts and errors. If you want help, you can export that file and share it yourself.
 
 ## Context
 
-kGraf keeps a standing rule against telemetry: nothing about a user's project or machine is
-ever collected by kGraf as a project. That rule was written to forbid a hosted analytics
-service or an automatic crash reporter, the kind of mechanism many applications bundle by
-default. It was not written with a purely local diagnostic file in mind, and read literally it
-could be misapplied either to block a genuinely local, user-controlled diagnostic file, or,
-read the other way, to be treated as a loophole that later justifies something that actually
-does phone home.
+"No telemetry" was meant to forbid hosted analytics and automatic crash reports. Read loosely, it could also block a useful local file, or be stretched to permit something that sends data out.
 
 ## Decision
 
-kGraf keeps one capped, local file of basic usage counts and every error it encounters, each
-labeled with a stable glossary code. This is diagnostics, not telemetry, because nothing in it
-is ever transmitted anywhere: the code that writes this file contains no networking code at
-all, not a client, not an opt-in upload, not a background sync. If a problem ever needs
-diagnosing, the user runs a command that exports the file, and shares it however they choose,
-the same way they might attach a log file to a bug report.
+- kGraf keeps one capped local file of basic usage counts and errors, each error with a stable glossary code.
+- It is never transmitted. The code that writes it has no networking code, not even an opt-in upload. You run a command to export it and share it however you like.
+- The rule is: no telemetry leaves the machine; a local, user-exported diagnostics file is permitted.
+- **One code per error variant**, enforced by the compiler for the main error types: a new variant without a code does not build. Internal error types surface through one of those variants, which carries the code. The glossary is generated from the code that defines it.
+- **Errors shown in the app are recorded.** kGraf compares what the window shows with what was already recorded, so a new error message cannot be forgotten. Every record is scrubbed of secrets.
 
-The no-telemetry rule is clarified to read: no telemetry ever leaves the machine; a local,
-user-exported diagnostics file is a distinct and permitted thing.
+## Options rejected
 
-## Consequences
+- **Ordinary logs only:** uncapped, no shared error codes, and you must reproduce a problem with logging turned up.
+- **A hosted crash reporter:** a service kGraf operates, which the rule forbids.
 
-- A future feature that wants to send anything from this file anywhere is a new decision in
-  its own right; this one does not pre-authorize that.
-- The file's error glossary is generated directly from the code that defines it, so the two
-  cannot silently drift apart.
+## Consequences and limits
 
-## Alternatives considered
-
-- **Rely only on ordinary application logging.** Rejected: ordinary logs are not capped, carry
-  no common error glossary, and require a user to reproduce a problem with logging turned up,
-  which is a worse diagnostic experience than exporting one small file.
-- **A hosted crash reporter.** Rejected outright: this is exactly what the no-telemetry rule
-  forbids, opt-in or not, because it is a service kGraf operates rather than one the user
-  configured with their own credentials.
+Sending anything from this file anywhere would need a new decision.

@@ -35,6 +35,10 @@ tree-sitter-c-sharp.workspace = true
 tree-sitter-php.workspace = true
 ignore.workspace = true
 
+[features]
+# Per-handle read counts (`read_count.rs`) for other crates' cost tests.
+test-support = []
+
 [dev-dependencies]
 tempfile.workspace = true
 # `check_session_records` (decision 0067): `SharedSessions`'s own tests check
@@ -50,4 +54,8 @@ harness = false
 
 [[bench]]
 name = "leases"
+harness = false
+
+[[bench]]
+name = "cold_index"
 harness = false

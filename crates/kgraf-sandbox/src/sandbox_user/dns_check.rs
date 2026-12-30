@@ -104,9 +104,8 @@ pub struct ProbeResult {
 ///
 /// A missing witness must never read as a pass, so the caller turns `None`
 /// into [`DnsVerdict::NotProved`]. The line `KGRAF-DNS-CODE=` with nothing
-/// after it used to set the "a status was printed" flag by its prefix alone
-/// and leave the code unset, which the old polarity read as a local failure,
-/// that is, as confinement.
+/// after it must not set a "status printed" result by its prefix alone, which would read as a local
+/// failure, that is, as confinement.
 pub fn parse_probe(stdout: &str) -> Option<ProbeResult> {
     let mut code = None;
     let mut ended = false;
@@ -455,8 +454,7 @@ mod tests {
     #[test]
     fn output_without_an_end_marker_or_a_witness_is_not_evidence() {
         // The exact shape of the defect: the status line cut off after the
-        // marker. It used to parse as "a status was printed, code unknown",
-        // which the old polarity read as a local failure.
+        // marker. Read as "a status was printed, code unknown", it would count as a local failure.
         assert_eq!(parse_probe(CODE_MARK), None);
         assert_eq!(parse_probe(&format!("{CODE_MARK}\n{END_MARK}")), None);
         assert_eq!(parse_probe(&format!("{CODE_MARK}?\n{END_MARK}")), None);

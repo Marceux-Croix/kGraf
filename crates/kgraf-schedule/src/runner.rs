@@ -3,13 +3,11 @@
 //! This crate owns recurrence, timezones, jitter and the claim table. It does not own
 //! starting a run: decision 0052 makes a scheduled run "an orchestrator run started by
 //! the clock", and the orchestrator is what knows how to start one, check
-//! readiness, take leases, and record ledger spend. The task for this crate is to
-//! expose the trait the orchestrator implements later, not to depend on
-//! `kgraf-orchestrator` itself, which would invert the dependency of scheduling on
-//! the orchestrator (scheduling depends on the orchestrator and nothing is built before
-//! it exists).
+//! readiness, take leases, and record ledger spend. This crate exposes the trait the orchestrator
+//! implements and does not depend on `kgraf-orchestrator` itself, which would invert the dependency
+//! of scheduling on the orchestrator (scheduling depends on the orchestrator).
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::error::ScheduleError;
 use crate::failure::FailureClass;
@@ -40,6 +38,6 @@ pub trait RunStarter: Send + Sync {
     async fn start_run(
         &self,
         schedule_id: &str,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
     ) -> Result<RunStartOutcome, ScheduleError>;
 }

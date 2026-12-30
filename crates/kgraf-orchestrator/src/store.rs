@@ -53,6 +53,10 @@ pub enum StoreError {
     Poisoned,
     #[error("gate decision: {0}")]
     Decision(String),
+    /// A test fault at a catalogued persistence step (`crate::failpoints`);
+    /// never raised in a release build.
+    #[error(transparent)]
+    Fault(#[from] kgraf_core::failpoint::Fault),
     #[error("run directory {path:?}: {source}")]
     Io {
         path: PathBuf,
@@ -183,8 +187,11 @@ impl RunStore {
             None => (None, None),
         };
         let part = part.as_ref().filter(|p| !p.nodes.is_empty());
+        let scope = record.run.as_str();
+        kgraf_core::failpoint::check("run_state.save.before_write", scope)?;
         self.with(|g| {
             let write = g.put_record_with_mirror(&key, &text, part)?;
+            kgraf_core::failpoint::check("run_state.save.after_write", scope)?;
             if write.error.is_none() {
                 let mut cache = self
                     .mirrored
@@ -221,6 +228,7 @@ impl RunStore {
             return Ok(None);
         };
         let full = crate::work_mirror::mirror(&record);
+        kgraf_core::failpoint::check("run_state.resume.mirror", run.as_str())?;
         self.with(|g| {
             let matched = g.plan_mirror_matches(&full)?;
             // A mirror that already matches is not written: a resume of every run
@@ -332,6 +340,7 @@ impl RunStore {
     /// Mark a run as one a restart should resume.
     pub fn set_active(&self, run: &RunId) -> Result<(), StoreError> {
         let key = active_key(run);
+        kgraf_core::failpoint::check("run_state.active.set", run.as_str())?;
         self.with(|g| Ok(g.set_meta(&key, "1")?))
     }
 
@@ -344,6 +353,7 @@ impl RunStore {
 
     pub fn clear_active(&self, run: &RunId) -> Result<(), StoreError> {
         let key = active_key(run);
+        kgraf_core::failpoint::check("run_state.active.clear", run.as_str())?;
         self.with(|g| Ok(g.set_meta(&key, "")?))
     }
 }
@@ -406,7 +416,13 @@ impl RunFiles {
 
     /// A worker's transcript file.
     pub fn worker_transcript(&self, worker: &str) -> PathBuf {
-        self.dir.join("workers").join(format!("{worker}.jsonl"))
+        self.dir.join(Self::worker_transcript_rel(worker))
+    }
+
+    /// A worker's transcript file, relative to the run directory: the name
+    /// the trace gives a reader.
+    pub fn worker_transcript_rel(worker: &str) -> String {
+        format!("workers/{worker}.jsonl")
     }
 
     /// The run's trace file.
@@ -515,3 +531,7 @@ mod tests {
         assert_eq!(store.load(&RunId::new("r1")).expect("load"), None);
     }
 }
+
+#[cfg(test)]
+#[path = "store_failpoints_tests.rs"]
+mod failpoint_tests;

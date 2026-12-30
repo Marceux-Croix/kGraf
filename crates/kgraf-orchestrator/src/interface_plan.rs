@@ -1,12 +1,10 @@
 //! The interface call: the second planner question when contract checks are on.
 //!
-//! The decomposition is asked in two calls (decision 0030, amendment of
-//! 2026-10-02). The first returns the contracts only. The second is given the
-//! accepted contracts, which contract consumes which, and the repository
-//! context, and returns `{"interfaces":[...]}` only. An interface the planner
-//! gets wrong is asked for again on its own budget, with the planner's previous
-//! answer and the specific refusal; the contracts are never asked for again
-//! because an interface was wrong.
+//! The decomposition is asked in two calls (decision 0030). The first returns the contracts only.
+//! The second is given the accepted contracts, which contract consumes which, and the repository
+//! context, and returns `{"interfaces":[...]}` only. An interface the planner gets wrong is asked
+//! for again on its own budget, with the planner's previous answer and the specific refusal; the
+//! contracts are never asked for again because an interface was wrong.
 //!
 //! Why two calls: one call that carried both regenerated the whole plan on
 //! every interface refusal (minutes each on a local model), the model never saw

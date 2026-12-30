@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, FontId, Rect};
 
+use crate::agent_name::agent_name;
 use crate::badges;
 use crate::budget::RenderBudget;
 use crate::call_trace::NodeTrace;
@@ -85,8 +86,8 @@ pub fn warnings_of(
     let mut push = |kind, text: String| out.push(Warning { text, kind });
     if unindexed_leases > 0 {
         push(
-            WarningKind::Broken,
-            format!("{unindexed_leases} lease(s) on unindexed paths"),
+            WarningKind::Neutral,
+            format!("{unindexed_leases} claimed file(s) not on the graph yet"),
         );
     }
     if let Some((drawn, budget)) = over_budget {
@@ -142,6 +143,9 @@ pub struct ProjectView {
     timings: ProjectTimings,
     /// The plan overlay as last given; reapplied after a reload replaces the model.
     plan: Vec<PlanNode>,
+    /// The session graph as last given; reapplied after a reload, and when a lease is
+    /// taken or dropped, because a session with a lease is drawn as its holder.
+    sessions: kgraf_graph::sessions::SessionGraph,
     /// The direct-message marks by work-node key, as the shell last gave them.
     direct: HashMap<String, crate::direct_marks::DirectMark>,
     /// Counts changes to the model, so a reader's derived index knows when to
@@ -218,6 +222,7 @@ impl ProjectView {
             fold_state_error: error,
             timings: ProjectTimings::default(),
             plan: Vec::new(),
+            sessions: Default::default(),
             direct: HashMap::new(),
             generation: 0,
             agent_notes: HashMap::new(),
@@ -434,9 +439,10 @@ impl ProjectView {
             } else if let Some(holder) = model.agent_at(slot) {
                 // Notes are keyed by the holder without its process nonce.
                 let key = holder.rsplit_once('@').map_or(holder, |(h, _)| h);
+                let name = agent_name(holder);
                 let text = match self.agent_notes.get(key) {
-                    Some(note) => format!("{holder}: {note}"),
-                    None => holder.to_owned(),
+                    Some(note) => format!("{name}: {note}"),
+                    None => name.to_owned(),
                 };
                 out.push(Label {
                     slot,
@@ -518,10 +524,15 @@ impl ProjectView {
     /// (`SessionGraph` carries no `PartialEq`, by design: it is a read, not a value
     /// two frames should ever compare).
     pub fn set_sessions(&mut self, graph: &kgraf_graph::sessions::SessionGraph) {
+        self.sessions = graph.clone();
+        self.apply_sessions();
+    }
+
+    fn apply_sessions(&mut self) {
         self.generation += 1;
         if let State::Live(live) = &mut self.state {
             let Live { model, view } = live.as_mut();
-            if let Err(e) = model.set_sessions(view.galaxy_mut(), graph) {
+            if let Err(e) = model.set_sessions(view.galaxy_mut(), &self.sessions) {
                 self.error = Some(format!("drawing sessions: {e}"));
             }
         }
@@ -628,15 +639,19 @@ impl ProjectView {
                         self.chunks.forget_cut();
                         self.refresh_fold(false);
                         self.apply_plan();
+                        self.apply_sessions();
                     }
                     Err(e) => self.error = Some(format!("building the scene: {e}")),
                 }
             }
             FeedEvent::Changes { batch, .. } => {
+                let mut holders_changed = false;
                 if let State::Live(live) = &mut self.state {
                     let t0 = Instant::now();
+                    let before = holders(&live.model);
                     match live.model.apply(live.view.galaxy_mut(), &batch) {
                         Ok(report) => {
+                            holders_changed = holders(&live.model) != before;
                             self.generation += 1;
                             let Live { model, view } = live.as_mut();
                             self.chunks.refresh(model, view.galaxy_mut(), true);
@@ -657,6 +672,9 @@ impl ProjectView {
                             self.feed.request_reload();
                         }
                     }
+                }
+                if holders_changed {
+                    self.apply_sessions();
                 }
             }
             FeedEvent::Failed(e) => self.error = Some(e),
@@ -736,7 +754,34 @@ impl ProjectView {
                 };
                 let Live { model, view } = live.as_mut();
                 if let Some(r) = view.last_rect() {
-                    labels::draw(ui, r, view.galaxy(), &labels, palette.text_halo);
+                    // The warnings below the labels in this function are painted top
+                    // center, and the shell paints the selection's title above them;
+                    // labels keep off both.
+                    let mut keep_off = Vec::new();
+                    if !self.hud && !warnings.is_empty() {
+                        keep_off.push(Rect::from_center_size(
+                            egui::pos2(
+                                rect.center().x,
+                                rect.top() + self.overlay_top + 11.0 * warnings.len() as f32,
+                            ),
+                            egui::vec2(260.0, 22.0 * warnings.len() as f32),
+                        ));
+                    }
+                    if !self.hud && view.galaxy().selection().is_some() {
+                        keep_off.push(Rect::from_min_size(
+                            rect.min,
+                            egui::vec2(rect.width(), self.overlay_top),
+                        ));
+                    }
+                    labels::draw(
+                        ui,
+                        r,
+                        view.galaxy(),
+                        &labels,
+                        view.hovered(),
+                        &keep_off,
+                        palette.text_halo,
+                    );
                     let galaxy = view.galaxy();
                     crate::work_marks::draw(ui, r, galaxy, model, &palette);
                     crate::direct_marks::draw(ui, r, galaxy, model, &self.direct, &palette);
@@ -828,6 +873,14 @@ impl ProjectView {
     }
 }
 
+/// The lease holders drawn now.
+fn holders(model: &ProjectModel) -> std::collections::BTreeSet<String> {
+    model
+        .agents()
+        .map(|(holder, _)| holder.to_owned())
+        .collect()
+}
+
 /// Each agent's letter and state for its disk (STG-DRAW-7): the state is the most
 /// urgent of its tasks' (failed, then needs input, then working), except that nothing
 /// overrides a failure. Covers both lease-holding agents (`model.agents()`) and
@@ -838,8 +891,7 @@ fn actor_marks(model: &ProjectModel) -> Vec<(u32, char, badges::ActorState, bool
     let overlay = model.session_overlay();
     for (holder, slot) in model.agents().chain(overlay.slots()) {
         let is_resolver = overlay.is_resolver(holder);
-        let name = holder.rsplit_once('@').map_or(holder, |(h, _)| h);
-        let name = name.rsplit('/').next().unwrap_or(name);
+        let name = agent_name(holder);
         // A resolver's letter is always "R" (style guide CMP-AV-6), never the holder's own initial:
         // the mark must read apart from an ordinary actor at a glance, not merely by shape.
         let letter = if is_resolver {
@@ -891,8 +943,9 @@ fn center_text(ui: &mut egui::Ui, rect: Rect, text: &str, color: Color32) {
 mod tests {
     use super::*;
 
-    /// Refused cycles and leases on unindexed paths are broken data; over the budget is
-    /// a state. COL-7 and COL-5.
+    /// Refused cycles are broken data. Over the budget is a state, and so is a claim on
+    /// a file the graph does not hold: every file a worker is about to create is one.
+    /// COL-7 and COL-5.
     #[test]
     fn each_warning_has_its_kind() {
         use WarningKind::{Broken, Neutral};
@@ -900,7 +953,7 @@ mod tests {
             .iter()
             .map(|w| w.kind)
             .collect();
-        assert_eq!(kinds, [Broken, Neutral, Broken, Broken]);
+        assert_eq!(kinds, [Neutral, Neutral, Broken, Broken]);
         assert!(warnings_of(0, None, 0, 0).is_empty());
     }
 

@@ -16,11 +16,17 @@ async-trait.workspace = true
 futures-util.workspace = true
 gcp_auth.workspace = true
 reqwest.workspace = true
+kgraf-tls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+kgraf-tls = { workspace = true, features = ["test-support"] }
 wiremock.workspace = true
 tempfile.workspace = true
+# A throwaway RSA key for the service-account token test (src/tls_tests.rs); both
+# already in the lock file (aws-lc-rs: ISC AND Apache-2.0; base64: MIT OR Apache-2.0).
+aws-lc-rs = "1"
+base64 = "0.22"

@@ -1,7 +1,7 @@
 //! [`McpCaller`] implemented on `rmcp` (Apache-2.0, `modelcontextprotocol/rust-sdk`,
 //! license verified at crates.io 2026-09-26), for stdio and Streamable HTTP servers.
 //!
-//! **Why `rmcp` alone, and not codex-rs's `rmcp-client` too (0055 reuse survey).**
+//! **Why `rmcp` alone, and not codex-rs's `rmcp-client` too (decision 0055).**
 //! codex-rs's `rmcp-client` was evaluated. Its process-transport and OAuth code is
 //! not separable from a dozen codex-internal crates it depends on directly
 //! (`codex-api`, `codex-config`, `codex-secrets`, `codex-keyring-store`,
@@ -33,7 +33,7 @@
 //! with a cleared environment plus a small allowlist
 //! ([`INHERITED_ENV_ALLOWLIST`]) and the server's own configured `env`, so a
 //! provider API key or other secret sitting in this process's environment for an
-//! unrelated reason is not silently handed to every stdio MCP server .
+//! unrelated reason is not silently handed to every stdio MCP server.
 //!
 //! **A stdio server runs in its own process group** (a Unix process group via
 //! `process-wrap`'s `ProcessGroup::leader`, a Windows Job Object via `JobObject`),
@@ -91,8 +91,8 @@ const MAX_STDERR_LINE_CHARS: usize = 4_096;
 const MAX_STDERR_LINES_LOGGED: usize = 200;
 
 /// How often, at most, a failed GET stream is reopened before it is given up, and
-/// the longest wait between two attempts. `rmcp`'s default retries forever
-///. The GET stream is optional in MCP; requests and their replies
+/// the longest wait between two attempts. `rmcp`'s default retries forever.
+/// The GET stream is optional in MCP; requests and their replies
 /// keep working without it.
 const GET_STREAM_MAX_RETRIES: usize = 5;
 const GET_STREAM_MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
@@ -120,11 +120,23 @@ fn client_info() -> ClientConfig {
 /// `Authorization`; for a plain-http loopback server it sees them in clear. A
 /// proxy is used only when the server's configuration names one
 /// ([`McpServerConfig::proxy`]).
-pub fn base_http_client_builder(timeout: Duration) -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
+///
+/// **Post-quantum TLS**. The builder carries kgraf-tls's configuration
+/// (decision 0103), which trusts the operating system's store.
+///
+/// # Errors
+///
+/// [`kgraf_tls::TlsError`] when that configuration cannot be built; no
+/// classical-only builder is returned in its place.
+pub fn base_http_client_builder(
+    timeout: Duration,
+) -> Result<reqwest::ClientBuilder, kgraf_tls::TlsError> {
+    let tls = kgraf_tls::client_config(kgraf_tls::Trust::Platform)?;
+    Ok(reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-        .connect_timeout(timeout)
+        .connect_timeout(timeout))
 }
 
 /// The base client for one server: [`base_http_client_builder`], its headers,
@@ -138,6 +150,7 @@ fn http_client_for(
         reason,
     };
     let mut builder = base_http_client_builder(Duration::from_millis(config.timeout_ms()))
+        .map_err(|e| setup(e.to_string()))?
         .default_headers(headers);
     if let Some(proxy) = config.proxy() {
         let proxy = reqwest::Proxy::all(proxy)
@@ -246,6 +259,35 @@ pub enum McpConnectError {
     /// unexpected content type). Credentials removed.
     #[error("the HTTP transport to MCP server `{server}` failed: {detail}")]
     HttpTransport { server: String, detail: String },
+}
+
+kgraf_diag::impl_diag_code!(McpConnectError, "kgraf-mcp", {
+    WrongTransport => "KG-0820",
+    BadHeader => "KG-0821",
+    Setup => "KG-0822",
+    Connect => "KG-0823",
+    Service => "KG-0824",
+    AuthorizationRequired => "KG-0825",
+    HeaderEnv => "KG-0826",
+    HttpStatus => "KG-0827",
+    SessionExpired => "KG-0828",
+    ProtocolVersion => "KG-0829",
+    ServerError => "KG-0830",
+    HttpTransport => "KG-0831",
+});
+
+#[cfg(test)]
+mod diag_code_tests_mcp_connect_error {
+    use super::*;
+
+    /// Every code the enum names is a glossary entry of this crate.
+    #[test]
+    fn every_mcp_connect_error_code_is_a_glossary_entry_of_kgraf_mcp() {
+        assert_eq!(
+            kgraf_diag::unlisted_codes(McpConnectError::DIAG_CODES, "kgraf-mcp"),
+            Vec::<String>::new()
+        );
+    }
 }
 
 /// One live connection to an MCP server, over whichever transport it configured.
@@ -1215,6 +1257,7 @@ mod tests {
         });
 
         let client = base_http_client_builder(Duration::from_secs(5))
+            .expect("tls")
             .build()
             .expect("client");
         let response = client

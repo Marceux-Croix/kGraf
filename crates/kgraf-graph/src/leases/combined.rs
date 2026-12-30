@@ -1,11 +1,10 @@
 //! The single admission path for both grains of lease.
 //!
-//! An earlier version had a gap: [`super::LeaseRegistry::acquire_all`] and
-//! [`super::node::LeaseRegistry::acquire_node_set`] (as they were: two independent
-//! functions, each with its own transaction) never checked each other's table. Agent A
-//! could hold a whole-file lease on `f.rs` while agent B was, at the same time, granted
-//! a node lease on a node inside `f.rs`, the two registries had no way to notice they
-//! were protecting the same code.
+//! Two independent functions, each with its own transaction, would leave a gap:
+//! [`super::LeaseRegistry::acquire_all`] and [`super::node::LeaseRegistry::acquire_node_set`] would
+//! never check each other's table. Agent A could hold a whole-file lease on `f.rs` while agent B
+//! is, at the same time, granted a node lease on a node inside `f.rs`, the two registries having no
+//! way to notice they protect the same code.
 //!
 //! There is exactly one way to close that hole correctly: **one transaction that reads
 //! both tables before writing either.** Two transactions checking each other's table

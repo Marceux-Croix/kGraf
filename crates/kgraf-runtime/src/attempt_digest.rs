@@ -1,5 +1,5 @@
 //! What an attempt tried and what failed, built from its transcript with no
-//! model call (decision 0018, amendment of 2026-10-13).
+//! model call (decision 0018).
 //!
 //! When an attempt ends before verification, the next attempt at the same
 //! contract starts from the same brief. Without this it learns what stopped

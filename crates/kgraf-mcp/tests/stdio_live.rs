@@ -1,11 +1,10 @@
-//! The real-speaker rule: `RmcpCaller` is verified against a real, running MCP speaker, not a
+//! `RmcpCaller` is verified against a real, running MCP speaker, not a
 //! mock. This test spawns `mcp-echo-server` (`kgraf-mcp-test-server`, a second
 //! real OS process, dev-dependency-only) and talks real MCP to it over stdio:
 //! `initialize`, `tools/list`, and `tools/call` round trips exercising text,
 //! binary, tool-level-error, environment-allowlist and cancellation behavior.
 //!
-//! No network access: the server is a local child process, matching the real-speaker rule's "do
-//! not contact hosted servers".
+//! No network access: the server is a local child process, so no hosted server is contacted.
 
 use kgraf_mcp::{
     InMemoryAttributionSink, McpAttributionSink, McpCallKind, McpServerConfig, McpTransport,

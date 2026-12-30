@@ -65,9 +65,12 @@ tokio = { workspace = true, features = ["rt", "sync", "macros", "fs", "io-util"]
 # decision 0051's egress rule does not cover this destination, so it is opt-in;
 # see `update_check.rs`'s module doc).
 reqwest.workspace = true
+kgraf-tls.workspace = true
 semver.workspace = true
 sha2.workspace = true
-chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+# Local-time clock for the activity card (system zone, so default features) and
+# schedule instants (`jiff::Timestamp`, as kgraf-schedule's API takes them).
+jiff = "1.0.3"
 # Settings file format; already in the lockfile through other crates.
 toml = "1.1.6"
 # Blocks on wgpu's async adapter calls in the headless probe; eframe uses the same.
@@ -152,6 +155,7 @@ windows-sys = { version = "0.61", features = [
 embed-resource = "3.0"
 
 [dev-dependencies]
+kgraf-tls = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 # The update check's own tests run against a local fake server, never the
 # real GitHub API (decision 0051: no test may make a

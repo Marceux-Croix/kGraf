@@ -51,13 +51,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-/// Where a rate-limiter notice is said (the
-/// two `eprintln!`s this module used to raise were only ever seen by a CLI
-/// invocation; the desktop shell has no stderr a user watches). Mirrors
-/// `kgraf_secrets::RefusalSink`: until a sink is set, notices queue in
-/// [`take_rate_limit_notices`], which the shell polls once per frame exactly
-/// as it already polls `kgraf_secrets::take_refusal_notices`; the CLI's own
-/// sink prints to stderr, so the CLI's behavior is unchanged.
+/// Where a rate-limiter notice is said (an `eprintln!` is only ever seen by a CLI invocation; the
+/// desktop shell has no stderr a user watches). Mirrors `kgraf_secrets::RefusalSink`: until a sink
+/// is set, notices queue in [`take_rate_limit_notices`], which the shell polls once per frame
+/// exactly as it already polls `kgraf_secrets::take_refusal_notices`; the CLI's own sink prints to
+/// stderr, so the CLI's behavior is unchanged.
 pub type NoticeSink = Box<dyn Fn(&str) + Send + Sync>;
 
 struct Notices {
@@ -309,8 +307,7 @@ impl RouteLimiter {
     /// If this process's own registration loses to a limit already
     /// registered more recently by another process, this says **one**
     /// notice (see [`say`]), naming both limits, here at bind time rather
-    /// than on every check (the previous version's
-    /// mismatch warning printed on every call that saw one).
+    /// than on every call that sees a mismatch.
     pub fn bind_key(&self, key_id: &str) {
         if let Backend::Shared {
             store,
@@ -460,8 +457,8 @@ impl RouteLimiter {
         loop {
             // A shared check's wait for its locks is bounded
             // by what is left of this call's own `max_wait_ms`, not by this
-            // module inventing its own ceiling (or SQLite's default, which
-            // multiplied out to about 1,000 s before this fix).
+            // module inventing its own ceiling (or SQLite's default, which can multiply out to
+            // about 1,000 s).
             let remaining = max
                 .saturating_sub(start.elapsed())
                 .max(Duration::from_millis(1));
@@ -1303,14 +1300,12 @@ mod tests {
         }
     }
 
-    /// The previous design took the in-process
-    /// `std::sync::Mutex<Connection>` unconditionally, outside any budget, so
-    /// eight callers on one route stalled behind a ninth (a stuck lock
-    /// holder) stacked up to about the *sum* of their budgets (roughly 8.5 s
-    /// for eight 300 ms-budget callers), each parked on its own
-    /// blocking-pool thread the whole time. With the connection acquired
-    /// through `tokio::time::timeout` before any blocking thread is spent,
-    /// every caller returns within about its own budget instead.
+    /// Taking the in-process `std::sync::Mutex<Connection>` unconditionally, outside any budget,
+    /// would let eight callers on one route stalled behind a ninth (a stuck lock holder) stack up
+    /// to about the *sum* of their budgets (roughly 8.5 s for eight 300 ms-budget callers), each
+    /// parked on its own blocking-pool thread the whole time. With the connection acquired through
+    /// `tokio::time::timeout` before any blocking thread is spent, every caller returns within
+    /// about its own budget instead.
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
     async fn eight_callers_against_a_stalled_holder_all_return_within_about_their_budget() {
         let dir = tempfile::tempdir().expect("dir");
@@ -1359,9 +1354,8 @@ mod tests {
     /// holding the shared store's write lock for the whole budget) is
     /// distinguishable from a genuine rate-limit refusal, both in the error
     /// (`lock_contended`) and in `LimiterStats` (`lock_timeouts`, counted
-    /// apart from `refused`'s ordinary-refusal siblings). Without the fix,
-    /// both outcomes were the same `RateLimited` with no way to tell a stuck
-    /// lock from real load.
+    /// apart from `refused`'s ordinary-refusal siblings). Without that split, both outcomes would
+    /// be the same `RateLimited` with no way to tell a stuck lock from real load.
     #[tokio::test]
     async fn a_stuck_lock_is_distinguished_from_a_real_rate_limit_refusal() {
         let dir = tempfile::tempdir().expect("dir");

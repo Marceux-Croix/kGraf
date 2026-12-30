@@ -9,7 +9,7 @@
 //! Run: `cargo bench -p kgraf-provider --bench ledger_concurrent`. Set
 //! `LEDGER_BENCH_MEMORY=1` for an in-memory ledger (no fsync, no anchor file).
 //!
-//! **Measured 2026-09-26**, 16 tasks on disk, medians of five alternating
+//! **Measured**, 16 tasks on disk, medians of five alternating
 //! before/after runs on one shared machine (load average 6 to 11). "Before" is
 //! the ledger with one mutex-guarded connection; "after" is the writer thread
 //! with group commit, SQL aggregates and the anchor flushed with plain `fsync`.

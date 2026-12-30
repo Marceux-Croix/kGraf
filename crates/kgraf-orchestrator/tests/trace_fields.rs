@@ -143,10 +143,38 @@ fn old_trace_lines_parse_and_new_lines_name_the_fields() {
         error: None,
         last_stop: Some(StopReason::MaxTokens),
         tool_calls: 4,
+        transcript: None,
     })
     .expect("write");
     assert_eq!(json["last_stop"], "max_tokens");
     assert_eq!(json["tool_calls"], 4);
+}
+
+/// A finished worker names its transcript, relative to the run directory, and
+/// the file is there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn worker_finished_names_its_transcript_file() {
+    let dir = tempfile::tempdir().expect("dir");
+    let p = run_one(dir.path()).await;
+    let trace = trace_of(&p).await;
+    let (worker, transcript) = trace
+        .iter()
+        .find_map(|e| match e {
+            TraceEvent::WorkerFinished {
+                contract,
+                worker,
+                transcript,
+                ..
+            } if contract == "a" => Some((worker.clone(), transcript.clone())),
+            _ => None,
+        })
+        .expect("a finished worker");
+    let rel = transcript.expect("a transcript name");
+    assert_eq!(rel, format!("workers/{worker}.jsonl"));
+    assert!(
+        p.dir.join("runs").join("r1").join(&rel).is_file(),
+        "{rel} is not in the run directory"
+    );
 }
 
 /// What the trace says was accepted equals what the workers received, and the

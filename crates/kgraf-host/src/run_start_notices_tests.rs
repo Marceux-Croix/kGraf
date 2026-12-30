@@ -48,9 +48,7 @@ async fn a_vacuous_verify_is_said_and_traced_at_run_start() {
         .collect();
     assert_eq!(vacuous.len(), 1, "{said:?}");
     assert!(
-        vacuous[0]
-            .plain_text()
-            .is_some_and(|s| s.contains("verifies nothing")),
+        vacuous[0].sentence().contains("verifies nothing"),
         "{vacuous:?}"
     );
     assert_eq!(traced(&trace, "verifies nothing"), 1, "{trace}");
@@ -101,13 +99,4 @@ fn the_caps_sentence_names_each_cap_that_is_set() {
         s.contains("caps (cap_task, cap_hour)") && s.contains("they are ignored"),
         "{s}"
     );
-}
-
-#[test]
-fn only_these_notices_have_plain_text() {
-    assert_eq!(
-        crate::Notice::CapsIgnored("a".into()).plain_text(),
-        Some("a")
-    );
-    assert_eq!(crate::Notice::LocalServer("a".into()).plain_text(), None);
 }

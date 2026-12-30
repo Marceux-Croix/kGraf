@@ -31,9 +31,8 @@
 //!   run's leftover log (at startup) and the current run's own (mid-run, the first
 //!   time a write would cross the cap) -- both go through the same
 //!   `rotate_keeping_tail`, which keeps the last 2 MiB as `<name>.log.1` rather than
-//!   either deleting an oversized log outright (an earlier version did exactly that,
-//!   throwing away the most recent, most useful lines) or letting either file grow
-//!   without bound.
+//!   either deleting an oversized log outright (which would throw away the most recent, most useful
+//!   lines) or letting either file grow without bound.
 //! - The "no console attached" notice is written only through the stream(s)
 //!   that actually got redirected to the log file, never blindly to both.
 //! - `FreeConsole` when `AttachConsole` succeeds but the `CONOUT$` device

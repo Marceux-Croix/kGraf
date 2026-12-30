@@ -3,11 +3,10 @@
 //! runs (`kgraf_host::worker`), and recording the result.
 //!
 //! Each attempt gets its own throwaway git repository (`gitutil`), so
-//! concurrent attempts never share a worktree (SR "disjoint writes" holds
-//! trivially: every attempt has its own repository, not just its own
-//! worktree). Merge-back never moves a branch (`kgraf-cli`'s worker command
-//! docs): a satisfied brief is checked against the attempt's own commit,
-//! extracted with `gitutil::checkout_commit`.
+//! concurrent attempts never share a worktree (the rule that concurrent writers never share a
+//! working tree holds trivially: every attempt has its own repository, not just its own worktree).
+//! Merge-back never moves a branch (`kgraf-cli`'s worker command docs): a satisfied brief is
+//! checked against the attempt's own commit, extracted with `gitutil::checkout_commit`.
 //!
 //! **No route is ever refused for price** (a spend cap is
 //! overcontrol here, since a provider's own console already limits spend).

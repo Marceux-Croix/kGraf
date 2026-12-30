@@ -138,10 +138,16 @@
 
 mod assembler;
 mod attempt_processes;
+mod bounded_wait;
+mod build_sizes;
+#[cfg(test)]
+mod build_sizes_tests;
 pub mod config;
+mod consult_config;
 pub mod deps;
 mod earlier_delivery;
 pub mod error;
+mod gate_folder;
 mod gates;
 pub mod host;
 pub mod land;
@@ -150,16 +156,21 @@ mod local_priority_notice;
 mod local_server;
 mod local_version;
 pub mod migrate;
+mod notice_text;
 mod python_probe;
 pub mod reasoning;
 pub mod rule_conflicts;
 mod run_start_notices;
 mod scoped_check;
 mod stream_route;
+mod tls_check;
+mod tls_notice;
+pub mod tls_prober;
 pub mod user_routes;
 mod vacuous_verify;
 mod verifier;
 pub mod worker;
+mod workspace_reuse;
 mod workspace_spare;
 mod workspaces;
 
@@ -181,5 +192,7 @@ mod deps_gate_tests;
 mod e2e_rt;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod workspace_reuse_tests;
 #[cfg(test)]
 mod workspace_spare_tests;

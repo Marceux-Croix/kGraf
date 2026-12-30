@@ -578,7 +578,7 @@ mod tests {
         assert!(err.contains("Cargo.toml"), "{err}");
         assert!(err.contains("*** End of File"), "{err}");
         assert!(err.contains("*** Add File: Cargo.toml"), "{err}");
-        // An `@@` context does not anchor it either: it used to append at the end.
+        // An `@@` context does not anchor it either: it must not append at the end.
         let chunks = update_chunks("*** Update File: f\n@@ b\n+new");
         let err = derive("a\nb\nc\n", "f", &chunks).unwrap_err();
         assert!(err.contains("only `+` lines"), "{err}");

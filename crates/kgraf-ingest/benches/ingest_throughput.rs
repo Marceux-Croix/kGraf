@@ -5,7 +5,7 @@
 //! source files, roughly matching what a real project's non-binary tree
 //! looks like. PDF and DOCX are excluded from the throughput number because
 //! their cost is dominated by the (already separately understood) cost of
-//! `pdf-extract`/`docx-rs` per file, not by the walker or dispatch this
+//! `pdf-extract` and the DOCX reader per file, not by the walker or dispatch this
 //! benchmark is measuring; each format's own extraction cost is exercised by
 //! its own unit test.
 

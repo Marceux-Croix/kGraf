@@ -959,15 +959,15 @@ impl Workspace {
     }
 
     /// Closes project `i`, unless it works: a run hosted here, a scheduled run or
-    /// any work its admission has in flight, or a run lease a live process holds
-    ///. Stop the work first; its record stays resumable.
+    /// any work its admission has in flight, or a run lease a live process holds.
+    /// Stop the work first; its record stays resumable.
     ///
     /// With a scheduler, the close pauses it across the check and the removal,
     /// so no scheduled run is admitted between "idle" and the drop. Taking the
     /// pause waits out a tick in progress, which may take a while, so it is
     /// taken on a thread of its own: the close is [`CloseStart::Pending`], the
     /// row says "Closing", and [`Self::tick`] finishes it (or says why not, in
-    /// [`Self::take_close_error`]). The UI never waits (final check item 3). The
+    /// [`Self::take_close_error`]). The UI never waits. The
     /// closed project's parts are dropped on a thread of their own too.
     pub fn close(&mut self, i: usize) -> Result<CloseStart, String> {
         let Some(p) = self.projects.get_mut(i) else {
@@ -1296,7 +1296,7 @@ mod tests {
         assert_eq!(take_seed_instruction(&root), None);
     }
 
-    /// Final check item 3: a close takes the scheduler's pause before it removes
+    /// A close takes the scheduler's pause before it removes
     /// the project, and waits for it off the UI thread. A tick in progress (here
     /// a pause the test holds) keeps the close pending, with the row saying so,
     /// and `close` itself returns at once; the close finishes when the tick

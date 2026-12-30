@@ -85,7 +85,7 @@ pub const ADAPTER: &str = "openai-responses";
 /// An OpenAI-protocol client.
 pub struct OpenAiAdapter {
     config: ProviderConfig,
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
     refuses_temperature_with_reasoning: bool,
     /// Whether `output_tokens` includes or excludes the reasoning share.
     /// Defaults to [`ReasoningDialect::Inclusive`], this protocol's own shape.
@@ -133,7 +133,14 @@ impl OpenAiAdapter {
         // `config.timeout` elapsed. `complete` and `stream` each apply
         // `config.timeout` at the call site instead: a whole-call bound for
         // `complete`, a per-chunk idle bound for `stream`.
+        let tls = kgraf_tls::client_config(kgraf_tls::Trust::BundledRoots).map_err(|e| {
+            ProviderError::Transport {
+                adapter: ADAPTER,
+                reason: e.to_string(),
+            }
+        })?;
         let http = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
             .connect_timeout(config.timeout)
             .build()
             .map_err(|e| ProviderError::Transport {
@@ -1455,8 +1462,8 @@ mod tests {
     fn reasoning_exceeding_output_under_the_inclusive_dialect_raises() {
         // `output_tokens` is documented to already contain the reasoning share, so a
         // reported reasoning count above it is impossible, not merely surprising.
-        // The old behavior clamped this to zero text output via `saturating_sub`;
-        // this must raise instead.
+        // Clamping this to zero text output via `saturating_sub` would hide it; this must raise
+        // instead.
         let raw = json!({
             "input_tokens": 100,
             "output_tokens": 10,

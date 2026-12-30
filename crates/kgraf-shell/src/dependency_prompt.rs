@@ -1,6 +1,6 @@
 //! The window's question when a run's dependencies need fetching, or its
 //! install commands need running in the sandbox, and the project has no
-//! answer yet (decision 0087, amended 2026-10-07).
+//! answer yet (decision 0087).
 //!
 //! The run's start fails at the host's dependency gate, before anything of it
 //! is built. The box then shows the question as a pinned approval card (the
@@ -25,7 +25,7 @@ use kgraf_orchestrator::{AskAnswer, PendingAsk};
 pub const FETCH_PROMPT_TOOL: &str = "dependency fetch";
 
 /// The card's tool name when the question is about running install
-/// commands in the sandbox (decision 0087, amended 2026-10-07).
+/// commands in the sandbox (decision 0087).
 pub const INSTALL_PROMPT_TOOL: &str = "dependency install";
 
 /// Whether `tool` names one of the dependency cards (not a worker's ask).

@@ -1,5 +1,5 @@
 //! What a worker's run leaves behind is never an input of its acceptance
-//! check (decision 0084, amended 2026-10-06). The verifier's check runs in
+//! check (decision 0084). The verifier's check runs in
 //! the worker's tree; before this, its cargo target folder was the worker's
 //! own `<scratch>/target` and every ignored file the worker's tools wrote
 //! stayed in the tree. A worker that forged a build tool's records there

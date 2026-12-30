@@ -44,11 +44,10 @@
 //!    this way; the orchestrator's own planning route is never touched.
 //!
 //! Every function here is pure with respect to its inputs (no I/O, no clock) so
-//! it can be tested as a mechanism, per this project's standing rule against
-//! testing settings. The impure edges, loading and saving
-//! [`kgraf_core::model_profile::ProfileStore`], and reading co-change edges from
-//! [`kgraf_graph::GraphStore`], are thin wrappers at the bottom of this file and
-//! in `orchestrator.rs`.
+//! it can be tested as a mechanism, not just as a setting that persists. The impure edges, loading
+//! and saving [`kgraf_core::model_profile::ProfileStore`], and reading co-change edges from
+//! [`kgraf_graph::GraphStore`], are thin wrappers at the bottom of this file and in
+//! `orchestrator.rs`.
 
 use crate::run_state::OpenContract;
 use kgraf_core::cost::{Money, PriceTable};
@@ -748,8 +747,8 @@ mod tests {
     }
 
     /// One clustering makes one co-change lookup, over the distinct paths the
-    /// contracts write, however many contracts there are (it used to make one
-    /// lookup per path per pair of contracts).
+    /// contracts write, however many contracts there are (not one lookup per path per pair of
+    /// contracts).
     #[test]
     fn clustering_looks_up_each_path_once() {
         let paths: Vec<String> = (0..40).map(|i| format!("src/p{i}.rs")).collect();

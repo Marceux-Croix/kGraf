@@ -1,128 +1,42 @@
-# Decision 0012: Heterogeneous specialization is the primary mode; verifier-selected redundancy is secondary
+# Decision 0012: Different specialists on different parts is the primary mode
 
-**Status:** Accepted. Supersedes the verifier-selection clause of decision
-0009. The disjoint-write requirement of 0009 stands unchanged and becomes
-more load-bearing, not less.
-**Supersedes:** 0009 (in part: the verifier-selection clause)
-**Amended by:** 0026 (agent identity lifetime)
-**Related:** decisions 0004, 0008, 0009
+**Status:** Accepted
+
+**Supersedes:** [0009](0009-disjoint-state-write-discipline.md) (in part: choosing between repeated attempts)
+
+**Related:** [0004](0004-single-orchestrator.md), [0008](0008-cost-position.md), [0009](0009-disjoint-state-write-discipline.md), [0022](0022-stop-predicting-lock-at-runtime.md)
+
+## In short
+
+The orchestrator (the planning agent) splits a problem into parts. It gives each part to a worker (a model agent) chosen for it, possibly from a different company, and the workers run at the same time. You get specialists cooperating on your problem. For a hard or important part, several workers can try it and a check picks the winner.
 
 ## Context
 
-The intended goal is multiple vendors working different parts of the same
-problem at the same time, cooperating, rather than N independent attempts
-at one problem with a verifier picking the winner. That distinction changes
-which evidence applies, and it changes it for the worse.
+The goal is several vendors cooperating on one problem, not competing attempts. That choice gives up the best evidence (repeated sampling helps only when a check picks among redundant attempts) and puts kGraf in the worst-measured case: uncoordinated workers on one repository (pair success 23.3%), with different vendors, where conflicts run at 41.7% ([0009](0009-disjoint-state-write-discipline.md)).
 
-### What the correction costs
-
-It sets aside the strongest evidence in this design's favor for this
-purpose. The repeated-sampling result, going from 15.9 percent to 56
-percent success on a coding benchmark through many independent attempts,
-only holds where a verifier selects among redundant attempts on the same
-unit. It says nothing about splitting a problem across specialists. That
-argument is not available as a primary justification for division of labor.
-
-It places the project in the mode with the worst measured numbers.
-CooperBench measured precisely this arrangement: 30 frozen feature pairs,
-two agents, two different features, one repository. Uncoordinated, pair
-pass was 23.3 percent.
-
-The cross-vendor multiplier is now the design, not an edge case. A
-33,596-pull-request study found cross-agent pairs conflict at 41.7 percent
-against 19.8 percent for same-agent pairs, with non-overlapping confidence
-intervals. Many vendors on one repository is exactly the 41.7 percent
-bucket by construction.
-
-Anthropic's warning that coding is a poor multi-agent fit binds harder
-here, because its stated reason is that most coding tasks involve fewer
-truly parallelizable subtasks than research. The primary mode depends
-entirely on clean decomposition, so that warning attacks the mechanism
-directly rather than incidentally.
-
-### What the correction is worth
-
-The fix is known, measured, and cheap. Static pre-write admission control
-took CooperBench's pair pass from 23.3 to 50.0 percent and integration
-success from 65.6 to 96.7 percent, with conflict-labeled pairs going from
-6.7 to 60.0 percent.
-
-The coordination channel is the highest-leverage part of the system. In the
-interference study cited in decision 0009, a coordination message of
-roughly 130 tokens recovered 82 to 98 percent of the ground lost to blind
-parallel work. The failure is coordination, not capability, and it is the
-central design target here.
-
-The shape has a strong precedent: an orchestrator-worker pattern, a lead
-agent delegating to specialized subagents operating in parallel, measurably
-outperformed a single agent on an internal research evaluation, though that
-evaluation was on research work, not coding, and at a much higher token
-multiple than a coding task would tolerate.
+The fix is known and cheap. Declaring which files will be written before writing raised pair success to 50.0% and integration success to 96.7%. A short coordination message recovered most of the lost ground.
 
 ## Decision
 
-**The primary mode is division of labor.** The orchestrator decomposes a
-problem into parts and assigns each part to a worker chosen for vendor and
-model fitness: one vendor for scripting, another for architecture, and so
-on. Workers collaborate concurrently on different parts of one problem.
+- Division of labor is the primary mode.
+- Each concurrent worker declares the files it will write before it writes them ([0094](0094-permission-modes-bypass-limits-grouped-requests-and-plan-review.md) covers widening that list).
+- Repeated attempts, where a check picks the winner, remain a secondary mode.
+- kGraf measures and reports how much of the work ran one at a time.
 
-**Redundant attempts on the same unit, with a verifier selecting a
-winner, is retained as a secondary mode**, available for a high-value or
-high-uncertainty unit. It is not the default and it is not the
-justification for the project.
+Predicting which files will collide was dropped in favor of locking files while they are written ([0022](0022-stop-predicting-lock-at-runtime.md)).
 
-**Pre-write scope declaration is mandatory for concurrent writers**, not an
-optional safety feature. A worker declares the files and graph nodes it
-intends to write before it writes them; the orchestrator admits or defers.
+## Why
 
-## Consequences
+This is the product: cooperation between specialists. Choosing the other mode because its evidence is better would build the wrong thing.
 
-**Scope declaration is a requirement of the agent runtime and the
-orchestrator, not a sandboxing nicety layered on later.**
+## Options rejected
 
-**kGraf must measure and report its own serialization rate.** Admission
-control in the CooperBench study serialized 96.7 percent of executions, and
-the paper states the conservative policy largely serialized the workload
-with no useful wall-clock gain. If kGraf's rate approaches that, its
-parallelism is nominal and the honest report says so. The dynamic,
-still-parallel arm of that study regressed to 22.2 percent, with 46 of 90
-executions failing on undeclared scope, so a permissive policy is not the
-escape.
+- **Redundant attempts as the main mode.** Not what kGraf is for.
+- **Division of labor where workers do not declare their files.** The arrangement the evidence condemns most directly.
 
-**Decomposition quality becomes the product's core competence.** The
-orchestrator's ability to cut a problem into genuinely independent parts is
-now the thing kGraf lives or dies on.
+## Consequences and limits
 
-**The verifier's job changes in the primary mode.** It validates
-integration rather than selecting a winner. Integration success, not pair
-pass, is the metric it moves.
-
-**The worker pattern is the subagent pattern, deliberately.** Narrow brief,
-compact structured return, orchestrator never paying for intermediates.
-
-**Disjoint writes matter more, not less.** Decision 0009's core requirement
-is unchanged and is now the only thing standing between the design and the
-41.7 percent conflict rate.
-
-**A useful baseline for measuring the design's own overhead is a user's own
-instrumented single-agent usage**, subagent delegations included, rather
-than a literature figure for a solo session.
-
-**Reactivation trigger:** a measured serialization rate high enough that
-concurrent specialization provides no wall-clock or quality benefit over
-sequential work. That would argue for sequential specialization, which
-keeps the vendor-fitness routing and drops the concurrency, and it would
-supersede this record.
-
-## Alternatives considered
-
-**Keep verifier-selected redundancy as the primary mode.** Rejected: it is
-not the product the user wants, and evidence convenience is not a reason to
-build the wrong thing.
-
-**Division of labor without admission control.** Rejected on the 23.3
-percent pair-pass rate. This is the arrangement the evidence condemns most
-directly.
-
-**Division of labor with mandatory pre-write scope declaration, redundancy
-retained as an opt-in secondary mode.** Chosen.
+- How well the orchestrator splits work decides whether kGraf is useful. Anthropic's caution that coding has few parallel subtasks applies directly.
+- The verifier checks that the parts work together.
+- The permissive alternative measured worse: when the split between workers changed during work, pair success fell to 22.2%.
+- **Revisit if** so much work runs one at a time that parallelism gives no speed or quality benefit. Then specialists would run in sequence.

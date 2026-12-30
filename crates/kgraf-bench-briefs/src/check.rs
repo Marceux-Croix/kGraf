@@ -145,9 +145,8 @@ pub fn verify(brief: &Brief, attempt: &Attempt<'_>, env: &CheckEnv<'_>) -> Resul
 }
 
 /// An unsatisfied verdict reached with the network open says so: the
-/// attempt's code ran with the network open (decision 0011, amended
-/// 2026-10-06). A satisfied verdict carries no text; the notice is in the
-/// platform's strength and the run-start list instead.
+/// attempt's code ran with the network open (decision 0011). A satisfied verdict carries no text;
+/// the notice is in the platform's strength and the run-start list instead.
 fn with_network_notice(verdict: Verdict, network: CheckNetwork) -> Verdict {
     match (verdict, network.notice()) {
         (Verdict::Unsatisfied(why), Some(notice)) => {
@@ -482,10 +481,9 @@ fn sandboxed_with(
     std::fs::create_dir_all(&target)
         .with_context(|| format!("cannot create {}", target.display()))?;
     let vars = build_env(env.scratch, &target);
-    // The network decision of every check (decision 0011, amended
-    // 2026-10-06): denied on macOS and Linux; open on the Windows backend,
-    // which cannot deny it, with its partial isolation accepted, and the
-    // notice in the failure reason (`with_network_notice`).
+    // The network decision of every check (decision 0011): denied on macOS and Linux; open on the
+    // Windows backend, which cannot deny it, with its partial isolation accepted, and the notice in
+    // the failure reason (`with_network_notice`).
     let network = CheckNetwork::current();
     let mut policy = SandboxPolicy::new(
         vec![dir.to_path_buf(), env.scratch.to_path_buf()],
@@ -1671,6 +1669,7 @@ mod tests {
             "RUSTUP_HOME",
             "CARGO_TARGET_DIR",
             "CARGO_NET_OFFLINE",
+            kgraf_sandbox::SANDBOXED_CHILD_ENV,
             "TMPDIR",
             "TMP",
             "TEMP",
@@ -1713,6 +1712,14 @@ mod tests {
         }
         assert!(
             !names.iter().any(|n| same(n, "KGRAF_BENCH_TEST_ENV_PROBE")),
+            "{names:?}"
+        );
+        // The sandbox marks every child so trust-changing commands refuse to
+        // run inside it.
+        assert!(
+            names
+                .iter()
+                .any(|n| same(n, kgraf_sandbox::SANDBOXED_CHILD_ENV)),
             "{names:?}"
         );
         assert!(

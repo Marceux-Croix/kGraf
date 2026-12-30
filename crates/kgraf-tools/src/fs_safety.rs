@@ -945,9 +945,8 @@ mod tests {
         assert!(matches!(err, ToolError::Internal { .. }));
     }
 
-    /// Regression: `write_confined` used to open an existing FIFO
-    /// with plain `dir.create`, which blocks forever waiting for a reader.
-    /// This must return an error quickly instead.
+    /// Regression: `write_confined` must not open an existing FIFO with plain `dir.create`, which
+    /// blocks forever waiting for a reader. This must return an error quickly instead.
     #[cfg(unix)]
     #[test]
     fn writing_to_an_existing_fifo_does_not_hang() {

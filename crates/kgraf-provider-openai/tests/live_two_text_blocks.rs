@@ -1,7 +1,6 @@
 //! Live check for the two changed protocols: a user message carrying two
-//! separate `Content::Text` blocks must be accepted by a real speaker, after the fix
-//! that stopped `chat.rs` and `responses.rs` from flattening adjacent text blocks
-//! into one run-on string with no separator.
+//! separate `Content::Text` blocks must be accepted by a real speaker, without `chat.rs` or
+//! `responses.rs` flattening adjacent text blocks into one run-on string with no separator.
 //!
 //! Ignored by default: it spends money. Keys come from the environment, or from a
 //! `KEY=VALUE` file named by `KGRAF_LIVE_ENV_FILE` (the project keeps them in the

@@ -1,5 +1,5 @@
 //! A compile-only interface derived from the repository, before any planner
-//! call (decision 0030, amendments of 2026-10-02 and 2026-10-06).
+//! call (decision 0030).
 //!
 //! The stub is what the producer's files hold at the dispatch base
 //! ([`derived_stub`]):

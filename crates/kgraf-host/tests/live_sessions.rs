@@ -268,8 +268,8 @@ async fn live_run_shows_a_steer_a_question_and_a_subagent() {
     // Poll for the worker session to appear, then steer it once: a note
     // addressed to that one session, at the next tool-batch boundary
     // (decision 0067, point 3). Up to 240s: the first round is a real model
-    // call, and the decomposition call ahead of it (2026-09-28 run: ~$0.046,
-    // 2949 output tokens) can itself take well over a minute.
+    // call, and the decomposition call ahead of it (one run: ~$0.046, 2949 output tokens) can
+    // itself take well over a minute.
     let mut steered: Option<kgraf_core::AgentId> = None;
     for _ in 0..240 {
         tokio::time::sleep(Duration::from_millis(1000)).await;

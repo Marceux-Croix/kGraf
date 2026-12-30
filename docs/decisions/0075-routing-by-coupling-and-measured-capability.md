@@ -1,131 +1,50 @@
-# Decision 0075: Vendor and model routing by coupling and measured capability, opt-in beside plain rotation
+# Decision 0075: Optional choice of model by past results for each kind of task
 
 **Status:** Accepted
-**Related:** decisions 0008, 0012, 0017, 0020, 0023, 0024, 0041, 0043
+**Related:** [decision 0012](0012-heterogeneous-specialization-primary.md), [decision 0023](0023-the-coordination-curse.md), [decision 0043](0043-one-shared-prefix-many-private-slices.md), [decision 0080](0080-kgraf-does-not-limit-spend.md), [decision 0085](0085-retry-route-diversity.md)
+
+## In short
+
+A **route** is one way to reach a model: a vendor, a request format and an address. By default kGraf gives each new task the next route in turn. You can instead turn on a "fitness" policy that picks the route with the best record on that kind of task. It keeps related tasks on one vendor, because agents from different vendors clash more often.
+
+Words used on this page:
+
+- A **contract** is one task of the plan, with the files it may write and its check.
+- An **attempt** is one try at a task.
+- A **held** task is paused until you act.
+- An **interface** is the agreement on code that one task builds and another uses.
+- To **dispatch** a task is to start a worker on it.
 
 ## Context
 
-kGraf's default routing simply gives each new contract the next model provider in rotation.
-Cross-vendor pairs of contracts conflict measurably more often than same-vendor pairs, which
-rotation does nothing to avoid, and nothing in kGraf measured which configured model actually
-performs well at which kind of task, so routing decisions had no basis in kGraf's own recorded
-outcomes.
+Plain rotation ignores that cross-vendor work conflicts more, and nothing told kGraf which model is good at which kind of task.
 
 ## Decision
 
-**A second routing policy, "fitness," is added beside the existing rotation policy.**
-Rotation stays the default and is unchanged.
+- **Fitness is opt-in.** Rotation stays the default. Outcomes of verified attempts are recorded under both, so switching later does not start from nothing.
+- **Kinds of task:** interface, implementation, test, refactor, script, documentation. A route is judged per kind.
+- **Capability comes from kGraf's own recorded outcomes.** An offline benchmark is the starting estimate until a route has enough live results for a kind; the live record then replaces it. The two are never blended.
+- **The goal** is lowest expected cost per successfully completed task, not lowest price.
+- **Unpriced routes are never excluded or refused.** A local model is ranked at zero cost, an unpriced hosted route on success rate. Unpriced spend is reported as unpriced, never zero. A call above an input size where the vendor bills a different rate, on a model priced only at its base rate, is unpriced.
+- **Coupled contracts stay on one vendor** (same files, depend on each other, or tend to change together), though the model may differ per kind.
+- **Interface work has a quality floor.** A route measured below it gets no interface work. An unmeasured route stays eligible.
+- **Retries** escalate to a better-measured route, same vendor first. Crossing vendors is recorded as breaking the coupling.
+- **A small, repeatable share** of dispatches goes to unmeasured routes.
+- Every routing choice is recorded with its reason.
 
-**A model is routed by the kind of task it is given** (an interface, an implementation, a
-test, a refactor, a script, or documentation), never by a vendor's general reputation alone.
+### Routes that are down or not ready
 
-**Capability is measured from kGraf's own recorded outcomes, never assumed from a vendor's
-claim.** A prior estimate from an offline benchmark is used only until a route accumulates
-enough of its own live, verified results for a given kind of task, at which point the live
-record replaces the prior for that kind. The two are never blended into one figure.
+- A route that is not ready is passed over. A contract waiting on one is held after 20 minutes from its first failed check, with a notice to fix the route and run `kgraf orchestrate --resume <run>`.
+- A call that fails to connect or breaks in transit takes the route out of use for 30 seconds. The time doubles with each fault in a row, up to 10 minutes. The attempt does not count against the contract. With no other route, the contract waits and probes; after three faults in a row it is held, naming the route. The run report lists every faulted route. An HTTP error status or a refusal is an answer from a running server and does not count. A dropped call may have been billed and stays unreconciled.
 
-**The objective is lowest expected cost per successfully completed task for that kind of
-work, not lowest price.** A cheap model with a poor success rate is not necessarily a
-bargain once failed attempts are counted.
+## Options rejected
 
-**A route with no known price, whether local or hosted, is never treated as an error or
-excluded.** A free local model is ranked at zero cost; an unpriced hosted route is ranked on
-its measured success rate instead, since kGraf does not police what a user spends with their
-own provider.
+- One model per coupled group.
+- Ranking by price.
+- Fitness as the default before it is measured.
+- Counting a connection fault against the contract.
+- Retrying inside the worker loop: a dropped call would be paid for twice.
 
-**Contracts whose work is coupled (they touch overlapping files, depend on each other, or
-tend to change together) are kept on one vendor, even when the specific model chosen for each
-differs within that vendor.** This follows directly from the measured, higher conflict rate
-between different vendors' agents working on related code.
+## Consequences and limits
 
-**Interface work has an absolute quality floor.** A route measured below a minimum
-reliability for interface work is never given interface work, regardless of price, since a
-bad interface is a correctness problem, not a cost trade-off. A route with no measurement yet
-is not treated as below the floor; it remains eligible until it is actually measured.
-
-**A retry escalates to a better-measured route, starting inside the same vendor first**,
-only crossing vendors as a last resort, and any such crossing is recorded plainly as breaking
-the original coupling decision.
-
-**A small, deterministic share of dispatches always goes to an unmeasured route**, so a new or
-untried model can accumulate enough of its own results to be judged fairly, rather than being
-permanently ranked behind an established one it never gets a chance to compete against.
-
-## Consequences
-
-- Fitness routing is opt-in; every existing configuration and behavior under plain rotation is
-  unaffected.
-- Every routing decision is recorded with its reasoning: the policy in force, which coupling
-  group a contract belongs to, the route chosen, and why.
-- Even under plain rotation, every verified attempt's outcome is still recorded into the same
-  measured history fitness routing later reads, so switching to fitness routing later does not
-  start from nothing.
-- This decision does not claim that fitness routing reduces overall spend; whether cheaper
-  routing changes how much work is attempted overall is a separate, open measurement.
-
-## Alternatives considered
-
-- **Pin a whole coupled group of contracts to one specific model, not just one vendor.**
-  Rejected: a coupled group can contain different kinds of work a single model is unevenly
-  good at; picking the best model per kind within one vendor keeps the coupling benefit
-  without discarding per-kind fitness.
-- **Rank candidates by price alone.** Rejected: cost per successfully completed task, not raw
-  price, is the actual objective; a cheap, unreliable model is often the more expensive choice
-  in practice.
-- **Make fitness routing the default immediately.** Rejected for now: it has not yet been
-  measured in live use, and an existing rotation-based experiment depends on rotation's
-  behavior staying unchanged.
-
-**Addendum, 2026-09-29: the run itself never refuses an unpriced model.** Ranking already
-treated an unpriced route this way, but a run still refused a model with no price entry when it
-took in a plan, checked readiness and dispatched. Those refusals are gone: the ledger keeps
-every call, and reports name the spend as unpriced, or as local, unpriced. The spend total
-says `total unpriced` when no recorded model has a price, never zero dollars. The rotation
-cursor advances only when a route is used, a route that lacks a contract's required tool is
-skipped, and an infrastructure failure (a provider outage, a rate limit) is not counted against
-a route's live satisfaction tally. A live attempt the ledger cannot price is recorded as
-unpriced, never as a known zero, and a profile store written with such a zero is repaired on
-load. A pick found transiently not ready also moves the cursor (and, under `Fitness`, is passed
-over for that contract), so one unready route does not hold a contract while another is
-healthy.
-
-**Addendum, 2026-09-29: how long a route may stay not ready, and what a tier or a sum means.**
-A contract waiting on a route that is transiently not ready is held after 2,400 ticks from its
-first failed check (20 minutes at the default 500 ms tick; the wait used to have no end). The
-hold notice gives the wait in minutes and says to fix the route and run `kgraf orchestrate
---resume <run>`, which tries the contract again. There is no configuration key for the bound. The rotation cursor moves once for each
-route a contract finds not ready, not once for each check, so a contract stuck for many ticks
-does not turn the rotation other contracts draw from. A call larger than the input size above
-which the vendor bills different rates, on a model priced only at its base rate, is unpriced
-(the cost is not known), never costed at the base rate; `kgraf spend` and the run report name
-it as unpriced. A price entry set by hand replaces the bundled catalog's tier for that model,
-so a flat override is never refused above the catalog's tier. Money totals are summed at full
-precision and rounded once at the end, so a total can differ by a few micro-dollars from a sum
-of separately rounded calls.
-
-**Amendment: a route that fails at the transport is taken out of rotation, named, and probed
-again.** A route whose server is down, or drops its connections while still answering the
-readiness probe, used to keep receiving contracts; each attempt counted against its contract,
-and neither the trace nor the run output named the route.
-
-- **What counts.** A worker's model call that failed because the route is unreachable:
-  `ProviderError::Unsent` or `ProviderError::Transport` (`ProviderError::is_route_fault`,
-  carried on `WorkerResult::route_fault`). An HTTP status, a decode failure or a refusal does
-  not count.
-- **What happens** (`route_health.rs`). The fault is traced as `route_fault`. The route is out
-  of rotation for a cooldown (`OrchestratorConfig::route_fault_cooldown`, 30 s by default)
-  that doubles with each fault in a row, up to 10 minutes, and every fresh pick passes it over
-  while another route offers the contract's tools, under Rotation and Fitness. The attempt is
-  not counted toward the contract's failures; the retry is a fresh worker on a fresh pick,
-  traced as `rerouted`. An attempt on the route without a fault brings it back
-  (`route_recovered`).
-- **No other route.** The contract waits for the cooldown, and its next dispatch is the probe.
-  After three faults in a row it is held with a reason naming the route, the count and the
-  last error.
-- **The output.** The run report's notices list every route that faulted.
-- **Ledger.** A dropped call stays unreconciled (it may have been billed, decision 0006).
-
-Rejected: counting the fault against the contract; holding at the first fault when no other
-route exists (a restart would hold the run); retrying inside the worker loop (a dropped call
-may have been billed and would be paid twice); persisting route health across a resume (the
-resume is when the user fixed the route).
+Fitness routing has not been measured in live use. It makes no claim to reduce spend.

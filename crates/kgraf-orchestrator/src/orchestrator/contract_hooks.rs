@@ -556,8 +556,8 @@ impl RunLoop {
             .find_map(|p| self.record.contract(p).cloned())
     }
 
-    /// The interfaces `contract` *produces* (0076 step 3, 0081 requirement 3's
-    /// shared linkage point), each paired with its accepted consumer tests.
+    /// The interfaces `contract` *produces* (the linkage point decisions 0076 and 0081 share), each
+    /// paired with its accepted consumer tests.
     /// `OpenContract` itself carries no interface field: `ContractBook` already
     /// knows which interfaces bind a contract ([`ContractBook::interfaces_of`]),
     /// and [`consumer_tests::producer_of`] already tells the producer apart
@@ -1894,8 +1894,8 @@ impl RunLoop {
                 }
                 Some(challenger) => {
                     // Counted when taken, whatever becomes of it: a refusal, a
-                    // recompute that cannot run, one refused as still open
-                    //. Kept in the record, so a restart does not refill
+                    // recompute that cannot run, one refused as still open.
+                    // Kept in the record, so a restart does not refill
                     // the budget; saved below with the rest of the answer.
                     *self
                         .record

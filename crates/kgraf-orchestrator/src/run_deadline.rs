@@ -11,7 +11,10 @@
 //! the run starts gets the rest as its deadline
 //! (`kgraf_runtime::WorkerDeadline`), and stops at a round boundary before it
 //! (`kgraf-runtime`'s `deadline.rs`), so what it delivered is verified and
-//! merged inside the limit.
+//! merged inside the limit. Its hard cut is the limit itself: a round still
+//! running then is dropped wherever it waits (`round_cut.rs` in the
+//! runtime). A run that still ends past its limit says so
+//! (`limit_overrun.rs`).
 //!
 //! ```text
 //!   limit 900 s, reserve 90 s          worker deadline at 810 s
@@ -93,6 +96,9 @@ pub(crate) struct RunDeadline {
     /// The last measured round per route (`WorkerResult::recent_round_ms`):
     /// the seed of the next worker on the route, and the floor's source.
     rounds: BTreeMap<String, u64>,
+    /// The latest worker that stopped after its deadline: the cause an
+    /// overrun of the limit names (`limit_overrun.rs`).
+    late_stop: Option<crate::limit_overrun::LateStop>,
 }
 
 /// Why no attempt may start: the numbers a notice and a trace record state.
@@ -143,7 +149,23 @@ impl RunDeadline {
             reserve_ms: reserve_ms(limit_ms, None),
             measured_ms: None,
             rounds: BTreeMap::new(),
+            late_stop: None,
         })
+    }
+
+    /// A worker stopped after its deadline.
+    pub(crate) fn record_late_stop(&mut self, stop: crate::limit_overrun::LateStop) {
+        self.late_stop = Some(stop);
+    }
+
+    /// The run's overrun of its limit when it ends at `now_ms`, if any.
+    pub(crate) fn overrun(&self, now_ms: i64) -> Option<crate::limit_overrun::Overrun> {
+        crate::limit_overrun::Overrun::at_end(
+            self.limit_ms,
+            self.elapsed_ms(now_ms),
+            self.reserve_ms,
+            self.late_stop.clone(),
+        )
     }
 
     /// Size the reserve from `measured_ms`, the cost of the checks after a
@@ -242,9 +264,15 @@ impl RunDeadline {
         now_ms: i64,
         route: &str,
     ) -> kgraf_runtime::WorkerDeadline {
+        let now = tokio::time::Instant::now();
         kgraf_runtime::WorkerDeadline {
-            at: tokio::time::Instant::now() + Duration::from_millis(self.left_ms(now_ms)),
+            at: now + Duration::from_millis(self.left_ms(now_ms)),
             expected_round: self.round_on(route).map(Duration::from_millis),
+            // The run's limit: a round still running then is dropped wherever
+            // it waits, so the run keeps its limit when a round stalls outside
+            // its model and tool calls (a stalled transcript write, a starved
+            // process).
+            hard_at: Some(now + Duration::from_millis(self.limit_left_ms(now_ms))),
         }
     }
 }

@@ -578,7 +578,13 @@ impl<'store> Indexer<'store> {
         // transaction (`replace_file_nodes`) and SQLite does not nest them. `meta`
         // has no change-log trigger, so the marker itself is not an event.
         let guard = InProgress::start(self.store)?;
-        let report = self.index_pass()?;
+        // A pass into an empty store builds its secondary indexes once, after the
+        // rows are in, instead of maintaining them row by row (`cold_load`).
+        let cold = crate::cold_load::ColdLoad::begin(self.store.conn())?;
+        let result = self.index_pass(&cold);
+        let restored = cold.restore();
+        let report = result?;
+        restored?;
         guard.clear()?;
         Ok(report)
     }
@@ -617,7 +623,7 @@ impl<'store> Indexer<'store> {
         Ok(())
     }
 
-    fn index_pass(&self) -> Result<IndexReport> {
+    fn index_pass(&self, cold: &crate::cold_load::ColdLoad<'_>) -> Result<IndexReport> {
         let watermark_before = self.store.change_watermark()?;
         let mut report = IndexReport::default();
         self.apply_extractor_stamps(&mut report)?;
@@ -699,6 +705,9 @@ impl<'store> Indexer<'store> {
         }
         batch.finish()?;
         report.write_batches = batch.commits;
+        // Call resolution, the layout refresh and the counts below read through
+        // the indexes.
+        cold.restore()?;
 
         // Cross-file call resolution runs after every file is present, since a
         // call can precede its callee's file in walk order. It is skipped

@@ -1,5 +1,5 @@
-//! The programs interpreter code starts (decision 0094, amended
-//! 2026-10-06): inline code (`python3 -c`, `node -e`, `deno eval`, `bun -e`,
+//! The programs interpreter code starts (decision 0094): inline code (`python3 -c`, `node -e`,
+//! `deno eval`, `bun -e`,
 //! `perl -e`, `ruby -e`, `php -r`, an `awk` program, `osascript -e`) and
 //! script files (`python3 x.py`, `node x.js`, `perl x.pl`, `ruby x.rb`, `php
 //! x.php`, `awk -f x.awk`).

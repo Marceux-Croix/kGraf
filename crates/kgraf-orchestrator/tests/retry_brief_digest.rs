@@ -1,7 +1,7 @@
 //! A retry after an attempt that never reached a verifier carries what that
 //! attempt tried and what failed: its commands with their exit status and
 //! error line, built from its transcript with no model call, quoted as data
-//! (decision 0018, amendment of 2026-10-13). Only the previous round's digest
+//! (decision 0018). Only the previous round's digest
 //! is carried. The worker is a real worker loop over a scripted model; each
 //! brief is read from the request the attempt's model receives.
 

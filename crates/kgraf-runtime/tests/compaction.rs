@@ -717,7 +717,7 @@ async fn recall_finds_a_detail_the_summary_dropped_and_only_after_compaction() {
     );
 }
 
-// ------------------------------------------- a later stop point (0095, 2026-10-06)
+// ------------------------------------------- a later stop point (0095)
 
 /// A later summary in other words than the first: the first summary's decision
 /// must survive it word for word.
@@ -1388,7 +1388,7 @@ async fn a_cancel_during_the_summary_call_loses_nothing_and_the_resume_compacts_
 // ------------------------------------------------ no-change ends and early hand-backs
 
 /// A worker whose context window is 32,768 tokens (stop point 11,468), as the
-/// local model in the evidence that drove these tests.
+/// local model these tests are modeled on.
 fn small_window_brief(root: &Path, writes: Option<Vec<PathBuf>>) -> WorkerBrief {
     WorkerBrief {
         context: ContextConfig::for_model(32_768)
@@ -1614,7 +1614,7 @@ async fn a_read_only_attempt_that_used_a_tool_completes_a_contract_that_writes_n
     assert_eq!(notices(&events, kgraf_runtime::NoticeKind::NoChange), 0);
 }
 
-/// The evidence shape: one reply of 6,319 prompt and a long generated part,
+/// The shape under test: one reply of 6,319 prompt and a long generated part,
 /// one read, nothing written; the measured context passes the stop point
 /// (11,468). Handing the whole task to a child would repeat it, so the worker
 /// compacts and goes on.

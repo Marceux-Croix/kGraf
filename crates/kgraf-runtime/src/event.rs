@@ -234,11 +234,10 @@ pub enum WorkerEvent {
         checkpoint: Box<crate::progress::Checkpoint>,
         baseline: Box<crate::progress::CheckpointBaseline>,
     },
-    /// The first block's early progress probe (decision 0096, amendment of
-    /// 2026-10-13): what the loop measured at round `ceil(B / 3)` and its
-    /// verdict. Built by the loop alone, between rounds; never model input
-    /// (the nudge, when there is one, is its own `Notice`). A resume reads it
-    /// so the probe is not measured again.
+    /// The first block's early progress probe (decision 0096): what the loop measured at round
+    /// `ceil(B / 3)` and its verdict. Built by the loop alone, between rounds; never model input
+    /// (the nudge, when there is one, is its own `Notice`). A resume reads it so the probe is not
+    /// measured again.
     Probe {
         probe: Box<crate::progress::ProgressProbe>,
     },

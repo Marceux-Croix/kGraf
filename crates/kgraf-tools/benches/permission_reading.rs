@@ -1,5 +1,5 @@
 //! The permission check's cost per shell call, on the harness path (decision
-//! 0094, amended 2026-10-06): the user's rules and the deletion limit
+//! 0094): the user's rules and the deletion limit
 //! (`hard_limit`, the rules hook) and the command policy
 //! (`ExecPolicy::evaluate`, the shell hook), on typical commands, with the
 //! worktree's files (`package.json`, a Makefile, a Python script) read where

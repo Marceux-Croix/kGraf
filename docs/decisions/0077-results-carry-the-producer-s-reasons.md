@@ -1,57 +1,36 @@
 # Decision 0077: A worker's result carries its own written reasons, for a dependent worker to read
 
 **Status:** Accepted
-**Related:** decisions 0005, 0026, 0043, 0057, 0071
+**Related:** [decision 0005](0005-internal-envelope-and-protocols.md), [decision 0026](0026-agent-communication-is-durable-prose.md), [decision 0043](0043-one-shared-prefix-many-private-slices.md)
+
+## In short
+
+A **worker** (an agent doing one task) can add a short note to its answer saying what it decided and why. A later task that builds on its work receives that note, so it does not have to guess.
+
+Words used on this page:
+
+- A **contract** is one task of the plan, with the files it may write and its check.
+- The **trace** is the recorded log of what a run did.
+- The **shared prefix** is the identical text every worker's request starts with.
+- A **brief** is the written instructions a worker is given.
 
 ## Context
 
-A contract's worker sometimes makes a judgment call a later, dependent contract's own worker
-needs to know about to build against it correctly: which of two equally valid designs it
-picked, what it deliberately chose not to do, or what it assumed the dependent would do with
-what it delivered. None of that reached the dependent before this decision; a dependent
-worker saw only the finished code and the accepted result, never the reasoning behind it. When
-the dependent is on a different model or vendor from the producer, it has no way to ask the
-producer what it was thinking.
+A dependent worker sees only the finished code, not which design was chosen or what was assumed. On a different model or vendor, it cannot ask.
 
 ## Decision
 
-A worker's result can carry an optional, short written explanation: what it decided and why,
-what it considered and rejected, and what it assumed about the contracts it depends on or
-that depend on it. This is bounded to a small amount of text, and is written by the worker
-itself into its own final answer, in a form its instructions ask for. When a dependent
-contract is later dispatched, the producer's explanation is included in its brief, clearly
-labeled as another model's own words, describing the reasoning it produced, and quoted as
-reference material rather than as an instruction.
+- The worker may write, in a form its instructions ask for, what it decided, what it rejected and what it assumed about related contracts. Length is limited; a cut is marked.
+- The dependent's brief includes the note, labeled as another model's own words and quoted as reference, not as an instruction.
+- It is the model's composed prose, unlike a private reasoning trace, which never crosses models.
+- No note means none is recorded. kGraf never invents one.
 
-This is different from a model's private reasoning trace, which never crosses between
-different models under kGraf's design, because it is meaningful only in the context of the
-specific model that produced it. A written explanation is not that: it is the model's own
-ordinary, composed prose, the same kind of text that already crosses between agents as a
-report or a message.
+## Options rejected
 
-A worker that gives no explanation is recorded as having given none; kGraf never invents one
-on its behalf.
+- A separate model call to fill a fixed field: every worker would pay for it.
+- Inventing a reason from the diff: nobody could tell it from a real one.
+- Unlimited length: the note is repeated in every dependent's request.
 
-## Consequences
+## Consequences and limits
 
-- A dependency's explanation is quoted as data in the dependent's private brief, not woven into
-  the shared portion of its instructions, so it never disturbs the model providers' own cached,
-  reused context.
-- If an explanation runs over its length limit, it is cut, and the cut is marked plainly rather
-  than silently dropped.
-- A contract that closes without an explanation (because the worker gave none, or the contract
-  was replaced rather than verified) simply contributes nothing to its dependent's brief;
-  nothing is fabricated to fill the gap.
-
-## Alternatives considered
-
-- **A dedicated structured field for the explanation, filled through its own separate model
-  call.** Rejected for now: it adds a cost to every worker's request, whether or not that
-  worker ever produces an explanation. Reading it out of the worker's ordinary final answer
-  costs nothing extra on rounds that carry no explanation at all.
-- **Fabricate a plausible-sounding explanation from the code change if the worker gave none.**
-  Rejected outright: a reader would have no way to tell kGraf's own invented explanation from
-  the producer's real one, which is worse than no explanation at all.
-- **Leave the length unbounded.** Rejected: every dependency's explanation is added to every
-  one of its dependents' own requests, so an unbounded explanation is an unbounded, compounding
-  cost.
+The note goes into the dependent's private part of the prompt, so it does not disturb the cached shared prefix.

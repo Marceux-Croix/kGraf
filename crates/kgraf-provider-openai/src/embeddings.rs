@@ -121,9 +121,9 @@ pub enum EchoRule {
 }
 
 /// One JSON POST with the configured credential.
-struct Poster {
+pub(crate) struct Poster {
     config: ProviderConfig,
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
     /// Azure OpenAI, when set: its URL, `api-key` header, deployment mapping
     /// and per-deployment limit key replace the defaults.
     azure: Option<crate::azure::AzureTransport>,
@@ -175,7 +175,14 @@ impl Poster {
                 capability: "inclusive usage accounting",
             });
         }
+        let tls = kgraf_tls::client_config(kgraf_tls::Trust::BundledRoots).map_err(|e| {
+            ProviderError::Transport {
+                adapter,
+                reason: e.to_string(),
+            }
+        })?;
         let http = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
             .connect_timeout(config.timeout)
             .build()
             .map_err(|e| ProviderError::Transport {
@@ -513,7 +520,7 @@ fn check_widths(vectors: &[Vec<f32>]) -> Result<(), ProviderError> {
 
 /// An embedding route of any [`EmbedDialect`].
 pub struct OpenAiEmbeddings {
-    poster: Poster,
+    pub(crate) poster: Poster,
     dialect: EmbedDialect,
     limits: EmbedLimits,
 }
@@ -753,7 +760,7 @@ impl Embedder for OpenAiEmbeddings {
 
 /// A rerank route of any [`RerankDialect`].
 pub struct OpenAiRerank {
-    poster: Poster,
+    pub(crate) poster: Poster,
     dialect: RerankDialect,
     echo: EchoRule,
     max_documents: usize,

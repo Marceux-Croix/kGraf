@@ -1,12 +1,22 @@
 # kGraf UI Style Guide
 
-This is the UI guide for kGraf's desktop shell. It is for anyone who designs or builds a screen in the shell, or reviews one. The style is called **Stage**. It suits an interface built around one large canvas, the **stage**, which in kGraf is the galaxy graph. The interface keeps attention on the stage, and it offers information density that scales with what the stage shows.
+This guide is for contributors who design, build or review a screen in kGraf's desktop app. kGraf runs AI coding workers on your code, and its app shows the work on one large canvas. The guide gives you the rules for color, type, layout, components and accessibility, so that new screens match the existing ones.
 
-The shell is a native Rust app, not a web page. Section 8 says how the web terms in this guide map to it.
+The style is called **Stage**. The large canvas is the **stage**. In kGraf it shows the **galaxy**: a graph of the project's code (files, functions, types and calls) with the workers on it. The interface keeps attention on the stage.
+
+## The short version
+
+- The stage is black in every theme, and controls on it hide when the user is idle.
+- Each color has one meaning. Violet is progress, orange is broken, yellow is "needs your input", cyan is selection or the primary action, gray is everything else.
+- Never show a meaning by color alone.
+- Take colors from tokens (section 10), not literals.
+- Before you send a change for review, check the blocking rules (section 9).
+
+The app is native Rust, not a web page. Section 8 says how the web terms in this guide map to it.
 
 ## 1. Principles
 
-These seven principles decide any case that the rules do not cover.
+These principles decide any case that the rules do not cover.
 
 1. **The stage is the product.** The main content sits on a black stage. The page frames the stage and never competes with it. The stage stays black in every theme.
 2. **Chrome stays in the background.** Controls on the stage show when the user is active and hide when the user is idle. The content is always the largest and highest-contrast thing in view.
@@ -18,10 +28,13 @@ These seven principles decide any case that the rules do not cover.
 
 ## 2. Reading the values
 
-- The words MUST, MUST NOT, SHOULD and MAY have the meanings in RFC 2119.
-- Each rule has an ID, such as `COL-3`. Use it in reviews and commits. Section 9 lists the blocking rules, which stop a release when broken.
+- The words MUST, MUST NOT, SHOULD and MAY have the meanings in RFC 2119 (the internet standard for requirement words).
+- Each rule has a **rule ID**, such as `COL-3`. The letters name the area: `COL` color, `TYP` type, `SPC` spacing, `ELV` shadows and layers, `ICO` icons, `MOT` motion, `THM` themes, `LAY` layout, `CMP` components, `STG` the stage, `INT` interaction, `TXT` wording, `A11Y` accessibility and `AST` assets. An ID is a label: the numbers can have gaps. Cite it in reviews and commits.
+- Sections 1, 3, 7 and 9 apply to every screen. In sections 4 to 6, where a value assumes a web browser, apply the intent.
 - **Page**: the application window. **Stage**: the one large canvas. **Chrome**: the controls that float over the stage. **Masthead**: the bar across the top. **Surface**: a filled area that holds content.
 - **Additive fill**: a see-through white layer (dark theme) or black layer (light theme) over a surface. **Tonal** means it uses the additive fill. **Inverted fill**: a fill in the text color, with page-colored text on it.
+- **Actor**: an agent, service or bot drawn on screen. **Worker**: an agent that does one task. **Run**: one job from the user's request to the finished result. **Gate**: a check that other tasks wait for.
+- **Chip**: a small rounded rectangle with a short label. **Snackbar**: a short message that appears at the bottom of the window. **Scrim**: the dimmed layer behind a dialog. **Scrubber**: a slider that moves through time. **Halo**: a dark outline around text.
 - **Live edge**: the present moment. A view behind live shows a past time.
 - **Type**: "500 14/20" is weight 500, 14 px text, 20 px line height. Weight 400 is regular, 500 medium, 700 bold. "mono" is the monospace family `--mono`.
 - **Pixels** are logical points at scale 1.0.
@@ -38,7 +51,7 @@ One table holds every color rule. Token values are in section 10.
 | COL-1, COL-2 | Violet: `--accent`, `--progress` (gradient), `--indicator` (deeper violet) | Progress or live. It fills progress bars, the timeline scrubber and the live dot. | The one accent element of the brand mark (AST-2) is the only other use. The count badge and the live status badge use `--indicator`, because white text on `--accent` is below 4.5:1. |
 | COL-3 | Yellow: `--needs-input` | Needs your input: a question, an approval, a decision, or a failure the user must deal with. | Means nothing else, on the stage or the page. |
 | COL-4 | Cyan: `--primary` | The current selection, a search or filter match, the primary action, or "new since you last looked". | On the stage, cyan means only the selection or a match. "New since you last looked" is a page color. |
-| COL-5 | Gray: `--text-2` (`#9AA0B4` on the stage) | Everything else, including "working" and every kind of waiting: queued, blocked, held by cap, colliding. | A waiting state names its reason in words. |
+| COL-5 | Gray: `--text-2` (`#9AA0B4` on the stage) | Everything else, including "working" and every kind of waiting: queued, blocked, held by cap (waiting at a limit on running work), colliding (waiting on a clashing file change). | A waiting state names its reason in words. |
 | COL-6 | Green: `--green` | A healthy or passed state, in text or in an 8 px status dot. | Not on the stage. It is not one of the five signal meanings. |
 | COL-7 | Orange: `--danger`, `--danger-bg`, and on the stage `--stage-danger` | Broken, failed or dangerous. | See the thing-versus-summary rule below. |
 
@@ -55,7 +68,7 @@ Two more rules apply to every color.
 | COL-8 | Color MUST NOT identify a category, such as a provider, a team or a type of user. Use a letter, a label or an icon. |
 | COL-9 | A color MUST NOT be the only way a meaning is shown. Pair it with text, a tooltip or an accessible name (the name a screen reader announces). |
 
-**Color-vision modes** ([decision 0070](decisions/0070-color-vision-modes-live-only-in-kgraf.md)). The app setting Color vision remaps the five meaning colors (progress, danger, needs input, selection, neutral) for protanopia, deuteranopia, tritanopia and achromatopsia. The modes are an app setting and not part of this palette. The values are in `crates/kgraf-core/src/palette.rs`. Under achromatopsia only luminance remains, so COL-9 is the only thing that works.
+**Color-vision modes** ([decision 0070](decisions/0070-color-vision-modes-live-only-in-kgraf.md)). The app setting Color vision changes the five meaning colors (progress, danger, needs input, selection, neutral) for protanopia, deuteranopia, tritanopia (three kinds of color blindness) and achromatopsia (no color vision). The values are in `crates/kgraf-core/src/palette.rs`. Under achromatopsia only luminance remains, so COL-9 is the only thing that works.
 
 ## 4. Type, spacing, shape
 
@@ -86,7 +99,7 @@ Two families, both SIL OFL 1.1 and shipped with the app: `--font` is Instrument 
 |---|---|
 | TYP-1 | Weight 500 is for names, labels and buttons. Weight 700 is only for page and dialog titles, the wordmark, and the part of a search suggestion that completes what the user typed. |
 | TYP-2 | Numbers that change or line up (counts, times, percentages) MUST use tabular numerals, so each digit has the same width. |
-| TYP-3 | Single-line names and metadata end with an ellipsis when they do not fit. A lockup title MAY show 2 lines. Long free text wraps. |
+| TYP-3 | Single-line names and metadata end with an ellipsis when they do not fit. A title grouped with a thumbnail and its details MAY show 2 lines. Long free text wraps. |
 | TYP-4 | Text on the stage MUST have a dark halo: a 3 px stroke in `rgba(0,0,0,.85)` with round joins. |
 | TYP-5 | Use sentence case for labels, titles, badges and buttons. No all-capital words. |
 | TYP-6 | Inline code uses `--mono` on an `--additive` fill, radius 4 px, padding 1 px 4 px. |
@@ -178,7 +191,7 @@ Only rules the shell relies on are listed. Hover is `--additive`, and pressed is
 
 | ID | Rule |
 |---|---|
-| CMP-STAT-2 | The run toggle shows the current state, not the action: a pause icon and "running", or a play icon and "paused". The tooltip names the action. |
+| CMP-STAT-2 | The run toggle (the control that pauses or resumes a run) shows the current state, not the action: a pause icon and "running", or a play icon and "paused". The tooltip names the action. |
 | CMP-STAT-3 | A mode badge is 32 px high, radius 8 px, `--additive` fill. In a degraded mode it uses `--danger-bg` fill with `--danger` text and icon, and its tooltip says what is degraded. |
 | CMP-BDG-1 | A status badge is 22 px high, radius 4 px, 500 12/18. Neutral: `--additive` and `--text-2`. Danger: `--danger-bg` and `--danger`. OK: `--green` text. Live: `--indicator` and white. |
 | CMP-BDG-2 | A status dot is 8 px. Yellow: needs input, including a failure that needs the user. Cyan: new results since you last looked. Gray and blinking: working. No dot: idle. |
@@ -208,14 +221,14 @@ Only rules the shell relies on are listed. Hover is `--additive`, and pressed is
 | CMP-ROW-3 | A live feed lists the newest event first. Each row has a 52 px timestamp column, a 24 px avatar and the text, and gives the actor name to screen readers. |
 | CMP-ROW-5 | When the view shows the past, the feed header reads "Viewing HH:MM:SS" with a gray dot, the current row has the `--suggested` fill, and later rows show at 38% opacity. At the live edge it reads "Live" with a violet dot. |
 
-**Pending action cards** hold a request that needs the user: an approval or a question.
+**Pending action cards** hold a request that needs the user: an approval or a question from a worker.
 
 | ID | Rule |
 |---|---|
 | CMP-CARD-1 | A card has `--additive` fill, radius 12 px, padding 10 px 14 px 12 px. Up to two sit side by side with a 12 px gap. |
-| CMP-CARD-2 | The header row has a 24 px avatar, `@name` in 500 13/18, the time, and a pin label. The actions row uses size S buttons 8 px apart. |
+| CMP-CARD-2 | The header row has a 24 px avatar, `@name` in 500 13/18, the time, and the label "Pinned by kGraf". The actions row uses size S buttons 8 px apart. |
 | CMP-CARD-3 | An approval offers a filled recommended choice and tonal alternatives. Choosing one changes the actions row to a confirm step: a 16 px warning icon and a one-line consequence in `--danger`, a primary Confirm button and a text Cancel button. Focus moves to Confirm. Cancel restores the choices and the focus. |
-| CMP-CARD-4 | Cards keep a stable order. Resolving one MUST NOT move another under the pointer. |
+| CMP-CARD-4 | Cards keep a stable order. Answering one MUST NOT move another under the pointer. |
 | CMP-CARD-5 | When the user opens a card from elsewhere, scroll it into view, focus its first enabled button and flash it: a 2 px `--primary` ring and the `--suggested` fill for 1.4 s. |
 | CMP-CARD-7 | After an approval, a snackbar states the result and offers Undo. An answered question shows the answer in the conversation instead. |
 
@@ -225,7 +238,7 @@ Only rules the shell relies on are listed. Hover is `--additive`, and pressed is
 |---|---|
 | CMP-SRCH-1 | The search field is two joined parts, both 40 px high. The input has `--search-bg` fill, a 1 px `--search-border` border and a `--text-2` placeholder. The button is 64 x 40 px. |
 | CMP-FLD-2 | A text area grows from 24 px to 120 px high, then scrolls. The placeholder names the keys to use. |
-| CMP-FLD-3 | Enter sends. Shift+Enter adds a line. Do not send while an input method editor is composing text. |
+| CMP-FLD-3 | Enter sends. Shift+Enter adds a line. Do not send while an input method editor (the tool for typing Japanese, Chinese and similar languages) is composing text. |
 | CMP-FLD-4 | Helper and error text is 400 12/18 with a 16 px icon. Error text is `--danger` and is announced at once. Sending an empty message shows an error and never silently does nothing. |
 | CMP-MENU-1 | A menu has `--menu` fill, radius 12 px, `--shadow-menu`, and a minimum width of 220 px. It opens directly below its trigger. Down and Up move between items. Escape closes it and returns focus to the trigger. |
 | CMP-TIP-4 | A tooltip shows after 400 ms of hover, at once on keyboard focus, and hides on press, pointer leave and focus leave. Tooltip text names the action with its shortcut: "Zoom in (+)". |
@@ -317,7 +330,7 @@ The stage palette is fixed in every theme. Its values are the `STAGE` literals i
 | TXT-3 | Times are 24-hour `HH:MM:SS`. A count agrees with its noun: "1 agent", "3 agents". |
 | TXT-5 | A tooltip says what a control does, not what it is: "Pause the scheduler". |
 | TXT-6 | A disabled or degraded state says why, and what to do about it. |
-| TXT-7 | Do not claim a benefit the product cannot measure. |
+| TXT-7 | Do not claim a benefit kGraf cannot measure. |
 | A11Y-1 | Text MUST meet WCAG 2.2 AA contrast on its surface in both themes: 4.5:1, or 3:1 for large text. Non-text parts that carry meaning MUST meet 3:1. Disabled text and decorative borders are exempt. Tests check only the pairs named under this table. Measure any other pair of tokens before you use it. |
 | A11Y-2 | Every control has an accessible name. A control that shows only an icon gets its name from its tooltip text. |
 | A11Y-3 | Use the native role for each control: button, switch, slider, tab, radio group, menu, dialog. |
@@ -343,14 +356,14 @@ kGraf's shell is a native Rust app built with egui and `wgpu`. It has no webview
 | z-index | egui layer order |
 | `text-shadow` | A halo drawn behind the text on the canvas |
 
-**Normative rules.** Sections 1, 3, 7 and 9 bind every surface. Sections 4 to 6 bind in their stated values, except where a value assumes a browser, such as a stylesheet property. For those, apply the intent. The color rules (COL-1 to COL-9), CMP-DLG-6 and CMP-NAV-7 are checked in review.
+The color rules (COL-1 to COL-9), CMP-DLG-6 and CMP-NAV-7 are checked in review.
 
 **Assets.**
 
 | ID | Rule |
 |---|---|
-| AST-1 | The product ships all fonts and icons in its own source tree and makes no network request for assets. |
-| AST-2 | Each product has its own original brand mark: one color (`--text`) with at most one `--accent` element. |
+| AST-1 | kGraf ships all fonts and icons in its own source tree and makes no network request for assets. |
+| AST-2 | The brand mark is original to kGraf: one color (`--text`) with at most one `--accent` element. The app icon shows the mark in white on a `#6D3FE0` tile. |
 | AST-3 | The source, version, date and license of each asset are in `crates/kgraf-shell/assets/SOURCES.md`. |
 | AST-4 | Each font keeps its real family name. |
 

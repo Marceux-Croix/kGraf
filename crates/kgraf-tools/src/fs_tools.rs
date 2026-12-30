@@ -567,10 +567,9 @@ mod tests {
         assert!(matches!(err, ToolError::Access { .. }));
     }
 
-    /// Regression: `read_file` used to
-    /// follow a symlink straight through `std::fs::read`, so a link inside the
-    /// workspace pointing outside it read whatever the link pointed at. This
-    /// fails without `fs_safety`'s confined open.
+    /// Regression: `read_file` must not follow a symlink through `std::fs::read`, or a link inside
+    /// the workspace pointing outside it would read whatever it points at. This fails without
+    /// `fs_safety`'s confined open.
     #[cfg(unix)]
     #[tokio::test]
     async fn read_file_refuses_to_follow_a_symlink_out_of_the_workspace() {
@@ -625,8 +624,7 @@ mod tests {
         }
     }
 
-    /// Regression: listing a symlinked directory used
-    /// to walk straight into whatever it pointed at.
+    /// Regression: listing a symlinked directory must not walk into whatever it points at.
     #[cfg(unix)]
     #[tokio::test]
     async fn list_directory_refuses_a_symlinked_directory_escaping_the_workspace() {
@@ -699,8 +697,8 @@ mod tests {
         assert!(matches!(err, ToolError::Access { .. }));
     }
 
-    /// Regression: the search walk used to follow a
-    /// symlinked subdirectory and read whatever it pointed at.
+    /// Regression: the search walk must not follow a symlinked subdirectory and read whatever it
+    /// points at.
     #[cfg(unix)]
     #[tokio::test]
     async fn search_files_does_not_walk_through_a_symlinked_directory() {

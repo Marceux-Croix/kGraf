@@ -131,7 +131,7 @@ mod tests {
         );
     }
 
-    /// "With it on, two workers on one route still share one digest" (design),
+    /// "With it on, two workers on one route still share one digest" (decision 0067),
     /// and all four tools are present only then.
     #[test]
     fn two_lines_on_one_route_produce_one_digest_with_all_four_tools_present() {

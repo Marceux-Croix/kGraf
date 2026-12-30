@@ -1,69 +1,36 @@
 # Decision 0004: A single orchestrator holds full directional control
 
 **Status:** Accepted
-**Amended by:** 0026 (agent identity lifetime), 0067 (every agent is an addressable session)
-**Related:** decisions 0001, 0003
+
+**Related:** [0001](0001-native-agent-loop.md), [0003](0003-graph-is-the-only-surface.md), [0026](0026-agent-communication-is-durable-prose.md), [0067](0067-every-agent-is-an-addressable-session.md)
+
+## In short
+
+One **orchestrator** agent plans and directs the work, and hands tasks to **workers**, the agents that carry them out. Workers may message each other, but they follow the orchestrator's instructions. You get one point of contact that is responsible for the result.
 
 ## Context
 
-The obvious alternative in multi-agent work is a set of peer agents that
-negotiate among themselves toward a goal. That topology is slow, expensive
-in tokens, prone to agents talking past each other, and it produces work
-nobody chose.
-
-The decisive argument is not efficiency though, it is that a committee gives
-the user nobody to talk to. kGraf's premise is a single always-available
-point of contact that remembers every decision and why it was made, and that
-is accountable for the result. That requires one entity in charge.
-
-Permitting direct worker-to-worker messages is a narrow concession to cost
-and latency. When one worker needs something another already knows, a round
-trip through the orchestrator pays for the same information three times and
-adds a turn of latency. Direct messaging is allowed because it is cheaper,
-not because workers have autonomy.
+A set of equal agents that negotiate with each other is slow, costs many tokens, talks past itself and produces work nobody chose. It also gives you nobody to talk to. kGraf offers one point of contact that remembers each decision and its reason, and is accountable for the result.
 
 ## Decision
 
-One orchestrator agent holds full directional control. It is the only agent
-the user addresses. It decomposes the plan into briefs, chooses the
-provider and model for each brief unless the user pinned one, spawns
-workers, and retires them.
+- The orchestrator splits the plan into **briefs** (the instructions for one task). It picks a provider (a company or local server that runs models) and a model for each, unless you pinned one. It starts workers and retires them.
+- The orchestrator does not start building before there is an agreed plan. If there is none, its first job is to make one with you.
+- Workers may message each other directly, without passing through the orchestrator. Every message is recorded and shown.
+- The orchestrator can stop any worker.
+- The orchestrator is your normal route. You can also act on a single agent directly (a note, a redirect, a stop); see [0067](0067-every-agent-is-an-addressable-session.md).
+- Fixing (pinning) the model or agent type for a task is a limit on the orchestrator's choice, not a separate system.
 
-Workers may send messages to one another directly, without relaying through
-the orchestrator, but they work to briefs the orchestrator issued and it can
-terminate any of them at any time.
+## Why
 
-The orchestrator refuses to begin building before an agreed plan exists. If
-there is none, its first job is to produce one with the user.
+Direct worker messages are allowed because they are cheaper: passing a question through the orchestrator pays for the same information three times and adds a turn of delay. It does not make workers independent.
 
-## Consequences
+## Options rejected
 
-The orchestrator is a single point of failure and a context bottleneck. Its
-context will grow over a long session and will need compaction, which is a
-known hard problem.
+- **Equal agents negotiating.** For the reasons above.
+- **All messages through the orchestrator.** Easier to reason about, but triples the cost of routine questions. Recording every message gives the same audit trail.
 
-Worker-to-worker messages must still be recorded and rendered on the graph,
-so the message bus records everything even though not everything passes
-through the orchestrator. The user clicking an agent must see every message
-it sent or received, direct or not.
+## Consequences and limits
 
-Model and agent-type pinning by the user is an override on the
-orchestrator's routing choice, not a separate mechanism. The orchestrator
-chooses by default and the user may constrain it.
-
-The orchestrator holds a mandatory precondition: no building without an
-agreed plan. This is a behavior gate, not a suggestion in a prompt.
-
-## Alternatives considered
-
-**Peer negotiation among equals.** Rejected for the reasons above.
-
-**Strict hierarchy with all messages relayed through the orchestrator.**
-Cleanest to reason about and to visualize, and every message is on the
-record in one place. Rejected: it triples the token cost of routine worker
-questions and adds latency, for an auditability benefit that is obtained
-anyway because kGraf records all messages regardless of whether they passed
-through the orchestrator.
-
-**Single director, direct worker messaging, orchestrator retains control.**
-Chosen.
+- The orchestrator is a single point of failure. Its context (the text the model reads on each request) grows over a long session ([0057](0057-compaction-never-rewrites-and-runs-re-ground-on-the-original-instruction.md)).
+- Clicking an agent must show every message it sent or received.

@@ -174,13 +174,10 @@ pub fn play_action(state: &BackendState, resumable: &Resumable) -> PlayAction {
 /// construction (`Limits::new` already validated it), so there is nothing
 /// left here to refuse.
 ///
-/// `ConcurrencyCaps` used to fill this role and is retired as a user-facing
-/// control (design, "Consequences": "The work-item cap as a user control is
-/// gone"): every open project's own local ceiling now simply tracks the
-/// slider's effective value instead of a fixed default, so raising the
-/// slider really does raise what one project alone may hold, and the shared
-/// `MachineGate` (not this per-project number) is what keeps several
-/// projects together from exceeding it.
+/// `ConcurrencyCaps` is not a user-facing control: every open project's own local ceiling now
+/// simply tracks the slider's effective value instead of a fixed default, so raising the slider
+/// really does raise what one project alone may hold, and the shared `MachineGate` (not this
+/// per-project number) is what keeps several projects together from exceeding it.
 pub fn apply_parallelism(limits: kgraf_orchestrator::Limits, admission: &Admission) {
     admission.gate().set_limits(limits);
 }
@@ -311,8 +308,8 @@ pub fn parallelism_controls(
     // A live-agent ceiling below a contract's parallel attempts would hold
     // that contract forever. Settings is configuration only (0017): it
     // states the cap fact alone; which contract cannot fit is said on its node.
-    // `ConcurrencyCaps::live_agents()` used to be the number compared here;
-    // `effective()` is the slider's own equivalent (item 5).
+    // The number compared here is `effective()`, the slider's limit, not
+    // `ConcurrencyCaps::live_agents()`.
     if let Some(attempts) = max_attempts
         && (slider.effective() as usize) < attempts
     {
@@ -458,7 +455,7 @@ pub struct Interaction {
     /// The parallelism-derived limits last applied, and the admission they
     /// were applied to: a reload replaces the host's admission, and the
     /// limits must reach the new one. `ConcurrencyCaps` filled this role
-    /// before item 5 retired it as a user-facing control.
+    /// when it was a user-facing control.
     applied_limits: Option<(kgraf_orchestrator::Limits, Arc<Admission>)>,
     /// The user's order for the hosted run, as last sent.
     order: Vec<String>,
@@ -1600,9 +1597,9 @@ mod tests {
     /// two projects sharing one `MachineGate`
     /// with the slider at 12 admit twelve agents in total, not eight per
     /// project (`DEFAULT_MAX_LIVE_AGENTS`, `ConcurrencyCaps`'s old fixed
-    /// default). Project A alone takes nine -- one more than the retired
-    /// default -- proving its own local ceiling now tracks the slider, not a
-    /// number `ConcurrencyCaps` used to apply identically to every project.
+    /// default). Project A alone takes nine -- one more than the fixed default -- proving its own
+    /// local ceiling now tracks the slider, not a fixed number applied identically to every
+    /// project.
     #[test]
     fn the_sliders_effective_value_bounds_every_project_not_eight_each() {
         let gate =

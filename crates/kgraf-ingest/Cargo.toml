@@ -19,7 +19,7 @@ serde.workspace = true
 # code2prompt-core wraps this same `ignore` walker plus git2, handlebars, tiktoken-rs,
 # rayon, csv and colored for its CLI prompt-templating use case, none of which this
 # crate needs. `ignore` (dual Unlicense/MIT, 0.4.33) is the walker ripgrep ships, is
-# maintained by BurntSushi, and gives the exact capability the spec asks for (gitignore
+# maintained by BurntSushi, and gives the exact capability needed (gitignore
 # and .ignore aware traversal) with no unused surface. Verified on crates.io 2026-09-26.
 ignore.workspace = true
 pulldown-cmark = "0.13.4"
@@ -27,7 +27,10 @@ pulldown-cmark = "0.13.4"
 # ttf-parser (RUSTSEC-2026-0192) and no pdf-extract release requires a newer lopdf.
 # Origin and change: third_party/pdf-extract/UPSTREAM.
 pdf-extract = { path = "../../third_party/pdf-extract" }
-docx-rs = "0.4.22"
+# A DOCX is a zip of XML; read directly instead of through docx-rs, whose zip 8 has
+# RUSTSEC-2026-0367 to 0369, 0429 and 0545 to 0548. No default features: deflate only.
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+quick-xml = "0.41"
 text-splitter = "0.33.0"
 
 [dev-dependencies]

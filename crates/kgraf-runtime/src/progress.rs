@@ -1001,8 +1001,7 @@ impl ProgressGate {
     }
 
     /// The most checkpoints this worker may reach (`LoopSettings::max_checkpoints`,
-    /// at least 1). The same figure bounds repeated compactions (decision 0095,
-    /// amendment of 2026-10-06).
+    /// at least 1). The same figure bounds repeated compactions (decision 0095).
     pub(crate) fn ceiling(&self) -> u32 {
         self.ceiling
     }
@@ -1156,8 +1155,8 @@ impl ProgressGate {
     }
 }
 
-/// The progress of one worker since its last compaction (decision 0095,
-/// amendment of 2026-10-06): the same measure as a checkpoint's (decision
+/// The progress of one worker since its last compaction (decision 0095):
+/// the same measure as a checkpoint's (decision
 /// 0096: net file change or an improving check, and no sloppy pattern), taken
 /// over the rounds since the compaction instead of a round block. A worker that
 /// cannot hand back reaches its stop point again; it is compacted again only

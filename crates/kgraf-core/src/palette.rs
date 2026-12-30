@@ -927,9 +927,8 @@ mod tests {
     /// Every meaning except `neutral` (COL-5 exemption, see
     /// [`text_colors`]) stays at least the mode's own bar away from the
     /// page's body and secondary text, simulated. `needs_input` reading as
-    /// body text (achromatopsia, ΔE00 3.06 dark and 1.76 light before this
-    /// fix) or `neutral` reading as text (tritanopia light, 5.4) is exactly
-    /// the failure this guards against.
+    /// body text (achromatopsia, ΔE00 3.06 dark and 1.76 light without the adjustment) or `neutral`
+    /// reading as text (tritanopia light, 5.4) is exactly the failure this guards against.
     #[test]
     fn vision_modes_stay_distinct_from_text() {
         let cases: &[(Vision, Deficiency, f64)] = &[
@@ -968,9 +967,9 @@ mod tests {
     /// `progress` itself needs, since both only ever draw a dot, a bar or a
     /// scrubber knob) and stays at the mode's own bar away from `neutral`
     /// specifically (module docs: it is not checked against the other three
-    /// meanings, since it never appears apart from `progress`). Before this
-    /// fix, achromatopsia's light `progress_end` was 1.75:1, and its dark
-    /// `progress_end` was ΔE00 5.05 from `neutral`.
+    /// meanings, since it never appears apart from `progress`). An unadjusted palette puts
+    /// achromatopsia's light `progress_end` at 1.75:1, and its dark `progress_end` at ΔE00 5.05
+    /// from `neutral`.
     #[test]
     fn vision_modes_progress_end_is_usable() {
         let cases: &[(Vision, Deficiency, f64)] = &[

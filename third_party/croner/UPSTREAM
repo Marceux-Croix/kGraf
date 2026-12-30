@@ -1,0 +1,12 @@
+repository: https://github.com/hexagon/croner-rust
+commit: b31075eff1844c3812dee50b8c2840b409c57f16
+paths: src/time/jiff_impl.rs
+license: MIT
+date verified: 2026-11-28
+
+Ported (Rust to Rust) into crates/kgraf-schedule/src/zoned.rs: croner 4.0.3's
+`CronDateTime` implementation for jiff, moved from jiff 0.2 to jiff 1.x. The
+commit is the one crates.io records for the croner 4.0.3 package
+(`.cargo_vcs_info.json`); the license text is copied here as LICENSE from that
+package. croner itself stays a crates.io dependency and is listed in
+THIRD_PARTY_NOTICES.md.

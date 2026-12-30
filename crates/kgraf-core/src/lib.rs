@@ -7,6 +7,7 @@
 pub mod budget;
 pub mod child_run;
 pub mod cost;
+pub mod failpoint;
 pub mod flock;
 pub mod heap_future;
 pub mod host_git;

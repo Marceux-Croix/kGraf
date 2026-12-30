@@ -82,6 +82,17 @@ pub fn clone_target_dir(warm: &Path, dest: &Path) -> Result<SeedReport, SeedErro
 }
 
 fn seed(warm: &Path, dest: &Path, may_copy: bool) -> Result<SeedReport, SeedError> {
+    seed_with(warm, dest, may_copy, &clone_tree)
+}
+
+/// [`seed`] with the clone step given, so a test can make the clone fail where
+/// a byte copy would work (a real `cp` rarely does).
+fn seed_with(
+    warm: &Path,
+    dest: &Path,
+    may_copy: bool,
+    clone: &dyn Fn(&Path, &Path) -> Result<SeedMethod, String>,
+) -> Result<SeedReport, SeedError> {
     let started = Instant::now();
     if !warm.is_dir() {
         return Err(SeedError::NoWarmDir(warm.to_path_buf()));
@@ -104,7 +115,7 @@ fn seed(warm: &Path, dest: &Path, may_copy: bool) -> Result<SeedReport, SeedErro
         });
     }
 
-    let method = match clone_tree(&warm, &dest_abs) {
+    let method = match clone(&warm, &dest_abs) {
         Ok(method) => method,
         Err(reason) if may_copy => {
             remove_partial(&dest_abs)?;
@@ -375,5 +386,43 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         assert!(matches!(remove_partial(&file), Err(SeedError::Io { .. })));
         assert!(file.exists());
+    }
+
+    /// Where the clone fails, a seed that may copy falls back to a byte copy
+    /// and says why; a clone-only seed fails and leaves nothing behind. The
+    /// clone here fails after making a partial folder, as an interrupted `cp`
+    /// does.
+    #[test]
+    fn a_failed_clone_falls_back_to_a_copy_only_where_a_copy_is_allowed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let warm = warm_dir(tmp.path());
+        let failing = |_: &Path, dest: &Path| -> Result<SeedMethod, String> {
+            std::fs::create_dir_all(dest.join("half")).unwrap();
+            Err("no clone here".to_owned())
+        };
+        let dest = tmp.path().join("wt/target");
+        let report = seed_with(&warm, &dest, true, &failing).unwrap();
+        assert_eq!(
+            report.method,
+            SeedMethod::Copy {
+                reason: "no clone here".to_owned()
+            }
+        );
+        assert_eq!(
+            std::fs::read(dest.join("debug/deps/libx.rlib")).unwrap(),
+            b"artifact"
+        );
+        assert!(
+            !dest.join("half").exists(),
+            "the partial clone is removed first"
+        );
+
+        let dest2 = tmp.path().join("wt2/target");
+        let err = seed_with(&warm, &dest2, false, &failing).unwrap_err();
+        assert!(
+            matches!(&err, SeedError::NoClone(why) if why == "no clone here"),
+            "{err}"
+        );
+        assert!(!dest2.exists(), "no partial seed is left");
     }
 }

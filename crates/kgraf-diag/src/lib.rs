@@ -36,6 +36,10 @@
 //! for a cross-cutting, always-on concern like this one rather than a value
 //! threaded through every call site.
 
+// Lets `impl_diag_code!` name this crate as `kgraf_diag` for `DiagError`, the
+// same way every other crate does.
+extern crate self as kgraf_diag;
+
 pub mod code;
 pub mod docs;
 pub mod event;
@@ -47,7 +51,7 @@ pub mod scrub;
 pub mod store;
 pub mod writer;
 
-pub use code::DiagCode;
+pub use code::{DiagCode, unlisted_codes};
 pub use event::{DiagEvent, Record};
 pub use glossary::{ErrorSpec, GLOSSARY, catch_all_for};
 pub use paths::{DISABLE_ENV, PATH_ENV, default_path, resolve_path};

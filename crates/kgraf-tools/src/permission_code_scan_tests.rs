@@ -1273,6 +1273,27 @@ fn perl_substitutions_with_the_e_flag_run_their_replacement() {
 
 // ---------------------------------------------------------------------- awk
 
+/// An escaped character is taken once and the cursor steps past both the
+/// backslash and it; a string whose first character is escaped shows a cursor
+/// that moved by a different amount.
+#[test]
+fn awk_string_escapes_take_the_escaped_character_once() {
+    use AwkToken::Str;
+    assert_eq!(awk_tokens(r#""\q""#), vec![Str("q".to_owned())]);
+    assert_eq!(awk_tokens(r#""\"x""#), vec![Str("\"x".to_owned())]);
+}
+
+/// `||` is two tokens and the cursor steps past both bars; a `||` at an index
+/// other than 2 (where doubling and adding 2 agree) shows a wrong step.
+#[test]
+fn awk_double_bar_steps_past_both_bars() {
+    use AwkToken::{Other as O, Word as W};
+    assert_eq!(
+        awk_tokens("ab ||c"),
+        vec![W("ab".to_owned()), O('|'), O('|'), W("c".to_owned())]
+    );
+}
+
 #[test]
 fn awk_tokens_skip_comments_and_regular_expressions() {
     use AwkToken::{Other as O, Pipe, Str, Word as W};

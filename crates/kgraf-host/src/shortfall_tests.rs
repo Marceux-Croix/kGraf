@@ -527,7 +527,7 @@ async fn run(
     config.verify = verify.into();
     // These runs script a plan whose contracts wait on one another to test what
     // happens between contracts (shortfalls, deferred checks, merges); a straight
-    // chain would be one contract (decision 0014, amendment of 2026-10-14).
+    // chain would be one contract (decision 0014).
     config.collapse_chains = false;
     let root = config.root.clone();
     let script = Script::new(worker);
@@ -681,7 +681,7 @@ async fn orchestrator_decides_grants_a_shortfall_and_the_next_attempt_runs_it() 
     assert_eq!(script.attempts.load(Ordering::SeqCst), 2);
 }
 
-/// Decision 0094, amended 2026-10-06, through the real ask path: a worker
+/// Decision 0094, through the real ask path: a worker
 /// refused `env cp ...` reports the program that runs, `cp`. The refusal on
 /// record names every program the command runs that lacks a grant, the
 /// innermost first, so the orchestrator grants `cp` and `env` together and
@@ -783,7 +783,7 @@ async fn auto_accept_edits_and_bypass_run_the_command_without_a_shortfall() {
     }
 }
 
-/// Decision 0094, amended 2026-10-02: in Auto with `mkdir` and `cp`
+/// Decision 0094: in Auto with `mkdir` and `cp`
 /// allowed, an `sh -c` script of only those programs runs on the first
 /// attempt with nothing asked, and the grants recorded are of `mkdir` and
 /// `cp`. With `cp` alone allowed, the script is asked about, an unattended
@@ -1018,7 +1018,7 @@ async fn baseless_reports_are_answered_twice_then_the_attempt_is_stuck() {
     );
 }
 
-/// Decision 0087, amended 2026-10-09: a package download is refused in
+/// Decision 0087: a package download is refused in
 /// every mode, Bypass included, and a worker that reports it short is not
 /// granted `pip` (the next attempt would be refused again): the contract is
 /// held at once with the refusal, which says why and what allows the work.
@@ -1217,9 +1217,8 @@ async fn a_genuine_instruction_gap_reported_twice_still_holds() {
 /// A worker refused `cp` that wrote the file another way, and whose real
 /// check then passed, is verified: the refusal is kept as a notice and a
 /// trace `notice` event, never dropped and never an unverified mark
-/// (decision 0093, amended 2026-10-05). The shape seen in a real run: a
-/// worker refused `grep` of its own edit ran `cargo test`, which passed,
-/// and the contract was reported unverified.
+/// (decision 0093). A shape that occurs: a worker refused `grep` of its own edit ran `cargo test`,
+/// which passed, and the contract was reported unverified.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refusal_beside_a_passing_check_is_a_fact_not_an_unverified_mark() {
     let (report, trace, _) = run(
@@ -1518,7 +1517,7 @@ async fn headless_plan_review_fails_loud_unless_approved_on_the_command_line() {
     );
 }
 
-/// Decision 0093, amended 2026-10-02: a worker that wrote its own file and
+/// Decision 0093: a worker that wrote its own file and
 /// then reported that it needs `cfg.toml`, a file no contract writes, would
 /// be held as a plan-shape error. Its in-scope result is verified first; it
 /// passes, so the contract merges, the shortfall is kept as a fact in a
@@ -1624,7 +1623,7 @@ async fn a_vacuous_check_does_not_overrule_a_held_shortfall() {
     assert!(report.verified.is_empty(), "{report:?}");
 }
 
-/// Decision 0018, amended 2026-10-02, through a hosted run: the run check
+/// Decision 0018, through a hosted run: the run check
 /// needs both files of a dependent split, so it cannot pass on `a` alone. It
 /// is deferred for `a` (said in a notice), `b` is checked with it whole once
 /// `a` has merged, and the root gate runs it on the merged result before the
@@ -1695,8 +1694,8 @@ async fn a_deferred_run_check_that_never_passes_does_not_complete_the_run() {
     );
 }
 
-/// Decision 0030, amended 2026-10-06, through a hosted run. Round 8
-/// greenfield: the worker of the contract that writes the root manifest asked
+/// Decision 0030, through a hosted run. A shape
+/// recorded from a run on a new project: the worker of the contract that writes the root manifest asked
 /// for a member manifest a later contract writes, and was told "do not edit
 /// it; your attempt is judged by its own acceptance check", which could not
 /// pass. Here the plan passed intake against a checkout that still held the
@@ -1709,7 +1708,7 @@ async fn a_member_manifest_a_later_contract_writes_holds_for_a_replan() {
     config.verify = "test -f README.md".into();
     // These runs script a plan whose contracts wait on one another to test what
     // happens between contracts (shortfalls, deferred checks, merges); a straight
-    // chain would be one contract (decision 0014, amendment of 2026-10-14).
+    // chain would be one contract (decision 0014).
     config.collapse_chains = false;
     let root = config.root.clone();
     std::fs::create_dir_all(root.join("cli")).expect("mkdir");

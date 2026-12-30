@@ -236,7 +236,7 @@ enum Auth {
 pub struct GeminiAdapter {
     name: &'static str,
     config: ProviderConfig,
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
     auth: Auth,
     thinking: Option<ThinkingStyle>,
     nonce: u64,
@@ -283,7 +283,14 @@ impl GeminiAdapter {
         }
         // Only the connect phase has a client-level bound; see the Anthropic
         // adapter for why a whole-request timeout would cut a healthy stream.
+        let tls = kgraf_tls::client_config(kgraf_tls::Trust::BundledRoots).map_err(|e| {
+            ProviderError::Transport {
+                adapter: name,
+                reason: e.to_string(),
+            }
+        })?;
         let http = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
             .connect_timeout(config.timeout)
             .build()
             .map_err(|e| ProviderError::Transport {

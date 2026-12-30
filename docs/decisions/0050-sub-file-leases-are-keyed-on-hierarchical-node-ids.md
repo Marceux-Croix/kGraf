@@ -1,78 +1,45 @@
-# Decision 0050: A sub-file lease is keyed on a hierarchical node id; a vanished id invalidates its lease loudly
+# Decision 0050: A lock on part of a file uses an id built from the code's structure, and a vanished id is refused
 
-**Status:** Accepted. Follows decision 0049.
-**Related:** decisions 0010, 0015, 0048, 0049
+**Status:** Accepted
+**Related:** [0048](0048-deadlock-is-prevented-by-the-registry-and-arbitrated-by-the-orchestrator.md),
+[0049](0049-file-leases-over-serialize-and-sub-file-leases-need-stable-identity.md)
 
-This record exists so the key used for sub-file leasing is not chosen again from intuition,
-and so the registry's line-range columns are not later promoted into the key that decides
-exclusion.
+## In short
 
-## Decision
-
-1. **The sub-file lease key, when sub-file leasing is built, is the hierarchical,
-   signature-derived node id described in decision 0049.** The key is not a line range and not
-   a positional ordinal.
-2. **The registry's stored range-start and range-end columns stay measurement-only.** They
-   exist to compute the needless-wait fraction from decision 0049. They must never become the
-   key that decides whether two writes collide.
-3. **A lease whose node id no longer exists after a write is invalid, and the registry says
-   so.** The holder re-acquires against the current state. The registry never carries a lease
-   forward onto a "nearest" surviving element; doing so would be a silent substitution.
-4. **An element with unstable identity is leased at whole-file granularity**, as decision 0049
-   already requires.
+A **lease** is the exclusive right to write. A lease on part of a file names that code by an id built from its parent, name and signature (see [0049](0049-file-leases-over-serialize-and-sub-file-leases-need-stable-identity.md)), never by line numbers. If the id disappears, the lease is invalid and the **worker** (model agent) must take it again.
 
 ## Context
 
-An identity-survival measurement ran the product's own code-parsing logic over a large sample
-of real commit history from an external project, covering nearly 200,000 unchanged code
-elements across the sampled commits.
+Run over 449 git commits of an external project (nearly 200,000 unchanged elements):
 
-| Scheme | Unchanged elements correctly kept | Real rebinds | Lost |
-|---|---:|---:|---:|
-| Hierarchical | 99.96% | 0 | 74 |
-| Positional | 99.97% | 12 | 49 |
+| Scheme | Unchanged elements kept | Silently moved to other code | Lost |
+| --- | --- | --- | --- |
+| Hierarchical id | 99.96% | 0 | 74 |
+| Position number | 99.97% | 12 | 49 |
 | Line range | 45.8% | 1,977 | 104,437 |
 
-A rebound identifier is the only failure type that matters here, because nothing can detect
-it after the fact: a lease on a rebound identifier protects code nobody asked for, while the
-code that was actually asked for goes unprotected, with every check reporting success. A lost
-identifier, by contrast, is detectable by definition, because it is simply absent.
+A moved id cannot be detected afterward; a lost one can.
 
-Line-range identifiers rebind roughly one percent of unchanged elements, which disqualifies
-them as a key outright. Positional ordinals retain marginally more elements but still rebind.
-Hierarchical identifiers never rebound in this sample; they lost 74 identifiers, most of them
-when an enclosing structure's own signature changed.
+## Decision
 
-## Alternatives considered
+1. The lease key is the hierarchical id. Line ranges are only for measuring needless waits.
+2. A lease whose id no longer exists after a write is invalid. The registry never moves it to a
+   "nearest" element.
+3. An unstable element is leased as the whole file.
+4. A lease on an element conflicts with leases on its parents and children, and with a whole-file
+   lease, not with its siblings.
 
-**Line range.** Rejected on measurement: about 1 percent rebinding, and essentially no
-retention for any element that moved position at all.
+## Why
 
-**Positional ordinal.** Rejected on measurement: 12 rebinds, every one a same-named sibling
-renumbered by an insertion elsewhere in the file.
+A refused lease costs one extra acquisition. A silent move costs an undetected collision.
 
-**Hierarchical id with a parent-independent fallback match**, which would look for a single
-element with the same name and signature under any parent when an id vanishes, and carry the
-lease over to it. Rejected for now. It would recover some of the losses caused by an
-enclosing structure's signature changing, but it is exactly the kind of "nearest match"
-substitution this decision forbids, and in the one measured case where an element was copied
-and then edited, it would have picked the wrong element.
+## Options rejected
 
-**Tracked identity across renames.** Deferred, as in decision 0049.
+- **Line range or position number.** They move to other code.
+- **Match by name under any parent when an id vanishes.** Guessing; in one measured case it would have
+  picked the wrong element.
 
-**Hierarchical id, with a vanished id treated as an invalid lease.** Chosen.
+## Consequences and limits
 
-## Consequences
-
-The expected cost of this safety choice is small: roughly 0.04 percent of unchanged elements
-lost their identifier in a single commit in the sample. That share of leases would be refused
-and re-acquired rather than silently misapplied. A refusal is visible and costs one extra
-acquisition; a silent rebind would cost an undetected collision.
-
-The whole-file fallback is appropriately sized: in the external sample, about 1.71 percent of
-elements have unstable identity and would fall back to a whole-file lease; in this project's
-own code, the share is zero.
-
-**Reactivation.** Any measured real rebind under the hierarchical scheme reopens this
-decision. So does a loss rate high enough that the resulting re-acquisitions show up
-meaningfully in the needless-wait accounting from decision 0049.
+- About 1.71 percent of elements in the sample would fall back to whole-file leases.
+- Runs directed by the orchestrator (the planning agent) do not yet take sub-file leases.

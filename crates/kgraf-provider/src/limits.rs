@@ -1,20 +1,14 @@
 //! Rate-limit header capture (decision 0067).
 //!
-//! **Why this is not a field on [`crate::message::Response`].** The first draft interface put `pub limits: Option<ObservedLimits>` on
-//! `Response`. `Response` is constructed by literal in around twenty places
-//! across the workspace, several of them in `kgraf-runtime` (its own tests
-//! and benches) and other units' owned files, which this unit's own scope
-//! ("must not touch: ... `kgraf-runtime`") forbids editing, and which are
-//! not this unit's files to edit even where they are not forbidden outright.
-//! Adding a field there would have either broken every one of those call
-//! sites' compilation or forced a `Default` derive and struct-update-syntax
-//! rewrite of all of them, none of which belongs in this change. This module's
-//! [`record`]/[`get`] pair gives the three adapters
-//! a place to put what they parsed without touching
-//! `Response` at all: reported here as a deviation from the draft interface,
-//! not a silent substitution.
+//! **Why this is not a field on [`crate::message::Response`].** A `pub limits:
+//! Option<ObservedLimits>` field on `Response` was rejected. `Response` is constructed by literal
+//! in around twenty places across the workspace, several of them in `kgraf-runtime` (its own tests
+//! and benches) and elsewhere. Adding a field there would have either broken every one of those
+//! call sites' compilation or forced a `Default` derive and struct-update-syntax rewrite of all of
+//! them, all for one optional value. This module's [`record`]/[`get`] pair gives the
+//! three adapters a place to put what they parsed without touching `Response` at all.
 //!
-//! **Keyed by base URL** (design: "keyed by base URL and credential
+//! **Keyed by base URL** (decision 0067: "keyed by base URL and credential
 //! variable"). An adapter knows its own configured `base_url` but not the
 //! user-facing route name a `RouteLimiter` is bound to (that mapping is
 //! `kgraf-host::config`'s, one layer up); keying by base URL is what every
@@ -106,11 +100,10 @@ pub fn clear_for_test() {
 }
 
 /// When a 429 (rate limited) response was last seen for `key` (a base URL),
-/// in epoch milliseconds. Decision 0067
-/// 2026-09-28: the per-machine capacity's learned rate
-/// (`kgraf_capacity::LearnedRate`) halves a route's rate on a 429 and
-/// recovers it over time; this is the one fact an adapter can report at the
-/// moment a 429 arrives; the shell's re-measure thread (which owns the
+/// in epoch milliseconds. Decision 0067: the per-machine capacity's learned rate
+/// (`kgraf_capacity::LearnedRate`) halves a route's rate on a 429 and recovers it over time; this
+/// is the one fact an adapter can report at the moment a 429 arrives; the shell's re-measure thread
+/// (which owns the
 /// `LearnedRate` state itself, one per route, since that state is a
 /// decaying value over time and does not belong in a "what did the vendor
 /// last say" registry like [`ObservedLimits`]) polls this to decide when to
@@ -256,9 +249,8 @@ pub fn scoped_key(base_url: &str, scope: &str) -> String {
 /// Anthropic Messages headers: `anthropic-ratelimit-requests-limit`,
 /// `anthropic-ratelimit-requests-remaining`, `anthropic-ratelimit-tokens-limit`,
 /// `anthropic-ratelimit-requests-reset` (an RFC 3339 instant). Kimi's
-/// Anthropic-compatible endpoint (no native Anthropic key in
-/// this environment) is exercised through this same parser, since it speaks
-/// the same header names on the same wire shape.
+/// Anthropic-compatible endpoint uses this same parser, because it sends the
+/// same header names in the same form.
 pub fn parse_anthropic_style(h: &HeaderGet) -> ObservedLimits {
     ObservedLimits {
         requests_limit: get_u32(h, "anthropic-ratelimit-requests-limit"),
@@ -313,6 +305,13 @@ fn parse_go_duration_ms(s: &str) -> Option<i64> {
     Some(total_ms)
 }
 
+/// RFC 3339 instant (any zone offset) as Unix milliseconds.
+fn rfc3339_unix_ms(s: &str) -> Result<i64, jiff::Error> {
+    s.trim()
+        .parse::<jiff::Timestamp>()
+        .map(|t| t.as_millisecond())
+}
+
 /// Parses an RFC 3339 timestamp and returns the milliseconds from `now` until
 /// it.
 ///
@@ -323,10 +322,9 @@ fn parse_go_duration_ms(s: &str) -> Option<i64> {
 /// trailing `Z` and returned `None` for anything else, which would have
 /// silently disabled backoff timing against a vendor or proxy that emitted a
 /// numeric offset instead, the header still contains a well-formed instant,
-/// just not the one substring this parser looked for. `chrono::DateTime`'s
-/// own RFC 3339 parser handles both forms correctly, and `chrono` is already
-/// resolved in this workspace at this version, so it replaces the hand-rolled
-/// date math rather than sitting beside it.
+/// just not the one substring this parser looked for. `jiff::Timestamp`'s
+/// own RFC 3339 parser handles both forms correctly, so it replaces the
+/// hand-rolled date math rather than sitting beside it.
 ///
 /// A timestamp in the past yields `Some` with a negative or zero value (the
 /// window already reset), never `None`: only a genuinely unparsable string is
@@ -334,8 +332,8 @@ fn parse_go_duration_ms(s: &str) -> Option<i64> {
 /// its reset format is visible in a debug trace rather than only showing up
 /// as backoff quietly stopping.
 fn parse_rfc3339_ms_from_now(header: &str, s: &str) -> Option<i64> {
-    let parsed = match chrono::DateTime::parse_from_rfc3339(s.trim()) {
-        Ok(instant) => instant,
+    let target_ms = match rfc3339_unix_ms(s) {
+        Ok(ms) => ms,
         Err(error) => {
             tracing::trace!(
                 header,
@@ -346,7 +344,6 @@ fn parse_rfc3339_ms_from_now(header: &str, s: &str) -> Option<i64> {
             return None;
         }
     };
-    let target_ms = parsed.timestamp_millis();
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
@@ -590,8 +587,25 @@ mod tests {
         assert_eq!(parse_anthropic_style(&h).reset_ms, None);
     }
 
+    #[test]
+    fn rfc3339_instants_parse_to_pinned_unix_millis() {
+        for (text, ms) in [
+            ("2023-11-14T22:13:20Z", 1_700_000_000_000),
+            ("2023-11-14T22:13:20+00:00", 1_700_000_000_000),
+            ("2023-11-14T17:13:20-05:00", 1_700_000_000_000),
+            ("  2023-11-14T22:13:20.250Z ", 1_700_000_000_250),
+            ("2023-11-14 22:13:20Z", 1_700_000_000_000),
+            ("1969-12-31T23:59:59Z", -1_000),
+        ] {
+            assert_eq!(rfc3339_unix_ms(text).ok(), Some(ms), "{text}");
+        }
+        for bad in ["", "not-an-instant", "2023-11-14"] {
+            assert!(rfc3339_unix_ms(bad).is_err(), "{bad}");
+        }
+    }
+
     /// A tiny, test-only inverse of `parse_rfc3339_ms_from_now`'s date math,
-    /// kept hand-rolled (rather than switched to `chrono` alongside the
+    /// kept hand-rolled (rather than switched to `jiff` alongside the
     /// parser) so this test formats the stamp by a path independent of the
     /// one under test.
     fn format_unix_as_rfc3339(unix_secs: u64) -> String {

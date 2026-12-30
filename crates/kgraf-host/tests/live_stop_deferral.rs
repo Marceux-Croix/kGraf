@@ -1,9 +1,7 @@
-//! Live verification of two
-//! acceptance items that are built and tested with fakes
+//! Live verification of two behaviors that are built and tested with fakes
 //! (`crates/kgraf-orchestrator/tests/sessions_restart.rs`,
-//! `crates/kgraf-orchestrator/tests/coordination.rs`) but never shown live,
-//! shown together in **one** run so decomposition is paid for once, not
-//! twice.
+//! `crates/kgraf-orchestrator/tests/coordination.rs`) but never shown live, shown together in
+//! **one** run so decomposition is paid for once, not twice.
 //!
 //! 1. `stop_session` on a running worker, then `resume_session` continuing
 //!    from its transcript with no repeated paid round, then a `Redirect` the
@@ -15,8 +13,8 @@
 //!
 //! The plan has three independent contracts (decision 0016: no scheduling
 //! boundary at the item level, so all three are eligible at once): `stopper`
-//! writes `STOP.txt` alone (item 1's stage), and `lease-one`/`lease-two` both
-//! write `SHARED.txt` (item 2's stage), so the two demonstrations do not
+//! writes `STOP.txt` alone (the first stage), and `lease-one`/`lease-two` both
+//! write `SHARED.txt` (the second stage), so the two demonstrations do not
 //! interfere with each other's admission.
 //!
 //! Ignored by default: it spends money. Keys come **only** from a
@@ -214,7 +212,7 @@ fn report_spend(host: &Host, label: &str) -> i64 {
     total_micros
 }
 
-/// The two acceptance items that are built with fakes but
+/// The two behaviors that are built with fakes but
 /// never shown live, in one run against real Kimi and OpenAI routes: a live
 /// stop/resume/redirect of a running worker, and a live write-set collision
 /// deferred on the lease. One decomposition call for both, so debugging this
@@ -304,7 +302,7 @@ async fn live_stop_redirect_resume_and_write_set_collision() {
             .await
     });
 
-    // ---- Item 1: stop, resume, redirect. Poll for the `stopper` worker
+    // ---- stop, resume, redirect. Poll for the `stopper` worker
     // session, then stop it at once: this races the first live model call, so
     // `stop_session` lands on a genuinely in-flight attempt.
     let mut stopper: Option<kgraf_core::AgentId> = None;
@@ -330,7 +328,7 @@ async fn live_stop_redirect_resume_and_write_set_collision() {
             stopper = Some(w.id.clone());
             break;
         }
-        // While waiting, also watch for the lease-wait line (item 2), so a
+        // While waiting, also watch for the lease-wait line, so a
         // fast lease-one does not finish and merge before we ever see
         // lease-two waiting on it.
         if lease_wait_line.is_none()
@@ -398,7 +396,7 @@ async fn live_stop_redirect_resume_and_write_set_collision() {
         println!("stopper: no worker session appeared before the run finished; item 1 not shown");
     }
 
-    // ---- Item 2: keep watching for the lease-wait line until the run ends.
+    // ---- keep watching for the lease-wait line until the run ends.
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
     while lease_wait_line.is_none() && !run_task.is_finished() {
         if std::time::Instant::now() > deadline {
@@ -436,12 +434,10 @@ async fn live_stop_redirect_resume_and_write_set_collision() {
     );
 
     // Merge-back is spawned per verified contract rather than awaited by run
-    // completion (found live in an earlier attempt of this same harness: the
-    // run reported `Completed` with all three contracts `verified`, but only
-    // one had actually landed in the integration branch's tree moments
-    // later). A short settle window here is this harness's own
-    // accommodation, not a fix to that defect, which is recorded
-    // rather than silently worked around.
+    // completion (the run can report `Completed` with all three contracts `verified` while only one
+    // has landed in the integration branch's tree moments later). A short settle window here is
+    // this harness's own accommodation, not a fix to that defect, which is recorded rather than
+    // silently worked around.
     tokio::time::sleep(Duration::from_secs(5)).await;
 
     let log = Command::new("git")

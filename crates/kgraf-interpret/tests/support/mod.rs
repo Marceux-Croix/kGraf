@@ -1,6 +1,6 @@
 //! A fake model for the interpretation tests: answers through a closure over the
-//! brief it was sent, and records every brief. No network (live acceptance
-//! is the CLI's `orchestrate --corpus` against a real speaker).
+//! brief it was sent, and records every brief. No network (the live run is the CLI's `orchestrate
+//! --corpus` against a real speaker).
 
 #![allow(dead_code)]
 

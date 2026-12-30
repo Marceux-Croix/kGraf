@@ -820,7 +820,7 @@ fn shell_repo(root: &Path) -> std::path::PathBuf {
     repo
 }
 
-/// Probe P1: a backgrounded descendant held the output pipe, so the run waited
+/// A backgrounded descendant held the output pipe, so the run waited
 /// for it (or forever), whatever the timeout.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1181,7 +1181,7 @@ async fn output_is_bounded_and_a_large_file_is_refused_by_rlimit() {
     assert!(!out.success && !out.tail.contains("WROTE"), "{out:?}");
 }
 
-/// Probe P2: a test with no assertion passed vacuity, because its failure against
+/// A test with no assertion passed vacuity, because its failure against
 /// the stub was a build error (an undefined name) and nothing compiled it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn p2_a_compile_command_that_builds_nothing_fails_the_canary() {
@@ -1719,7 +1719,7 @@ async fn a_base_that_does_not_build_or_a_check_that_cannot_run_gives_no_verdict(
     }
 }
 
-/// Decision 0084, amended 2026-10-06: a contract check's tree is the base
+/// Decision 0084: a contract check's tree is the base
 /// commit, so it has none of the dependencies the user installed in the
 /// checkout. They are linked into it and readable: a check that needs a
 /// package from the checkout's `node_modules` finds it, and the base's own

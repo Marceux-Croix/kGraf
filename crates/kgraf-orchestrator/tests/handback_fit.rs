@@ -200,7 +200,7 @@ async fn a_hand_backs_child_starts_under_the_plan_target_with_trimmed_slices() {
         "a chain of hand-backs ran: {} openings",
         m.openings.len()
     );
-    // The parent carries every slice: it is the case the child used to inherit.
+    // The parent carries every slice: it is the case a child must not inherit whole.
     assert_eq!(
         parent.matches("// slice ").count(),
         SCAFFOLD_SYMBOLS,

@@ -17,12 +17,14 @@
 //!
 //! ## IANA time zone data
 //!
-//! Time zones (`timezone::parse_time_zone`, and every DST calculation `recurrence`
-//! does) are resolved through `chrono-tz` 0.10.4, which bundles **IANA tzdb version
-//! 2025b** (`chrono_tz::IANA_TZDB_VERSION`, checked by
-//! `timezone::tests::the_bundled_tzdb_version_is_recorded_here`). A future `chrono-tz`
-//! upgrade that bumps the bundled tzdb should update this note and re-verify the DST
-//! tests in `recurrence`, since a tzdb release can change a specific transition date.
+//! Instants are `jiff::Timestamp`. Time zones (`timezone::parse_time_zone`, and every
+//! DST calculation `recurrence` does) come only from the database jiff bundles into
+//! the binary, **IANA tzdb release 2026f** (`timezone::TZDB_VERSION`, checked by
+//! `timezone::tests::the_bundled_tzdb_version_is_recorded_here`), never from the
+//! operating system, so results do not change between machines. A jiff-tzdb upgrade
+//! that bumps the release should update this note and re-verify the DST tests in
+//! `recurrence` and the golden table in `tests/recurrence_golden.rs`, since a tzdb
+//! release can change a specific transition date.
 //!
 //! ## Claiming is at-least-once, with fencing, not exactly-once
 //!
@@ -36,6 +38,7 @@
 pub mod definition;
 pub mod error;
 pub mod failure;
+pub mod instant;
 pub mod jitter;
 pub mod node_store;
 pub mod recurrence;
@@ -43,7 +46,9 @@ pub mod runner;
 pub mod schedule;
 pub mod storage;
 pub mod store;
+mod stored_instant;
 pub mod timezone;
+mod zoned;
 
 pub use definition::{DefinitionKind, ScheduleDefinition};
 pub use error::ScheduleError;
@@ -66,4 +71,4 @@ pub use store::{
     ClaimOutcome, DeferralOutcome, ExpiredClaim, HELD_FOR_MANUAL_RUN, ManualClaim,
     OccurrenceRecord, RunCounts, RunOutcome, ScheduleStatus, ScheduleStore, TickDecision,
 };
-pub use timezone::parse_time_zone;
+pub use timezone::{TZDB_VERSION, parse_time_zone};

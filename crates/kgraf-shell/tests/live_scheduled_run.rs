@@ -31,7 +31,6 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
 use kgraf_graph::GraphStore;
 use kgraf_schedule::ScheduleDefinition;
 use kgraf_schedule::node_store::{self, NodeChoice};
@@ -167,13 +166,18 @@ async fn a_scheduled_run_fires_from_the_shells_background_thread_against_a_real_
     // does (`kgraf-cli/src/schedule_cmd.rs::add`), called here directly against
     // the same `kgraf_schedule::node_store` API so the graph is left open for
     // this test to read from afterward.
-    let due = Utc::now() + chrono::TimeDelta::seconds(5);
+    let due = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(5);
     let def = ScheduleDefinition::one_shot("live-sched-0028", INSTRUCTION, due, "UTC")
         .expect("a valid one-shot definition");
     let node_id = {
         let graph = GraphStore::open(&state.join("graph.db"), &project).expect("graph opens");
-        let node_id = node_store::add(&graph, &def, NodeChoice::FromInstruction, Utc::now())
-            .expect("schedule attaches to a new node");
+        let node_id = node_store::add(
+            &graph,
+            &def,
+            NodeChoice::FromInstruction,
+            jiff::Timestamp::now(),
+        )
+        .expect("schedule attaches to a new node");
         println!("schedule live-sched-0028 attached to work node {node_id}, due {due}");
         node_id
     };

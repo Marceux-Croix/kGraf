@@ -1,5 +1,5 @@
 //! The build and test allowlist's commands for the other languages
-//! (decision 0084, amended 2026-10-06): npm, pnpm and yarn scripts and the
+//! (decision 0084): npm, pnpm and yarn scripts and the
 //! common JavaScript test runners, pytest, the go command, Maven, Gradle and
 //! the .NET CLI.
 //!

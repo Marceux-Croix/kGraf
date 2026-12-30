@@ -3,14 +3,11 @@
 //! `tests/disable_and_override_env.rs`): `init` from
 //! [`kgraf_diag::resolve_path`] exactly the way `kgraf-cli`'s and
 //! `kgraf-shell`'s own `main` do (so `KGRAF_DIAG_PATH`/`KGRAF_DIAG_DISABLE`
-//! behave identically here as in a real binary; an earlier version of this
-//! file used its own `KGRAF_DIAG_SMOKE_PATH` for `init`, which meant a test
-//! that forgot to *also* set `KGRAF_DIAG_PATH` still let `scrub`'s key
-//! loading fall through to the real per-user path), hold a
-//! [`kgraf_diag::guard`], record `KGRAF_DIAG_SMOKE_COUNT` (default 1) error
-//! events, and return. Nothing else. The point is that `main` does no
-//! explicit flush of its own beyond the guard: if records are lost, the
-//! guard (or its absence) is the only variable.
+//! behave identically here as in a real binary; with a separate path variable for `init`, a test
+//! that forgot to *also* set `KGRAF_DIAG_PATH` would let `scrub`'s key loading fall through to the
+//! real per-user path), hold a [`kgraf_diag::guard`], record `KGRAF_DIAG_SMOKE_COUNT` (default 1)
+//! error events, and return. Nothing else. The point is that `main` does no explicit flush of its
+//! own beyond the guard: if records are lost, the guard (or its absence) is the only variable.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -97,13 +94,11 @@ fn main() {
     wait();
 
     for i in 0..count {
-        // Scrubbing (not just recording) is what used to touch the real
-        // per-user key file even when `KGRAF_DIAG_DISABLE`/`KGRAF_DIAG_PATH`
-        // redirected everything else (`scrub::install_key` used
-        // `default_path` instead of `resolve_path`); every record here goes
-        // through `scrub_text` first, the same as `kgraf-cli`'s own error
-        // path, so `tests/exit_flush.rs` and any future key-leak test
-        // exercise the real call path.
+        // Scrubbing (not just recording) reads the key file, so `scrub::install_key` must use
+        // `resolve_path`, not `default_path`, or it touches the real per-user file even when
+        // `KGRAF_DIAG_DISABLE`/`KGRAF_DIAG_PATH` redirect everything else; every record here goes
+        // through `scrub_text` first, the same as `kgraf-cli`'s own error path, so
+        // `tests/exit_flush.rs` and any future key-leak test exercise the real call path.
         let context = kgraf_diag::scrub::scrub_text(
             &format!(
                 "smoke record {i} from pid {} at /some/path",

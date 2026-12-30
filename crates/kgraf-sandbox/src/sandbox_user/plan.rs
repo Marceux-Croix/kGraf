@@ -960,18 +960,14 @@ pub fn plan_remove(
     }
     // A deny entry goes before the group, while its SID still names it.
     //
-    // The WFP objects go last, after the accounts. Removal used to stop at
-    // the first step that failed, and now goes on past it (the elevated
-    // step's `run_remove`); the order still puts what matters most first. A
-    // block filter that will not go is fail-safe: it
-    // blocks name lookups for users that no longer exist, which is nothing.
-    // An account that will not go is not fail-safe. A stopped Base Filtering
-    // Engine, a firewall service that is off, or a sublayer another object
-    // still names would otherwise leave the sandbox users, the group, the
-    // denied logon rights, the firewall rules and the folder deny entries on
-    // the machine. Nothing in the removal of a filter needs the users: its
-    // user condition is a security descriptor of SIDs, which deletes with or
-    // without them.
+    // The WFP objects go last, after the accounts. Removal goes on past a step that fails (the
+    // elevated step's `run_remove`); the order still puts what matters most first. A block filter
+    // that will not go is fail-safe: it blocks name lookups for users that no longer exist, which
+    // is nothing. An account that will not go is not fail-safe. A stopped Base Filtering Engine, a
+    // firewall service that is off, or a sublayer another object still names would otherwise leave
+    // the sandbox users, the group, the denied logon rights, the firewall rules and the folder deny
+    // entries on the machine. Nothing in the removal of a filter needs the users: its user
+    // condition is a security descriptor of SIDs, which deletes with or without them.
     let rank = |e: &UndoEntry| match e {
         // The service first: it holds no slot user's logon once it is gone.
         UndoEntry::Service(_) => 0,

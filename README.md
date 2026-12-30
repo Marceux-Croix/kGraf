@@ -1,62 +1,90 @@
 <div align="center">
 
-<img src=".github/assets/logo.png" alt="kGraf" width="128" height="128">
+<img src=".github/assets/logo.png" alt="kGraf logo" width="144" height="144">
 
 # kGraf
 
-**Direct a team of AI coding agents from different providers, and watch the work happen on a live map of your code.**
+**Give one instruction. A team of AI coding agents does the work, and you watch it on a live map of your code.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-8b5cf6.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-stable-8b5cf6.svg?logo=rust)](https://www.rust-lang.org)
+[![Built with Rust](https://img.shields.io/badge/built_with-Rust-8b5cf6.svg?logo=rust)](https://www.rust-lang.org)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-8b5cf6.svg)](#install)
 [![Status: pre-release](https://img.shields.io/badge/status-pre--release-f59e0b.svg)](ROADMAP.md)
 
-[Quick start](#quick-start) · [Features](#features) · [How it works](#how-it-works) · [Usage guide](docs/USAGE.md) · [Architecture](ARCHITECTURE.md) · [Roadmap](ROADMAP.md)
+[Quick start](#quick-start) · [How it works](#how-it-works) · [Usage guide](docs/USAGE.md) · [Known issues](#known-issues) · [Architecture](ARCHITECTURE.md) · [Roadmap](ROADMAP.md)
 
 </div>
 
-## What it is
+kGraf is a free, open-source desktop app and command-line tool for developers. It lets several AI
+models work on one codebase at the same time, and keeps you in control.
 
-You talk to one agent, the orchestrator. It plans the work with you, then spawns and
-retires as many worker agents as the plan needs. It splits the job into parts and picks a
-provider for each part, or uses the providers you pinned. Workers from different vendors
-run at the same time on different parts of the same problem, and they can talk to each
-other directly.
+You describe a change. One AI agent, the **orchestrator**, splits it into tasks and hands them to
+**worker** agents. The workers can use models from different companies, or one that runs on your
+own computer. Each worker edits its own copy of your code, and your tests decide what is kept.
+Your branch does not move until you say so.
 
-All of it is drawn on a live graph of the software being built. Every node is a code
-element. Every agent shows the code it touches and the agents it coordinates with.
+kGraf runs on your machine with your own API keys. It has no account, no server and no telemetry.
 
-kGraf is a native desktop app and a command line. It runs on your machine, with your
-own provider keys. There is no account, no hosted service and no telemetry.
+<img alt="The kGraf window during a run. In the center, a dark map shows clusters of dots, one for each part of the project. Circles with letters are the agents, each labeled with its task and the file it edits. The top bar says 4 of 4 workers. A list at the right shows which agent claimed which file." src="docs/images/app-run.png">
 
-## Features
+*A run in progress. Each cluster of dots is a folder of code. Each circle is an agent, and each small
+card is a task in the plan. At the right, each agent takes a lease (a lock) on the files it will write. This is the real
+app on a made-up shop project, with a scripted stand-in for the AI model.*
 
-| | |
-|---|---|
-| **One orchestrator, many workers** | Decomposes an instruction into contracts, dispatches workers across providers in parallel, verifies each attempt, runs quality gates, and merges verified work onto its own branch. Your checked-out branch never moves. |
-| **Multi-provider** | Anthropic, OpenAI, Moonshot (Kimi), DeepSeek, z.ai, Qwen, xAI, Google (Gemini and Vertex AI), AWS Bedrock, Azure OpenAI, Llama hosts, and local Ollama or llama.cpp, plus embedding, rerank and typed-decision models. `kgraf providers` shows what is verified for each route, and [docs/MODEL-SUPPORT.md](docs/MODEL-SUPPORT.md) lists which routes and model kinds have run against the live service and which are built but untested. |
-| **A code knowledge graph** | Indexes Rust, Python, TypeScript, JavaScript, Go, Java, C, C++, Ruby, C#, PHP and Markdown. Agent context is assembled from graph slices, not whole-file reads. |
-| **The galaxy** | A GPU-rendered map of the project, with a stated CPU mode when there is no GPU. Work, agents and changes show on it live. |
-| **Isolated workers** | Each worker writes only in its own git worktree, inside a per-platform sandbox. Work merges back one worker at a time. |
-| **Every token accounted** | Every model call goes through a hash-chained ledger. `kgraf spend` totals it, and `kgraf ledger verify` walks the chain. |
-| **Reads your roadmap** | Turns `ROADMAP.md`, `TODO.md` and similar files into work nodes, and flags where the document and the code disagree. |
-| **Uses your existing setup** | Reads the `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` and `SKILL.md` files your other coding agents already use. Connects to MCP servers, local or hosted. |
-| **Scheduled runs** | Cron or one-shot schedules attached to work nodes. The desktop app fires them while it sits in the tray. This is tested against a live provider, not yet checked by hand on a real tray icon. |
-| **Secrets stay out of transcripts** | Transcripts are scrubbed with gitleaks rules plus a registry of your own secrets. |
+## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/run-flow-dark.svg">
+  <img alt="Five steps from left to right. You ask for coupons at the checkout. The orchestrator splits the request into three tasks. Three workers on different AI models each write their own files. Your tests run on each result. Passing work merges onto a run branch, and you land it on your branch." src="docs/images/run-flow-light.svg">
+</picture>
+
+*One request, from your words to your branch.*
+
+1. **You ask.** Type what you want in the app, or put it in a text file for the command line.
+2. **It plans.** The orchestrator splits the request into tasks. For each task it names the files
+   that may change and how to check the result. kGraf calls such a task a **contract**.
+3. **Workers write.** Tasks that do not depend on each other run at the same time. Each worker has
+   its own checkout of your code. Its commands run in a **sandbox**, which limits the files and
+   the network they can reach.
+4. **Tests decide.** kGraf runs the tests for each result. An agent that says "done" is not enough.
+   A task that fails is tried again.
+5. **It merges.** Passing work collects on a branch of its own, `kgraf/<run>`, and all your
+   tests run on the whole. You review it and land it on your branch as one merge commit.
+
+### Why there is a map
+
+Agents need to know which code matters for a task. kGraf reads your source files into a **code
+graph**: every function, type and file is a point, and every call between them is a line. A worker
+receives the part of the graph around its task, not a pile of whole files. The app draws the same
+graph as a galaxy, so you see where in your code each agent is working.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/code-graph-dark.svg">
+  <img alt="Source files on the left become a graph of functions joined by calls. The function total and the three functions it calls are highlighted. They form the slice of code that a worker is given." src="docs/images/code-graph-light.svg">
+</picture>
+
+*kGraf parses the code on your machine, then gives a worker only the slice around its task.*
+
+### What you see while it works
+
+**First, the plan.** The app can show it before any worker starts. Every task lists the files it may
+write, the code it reads and how it is checked. Approve it, change it or reject it.
+
+<img alt="The plan review card in the kGraf window. It lists four tasks: coupon-rules, cart-banner, receipt-line and sales-report, each with the files it writes, the code it reads and its check. Below them are three buttons: Approve plan, Change plan and Reject plan." src="docs/images/app-plan.png">
+
+**Then, any agent.** Click an agent on the map to read its conversation, send it a message, or stop
+it.
+
+<img alt="The coupon-rules agent is selected on the map, and a line joins it to its task. The panel at the right has Stop and Resume buttons, a message box, and the end of its conversation: the result of an edit that added the file tests/test_coupons.py." src="docs/images/app-worker.png">
 
 ## Quick start
 
-kGraf builds from source. You need [Rust](https://rustup.rs) and git. `rustup` installs the
-toolchain version the repository pins (`rust-toolchain.toml`) on the first build. On Linux,
-the desktop app also needs system libraries:
+You need [git](https://git-scm.com) 2.42 or later and [Rust](https://rustup.rs). kGraf builds from
+source; ready-made downloads are not published yet. On Linux, install the
+[system libraries](docs/USAGE.md#install) first. On Windows, you also need
+[Git for Windows](https://gitforwindows.org).
 
-```bash
-sudo apt-get install -y --no-install-recommends \
-  pkg-config libx11-dev libxi-dev libxrandr-dev libxcursor-dev \
-  libxkbcommon-dev libwayland-dev libssl-dev libglib2.0-dev
-```
-
-Then build and install:
+**1. Install the two programs.** `kgraf` is the command line. `kgraf-app` is the desktop app.
 
 ```bash
 git clone https://github.com/Marceux-Croix/kGraf.git
@@ -65,158 +93,121 @@ cargo install --path crates/kgraf-cli
 cargo install --path crates/kgraf-shell
 ```
 
-This installs two programs: `kgraf`, the command line, and `kgraf-app`, the desktop window.
-
-**Index a repository and explore its graph:**
+**2. Look at your code.** This step needs no API key and costs nothing.
 
 ```bash
 cd /path/to/your/repo
 kgraf index
-kgraf symbol main
-kgraf slice main --budget 1500
-kgraf query 'kind=function -calls-> name=main'
+kgraf-app --project .
 ```
 
-**Open it in the desktop app:**
+**3. Get your dependencies.** Agents work with the network off, so what your project needs must be on
+disk. (On Windows, the network is off only after `kgraf sandbox setup`.) For Rust, run `kgraf deps allow` once. For other languages, install as you normally do, such as
+`npm ci`.
+
+**4. Run your first team.** Set the key of a model provider and describe the change in a file.
+`<model-id>` is the model's name in your provider's documentation. `--verify` is your test command,
+such as `cargo test` or `npm test`. It decides whether a result is good.
 
 ```bash
-kgraf-app --project /path/to/your/repo
-```
-
-**Run a team of agents.** Set each provider key in your shell environment. (The Vertex AI
-and Bedrock routes also read cloud credential files.) Workers build with the network off,
-so let kGraf fetch the project's dependencies when a run needs them (once per project, or
-run `cargo fetch` yourself). Then give the orchestrator an instruction. `--verify` is the
-command that decides whether a worker's attempt passes. It defaults to
-`cargo test --workspace`, so name your project's own test command:
-
-```bash
-export KGRAF_KIMI_API_KEY=...
 export KGRAF_OPENAI_API_KEY=...
-kgraf deps allow
-kgraf orchestrate --route kimi:<model-id> --route openai:<model-id> \
-  --instruction task.txt --prices prices.json --verify "<your test command>"
+echo "Add a --version flag to the command line, with a test." > task.txt
+echo "{}" > prices.json
+kgraf orchestrate --route openai:<model-id> --instruction task.txt \
+  --prices prices.json --verify "<your test command>"
 ```
 
-`prices.json` holds one entry per model, in micro-dollars per million tokens (3000000 is $3):
+`prices.json` tells kGraf what each model costs, so it can show your spend. An empty `{}` works;
+the spend is then shown as unpriced. Your provider bills you for the calls, and kGraf sets no
+spending limit, so set one with your provider.
 
-```json
-{
-  "<model-id>": {
-    "uncached_input": 3000000,
-    "cache_read": 300000,
-    "cache_write": 3000000,
-    "output": 15000000,
-    "reasoning": 15000000
-  }
-}
+**5. Take the result.** The report at the end names the run. Review its branch, then land it:
+
+```bash
+git diff HEAD...kgraf/<run>
+kgraf land --run <run>
 ```
 
-A model missing from the file still runs; its spend is reported as unpriced, never as
-zero. `{}` is a valid file. `kgraf orchestrate` exits non-zero unless the run completed.
+The [usage guide](docs/USAGE.md) walks through each step, and shows how to add more models, run on
+a local model and start runs from the app.
 
-The [usage guide](docs/USAGE.md) covers the user-facing commands, flags and windows.
+## What you get
 
-## How it works
+| | |
+|---|---|
+| **Models from many providers** | Give a run several models and kGraf spreads the tasks over them. Anthropic, OpenAI, Kimi and a local Ollama server are checked against the real service. Others, such as Gemini, Bedrock, Azure and DeepSeek, are built but not yet checked. [Full list](docs/MODEL-SUPPORT.md). |
+| **You choose how much to trust** | An agent may read your project, write the files of its task, and run builds and tests. For anything more, you choose: from "always ask me" to "never ask". Commands you block stay blocked in every mode. |
+| **Your branch stays yours** | Work collects on a separate branch. Nothing lands without your yes. |
+| **A record of every call** | kGraf logs every model call with its token count, and can show whether the log was changed later. `kgraf spend` adds it up. |
+| **Works with what you have** | Reads the `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` and `SKILL.md` files of your other agents, your roadmap and to-do files, and connects to MCP servers (a standard way to give agents tools). |
+| **Many languages** | Rust, Python, TypeScript, JavaScript, Go, Java, C, C++, Ruby, C#, PHP and Markdown. |
+| **Stop, resume, schedule** | A stopped run continues where it left off. Runs can start on a schedule, while the app is open or waiting in the menu bar or system tray. |
 
-```mermaid
-flowchart LR
-    you([You]) <--> orch[Orchestrator]
-    orch --> w1[Worker<br/>Anthropic]
-    orch --> w2[Worker<br/>OpenAI]
-    orch --> w3[Worker<br/>local model]
-    w1 <-.-> w2
-    subgraph sandbox [Per-worker git worktree and sandbox]
-        w1
-        w2
-        w3
-    end
-    cg[(Code graph)] --> orch
-    cg --> w1 & w2 & w3
-    w1 & w2 & w3 --> verify{Verify and<br/>quality gates}
-    verify --> merge[Merge onto<br/>its own run branch]
-    orch & w1 & w2 & w3 --> ledger[(Token ledger)]
-```
+## Good to know
 
-1. **Index.** `kgraf index` parses the repository into a graph of code elements, calls,
-   co-change history and roadmap items. Every run also refreshes the graph before it starts.
-2. **Plan.** The orchestrator agrees the plan with you, then splits it into contracts.
-3. **Dispatch.** Workers run in parallel, each in its own worktree and sandbox, each fed
-   from graph slices.
-4. **Verify.** Each attempt runs your test command and quality gates. Only verified work
-   merges, onto a branch of its own.
-5. **Account.** Every call, from every agent, lands in the ledger with its tokens and cost.
+- **Several agents use more tokens than one.** kGraf does not claim to save tokens or money. By
+  our own estimate, expect 2.5 to 3 times the tokens, and 3 to 7 times the cost, of a single coding agent
+  ([how we got there](docs/decisions/0008-cost-position.md)). What you get for it is parallel work, a
+  choice of model for each part, and a check on every result.
+- **The sandbox is not equally strong everywhere.** Windows needs a one-time setup. Read the
+  [platform notes](docs/USAGE.md#platform-notes) before you let agents run without asking you.
+- **Where your code goes.** Only to the AI model providers and MCP servers you set up. kGraf contacts
+  package registries if you allow it, and GitHub if you turn on update checks. On Windows, the
+  dependency installs you allow can use the network freely. See
+  [privacy](docs/USAGE.md#privacy-and-what-lives-where).
 
-One Rust process does everything except draw. The desktop shell is native Rust
-(egui and wgpu), with no web view. [ARCHITECTURE.md](ARCHITECTURE.md) has the full design.
+## Known issues
+
+kGraf is a work in progress, and parts of it are not stable yet. Commands, settings and saved files
+can change between versions. These are the problems you are most likely to meet:
+
+- **Some features have not been tried in real use**, such as starting a run from the app, scheduled
+  runs that start from the tray, and changing a run while it works. They pass our tests.
+- **Most AI providers have not been tried yet.** Anthropic, OpenAI, Kimi and Ollama have.
+- **Planning can take minutes**, above all with a model on your own computer.
+- **Some local models cannot use tools**, so a worker stops without changing anything.
+- **In a large repository, the plan can miss a folder that matters.** Name the files in your request.
+- **An update can leave older runs unreadable.** Finish and land your runs before you update.
+- **On Windows, the sandbox has gaps**, and Windows 11 has not been tested.
+
+[All known issues](docs/KNOWN-ISSUES.md) describes each one, with its cause and what you can do. The
+[roadmap](ROADMAP.md) lists what is not finished.
 
 ## Install
 
-Prebuilt packages are not published yet. Local packaging scripts build them from this tree:
+Step 1 of the quick start is the usual way. To build an installable package from this repository:
 
-| Platform | Script | Output |
+| System | Script | Result |
 |---|---|---|
-| macOS | `scripts/package-macos.sh` | Universal `kGraf.app` and `.dmg` |
-| Linux | `scripts/package-linux.sh` | Tarball and `.deb` |
-| Windows | `scripts/package-windows.sh` | x64 `.msi` and `.zip` |
+| macOS | `scripts/package-macos.sh` | `kGraf.app` and a `.dmg` |
+| Linux | `scripts/package-linux.sh` | a `.deb` and a tarball |
+| Windows | `scripts/package-windows.sh` | an `.msi` and a `.zip` for x64, built on macOS or Linux |
 
-On Windows, kGraf needs Git for Windows. It is not bundled; see
-[Platform notes](docs/USAGE.md#platform-notes).
-
-`scripts/release-all.sh` builds all three from one git tag. The packages are unsigned; see
-[Platform notes](docs/USAGE.md#platform-notes).
-
-## Project status
-
-kGraf is **pre-release** software. The command line and the desktop app work today, and
-orchestrated runs across providers have run live end to end. Some parts are still open,
-such as signed installers and a few desktop workflows. [ROADMAP.md](ROADMAP.md) lists what
-works today, what is in progress and what is planned.
-
-kGraf makes no claim to save tokens. A multi-agent run uses more tokens than one agent on
-the same work ([ARCHITECTURE.md](ARCHITECTURE.md) explains why). Every token is on the ledger.
-
-## Privacy
-
-- Local only and single-user. No hosted mode, no account, no telemetry.
-- Network traffic goes to model providers and MCP servers you configure, to package
-  registries where you allow it, and to GitHub only for the opt-in update check. The full
-  list, including a Windows exception, is in the
-  [usage guide](docs/USAGE.md#privacy-and-what-lives-where).
-- API keys come from your shell environment. The Vertex AI and Bedrock routes also read
-  cloud credential files.
-- A small local diagnostics file records usage counts and errors. It is never sent
-  anywhere. `kgraf diag show` reads it.
-
-## Repository layout
-
-| Path | Contents |
-|---|---|
-| [`crates/`](crates) | The Rust workspace: graph, providers, runtime, orchestrator, sandbox, galaxy renderer, desktop shell and CLI |
-| [`third_party/`](third_party) | Code taken from permissively licensed projects, each with its `UPSTREAM` record |
-| [`scripts/`](scripts), [`packaging/`](packaging) | Installers and release tooling |
+The packages are not signed, so macOS and Windows show a warning when you open them.
 
 ## Documentation
 
-- [Usage guide](docs/USAGE.md): the commands and the desktop app
-- [ARCHITECTURE.md](ARCHITECTURE.md): system design
-- [ROADMAP.md](ROADMAP.md): phases and status
-- [docs/decisions/](docs/decisions): architecture decision records
-- [docs/ERRORS.md](docs/ERRORS.md): the `KG-nnnn` error glossary
+| Read | To |
+|---|---|
+| [Usage guide](docs/USAGE.md) | install kGraf, run it and use the app |
+| [Known issues](docs/KNOWN-ISSUES.md) | see what goes wrong today, and what to do |
+| [Reference](docs/REFERENCE.md) | look up a command, flag or setting |
+| [Model support](docs/MODEL-SUPPORT.md) | see which models work and how well they are tested |
+| [Architecture](ARCHITECTURE.md) | understand how kGraf works inside |
+| [Design decisions](docs/decisions/README.md) | find out why it works that way |
+| [Error codes](docs/ERRORS.md) | look up a `KG-nnnn` code |
+
+The source is a Rust workspace in [`crates/`](crates). The
+[crate map](ARCHITECTURE.md#crate-map) says what each part holds.
 
 ## Contributing
 
-Bug reports and ideas are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open
-a pull request, and [SECURITY.md](SECURITY.md) to report a vulnerability.
+Bug reports and ideas are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull
+request, and [SECURITY.md](SECURITY.md) to report a security problem.
 
-## Acknowledgments
+## License and thanks
 
-kGraf stands on permissively licensed open source. It reuses code from projects that
-include codex-rs, container-use, codebase-memory-mcp, aider, Graphiti, litellm, gitleaks,
-rerun, `rmcp`, Haystack and CowAgent, and takes design ideas from others. Each copy's origin is in
-`third_party/<name>/UPSTREAM`, and every dependency's license is in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-## License
-
-Licensed under the [Apache License, Version 2.0](LICENSE).
+kGraf is licensed under the [Apache License 2.0](LICENSE). It reuses permissively licensed code
+from projects that include codex-rs, container-use, codebase-memory-mcp, aider, Graphiti, litellm,
+gitleaks, rerun, rmcp, Haystack and CowAgent. [`third_party/`](third_party) records where each copy
+came from, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists every license.

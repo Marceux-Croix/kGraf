@@ -1,6 +1,6 @@
 //! How long a worker waits for the orchestrator's model to answer its
 //! `ask_user_question`, and how long a connection judgment may run
-//! (decision 0067, point 4, amendment of 2026-10-06).
+//! (decision 0067, point 4).
 //!
 //! A fixed wait cannot fit every route: a hosted model answers in seconds, and
 //! a local model under parallel load takes minutes. The wait is taken from the

@@ -5,9 +5,8 @@
 //!
 //! A command that runs as another user, with that user's own token, has no
 //! restricting SIDs. Restricting SIDs are what break Schannel TLS and the
-//! MSYS2 runtime in the token sandbox (decision 0011, amendments of
-//! 2026-10-07). Writes are confined by ACLs that grant the sandbox users
-//! write access only where a command may write.
+//! MSYS2 runtime in the token sandbox (decision 0011). Writes are confined by ACLs that grant the
+//! sandbox users write access only where a command may write.
 //!
 //! ```text
 //!   kgraf sandbox setup (the user, unelevated)

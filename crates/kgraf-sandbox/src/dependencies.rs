@@ -305,12 +305,11 @@ pub type Names = std::collections::HashSet<String>;
 /// dependency links here and the host's check for installs that are
 /// missing, so the two never disagree about which folders are projects.
 ///
-/// Measured (macOS, APFS, release build, 2026-10-06, the ignored test
+/// Measured (macOS, APFS, release build, the ignored test
 /// `walk_cost_at_the_folder_bound`): a checkout of 20,000 folders, the bound,
-/// takes about 0.4 s, one directory read per folder; it was 0.8 to 0.95 s
-/// while each folder's manifests were asked for one by one. A checkout past
-/// the bound is searched in part and says so. [`link_dependency_trees`]
-/// keeps the result for [`TREES_FRESH_FOR`], so a worker's shell calls do
+/// takes about 0.4 s, one directory read per folder; against 0.8 to 0.95 s if each folder's
+/// manifests were asked for one by one. A checkout past the bound is searched in part and says so.
+/// [`link_dependency_trees`] keeps the result for [`TREES_FRESH_FOR`], so a worker's shell calls do
 /// not pay it each time.
 pub fn walk_project_dirs(
     checkout: &Path,
@@ -664,7 +663,7 @@ pub struct CopyBound {
 }
 
 /// The bound of a pnpm install's byte copy. Measured (Linux 6.8, ext4
-/// under overlayfs, no reflink, release build, 2026-10-07, the ignored
+/// under overlayfs, no reflink, release build, the ignored
 /// test `install_copy_cost`): 30,001 entries (24,000 files of 8 KiB),
 /// 188 MiB, take 59 ms to count and 0.48 s to count and copy. At the bound,
 /// 100,000 entries or 1 GiB, that is a few seconds and up to 1 GiB of disk
@@ -927,7 +926,7 @@ fn pnpm_hoists_workspace(source: &Path, checkout: &Path) -> bool {
 /// other is one link. `None` when the install has no workspace link: one
 /// link, as before.
 ///
-/// Measured (macOS, APFS, release build, 2026-10-06, the ignored test
+/// Measured (macOS, APFS, release build, the ignored test
 /// `mirror_cost`): an install of 2,000 entries takes about 0.1 s to mirror
 /// the first time and about 1 ms on each later call while the install is
 /// unchanged ([`mirror_stamp`]); one link costs one call.

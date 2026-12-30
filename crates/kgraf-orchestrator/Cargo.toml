@@ -33,8 +33,8 @@ async-trait = "0.1"
 futures-util.workspace = true
 # Workflow template shape ids.
 blake3 = "1"
-# `RunStarter::start_run` takes a `chrono::DateTime<Utc>`; same pin as kgraf-schedule.
-chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+# `RunStarter::start_run` takes a `jiff::Timestamp`; same pin as kgraf-schedule.
+jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Reads a streamed plan's contracts one at a time (`plan_stream.rs`); MIT or Apache-2.0.
@@ -71,10 +71,15 @@ kgraf-provider-google = { path = "../kgraf-provider-google" }
 kgraf-provider-openai = { path = "../kgraf-provider-openai" }
 # `flock::Forkers`: fork pressure for the lock-release tests.
 kgraf-core = { path = "../kgraf-core", features = ["test-support"] }
+# `GraphStore::read_counts`: the cost goldens pin the planner's graph reads.
+kgraf-graph = { path = "../kgraf-graph", features = ["test-support"] }
 # Tests corrupt a graph row directly to force an analytics failure.
 rusqlite = { workspace = true }
 tokio = { version = "1.53", features = ["macros", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
 tempfile = "3"
+# A `/v1/systemone` stub server for the decider consult tests: a real HTTP
+# exchange through the real client. Already in the workspace through kgraf-decide.
+wiremock = { workspace = true }
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 
 # Instruction-to-first-dispatch latency and dispatch throughput with leases held:

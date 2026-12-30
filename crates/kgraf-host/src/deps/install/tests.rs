@@ -662,10 +662,11 @@ fn a_link_an_install_left_in_the_stores_is_never_followed_by_kgraf() {
 // ---- the Windows rule, tested on every platform ---------------------------
 
 /// Windows' token backend cannot deny the network: an install there runs
-/// with it open and says so (decision 0011); every other backend, the
-/// Windows sandbox user included (decision 0097), goes through the proxy.
+/// with it open and says so (decision 0011). The Windows sandbox user
+/// (decision 0097) runs it open too, since the proxy runs on Unix only, with
+/// a notice of its own. macOS and Linux go through the proxy.
 #[test]
-fn only_the_windows_backend_runs_an_install_with_the_network_open() {
+fn only_the_windows_backends_run_an_install_with_the_network_open() {
     use kgraf_sandbox::Backend;
     assert_eq!(
         install_network(Backend::WindowsRestrictedToken),
@@ -681,7 +682,7 @@ fn only_the_windows_backend_runs_an_install_with_the_network_open() {
     );
     assert_eq!(
         install_network(Backend::WindowsSandboxUser),
-        InstallNetwork::ThroughProxy
+        InstallNetwork::OpenAsSandboxUser(WINDOWS_USER_NETWORK_OPEN)
     );
     assert!(WINDOWS_NETWORK_OPEN.contains("decision 0011"));
     assert!(WINDOWS_NETWORK_OPEN.contains("kgraf sandbox setup"));
@@ -707,6 +708,12 @@ fn the_windows_question_and_report_say_the_network_is_open() {
         windows.contains("`npm ci` in the project root"),
         "{windows}"
     );
+    let user = question_text_for(
+        std::slice::from_ref(&install),
+        InstallNetwork::OpenAsSandboxUser(WINDOWS_USER_NETWORK_OPEN),
+    );
+    assert!(user.contains("runs with the network open"), "{user}");
+    assert!(!user.contains("reaches only the package"), "{user}");
     let unix = question_text_for(std::slice::from_ref(&install), InstallNetwork::ThroughProxy);
     assert!(unix.contains("through kGraf's proxy"), "{unix}");
     assert!(!unix.contains("network open"), "{unix}");

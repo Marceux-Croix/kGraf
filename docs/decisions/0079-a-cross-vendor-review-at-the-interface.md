@@ -1,58 +1,35 @@
-# Decision 0079: A producer's delivery gets one review from a model on a cross-vendor consumer's route, off by default
+# Decision 0079: A producer's delivery can get one review from a model of another vendor; off by default
 
 **Status:** Accepted
-**Related:** decisions 0012, 0024, 0026, 0029, 0035, 0036, 0037
+**Related:** [decision 0029](0029-agents-may-challenge-a-contract.md), [decision 0035](0035-challenge-escalation.md)
+
+## In short
+
+This is an optional second opinion, off by default. After a task's work passes its checks, a model from a different vendor, one that will use that work, can review it once. The review is advice only and never fails the work by itself.
+
+Words used on this page:
+
+- A **contract** is one task of the plan, with the files it may write and its check.
+- A **route** is one way to reach a model: a vendor, a request format and an address.
+- The **ledger** is kGraf's local record of every model call and its cost.
+- A **brief** is the written instructions a worker is given.
 
 ## Context
 
-kGraf already lets any worker challenge a contract's own reasoning. That mechanism is keyed to
-an optional, explicitly declared interface artifact between a producer and a consumer, which
-most producer-consumer relationships in a run do not have; the general dependency relation
-between contracts is much broader than the narrower set of pairs that get a formal interface
-artifact written for them.
+Formal interface checks cover only pairs with a written interface. Most dependencies have none.
 
 ## Decision
 
-**When a producer's work has passed its own checks, and before it is counted as verified, and
-the setting is turned on, and at least one contract depending on it is routed to a different
-model provider than the producer's own attempt ran on:** one review call is sent to a model on
-that dependent contract's own route. It is shown the contract's brief, its declared symbols,
-and only the producer's delivered files that fall within its own declared write scope, nothing
-else.
+- **When:** the setting is on, the producer's work has passed, and at least one dependent contract runs on a different vendor. One call goes to a model on that dependent's route.
+- **Input:** the dependent's brief, the declared symbols and only the producer's changed files inside its declared write scope.
+- **A finding** names a symbol and the mismatch. It is recorded like a worker's own report that a contract is inadequate. An unparseable answer is shown, never taken as approval.
+- **Off by default** (`--interface-review` turns it on). Its benefit is not measured.
+- At most one extra call per verification, recorded in the ledger.
 
-**The review is advisory.** A finding must name a specific contract symbol and the mismatch it
-found; it never overrides the actual verification result on its own, and it is recorded the
-same way a worker's own self-reported inadequacy claim already is, so it reaches the same
-attention path. An answer that cannot be parsed is recorded and surfaced, never silently
-treated as approval.
+## Options rejected
 
-**Off by default.** Its benefit is not yet measured: kGraf does not yet know whether a
-different vendor's model reliably catches interface problems a same-vendor verification would
-miss.
+Using the challenge mechanism only (needs a formal interface, the minority case); a fixed reviewer model (loses independence); failing the contract automatically.
 
-**No cost cap and no refusal.** Consistent with kGraf's stance that it does not police a
-user's own spend, this adds at most one extra call per producer verification, and its cost is
-recorded in the ledger like any other call.
+## Consequences and limits
 
-## Consequences
-
-- In a run where every consumer of a producer happens to share its vendor, this mechanism does
-  nothing, silently and by design; that is the expected, common case, not a failure.
-- The reviewed content is exactly the producer's own declared write scope, narrowed to the
-  files its attempt actually changed, which is deterministic and reproducible from the run's
-  own record, and keeps the cost of the call bounded and predictable.
-- Turning this on by default, or widening it to review every dependent rather than one picked
-  deterministically, would follow from a future measurement showing its findings actually
-  correlate with real defects a same-vendor verification missed.
-
-## Alternatives considered
-
-- **Route every finding through the existing challenge mechanism.** Rejected as the default
-  path: that mechanism requires the formal interface artifact to exist for the pair, which is
-  the minority case for a general dependency relationship.
-- **Use one fixed, dedicated reviewer model rather than the dependent's own route.** Rejected:
-  it drops the independence argument that a same-lineage reviewer is correlated with the
-  producer's own failure modes, and it adds a model and a route the run's own configuration
-  does not otherwise use.
-- **Block or automatically fail a contract on a review finding.** Rejected outright: a review
-  finding is advisory by design, the same as any other challenge.
+When all dependents share the producer's vendor, nothing happens.

@@ -13,20 +13,17 @@
 //!
 //! # The format is the published one, not a plausible one
 //!
-//! The first version of this file was written from the *idea* of the endpoint and got
-//! its shape wrong in five places at once: a state array of labelled blocks, a question
-//! array, no `model` field, an answer array, and a `p_yes` probability. The real format
-//! is a **state value**, a **question map keyed by name**, a **required `model`**, an
+//! A client written from the *idea* of the endpoint gets its shape wrong in several places: a state
+//! array of labelled blocks, a question array, no `model` field, an answer array, and a `p_yes`
+//! probability. The real format is a **state value**, a **question map keyed by name**, a
+//! **required `model`**, an
 //! **answer map keyed by the same names**, and a noul probability in a field called
-//! `noul`. Every call the old client could have made would have been rejected with a
-//! validation error before a model saw it.
+//! `noul`. A server rejects such a call with a validation error before a model sees it.
 //!
-//! That is the test-the-mechanism failure in its exact form, a mechanism asserted rather than exercised, and
-//! it survived a full green gate because every test in the file mocked the format the
-//! client already believed in. A mock is a restatement of an assumption, not
-//! evidence about a protocol. The tests below still use a mock, because a unit test
-//! must; what makes them worth anything now is a probe running the same client
-//! against a real server.
+//! Tests that only mock the format the client already believes in cannot catch this: the mechanism
+//! is asserted, not exercised. A mock is a restatement of an assumption, not evidence about a
+//! protocol. The tests below still use a mock, because a unit test must; what makes them worth
+//! anything now is a probe running the same client against a real server.
 //!
 //! # Differences that are load-bearing
 //!
@@ -56,14 +53,13 @@ pub const BACKEND: &str = "systemone-http";
 ///
 /// The field is **required** by the format, and every implementation surveyed accepts
 /// this alias and routes it to whatever checkpoint it is serving. Omitting the field is
-/// a validation error, which is how the first version of this client would have failed
-/// on every call.
+/// a validation error, so a client that leaves it out fails on every call.
 pub const DEFAULT_MODEL: &str = "jev-latest";
 
 /// A `/v1/systemone` speaker reached over HTTP.
 pub struct SystemOneClient {
     base_url: String,
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
     state_token_limit: u64,
     /// Sent as `model`. Required by the format.
     model: String,
@@ -82,7 +78,14 @@ impl SystemOneClient {
     /// with authentication off until they turn it on. [`Self::with_api_key`] is there for
     /// when they have.
     pub fn new(base_url: impl Into<String>, state_token_limit: u64) -> Result<Self, DecideError> {
+        let tls = kgraf_tls::client_config(kgraf_tls::Trust::BundledRoots).map_err(|e| {
+            DecideError::Unreachable {
+                backend: BACKEND,
+                reason: e.to_string(),
+            }
+        })?;
         let http = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
             // Local inference on a CPU can be slow, and there is no rate limit to
             // protect, but a decision that takes a minute is a design error rather than
             // something to wait for: the whole premise is that these are cheap enough to
@@ -221,6 +224,24 @@ impl SystemOneClient {
         }))
     }
 
+    /// The confidence a `choice` or `score` answer publishes.
+    ///
+    /// The format publishes one for these two shapes. A reply without it is refused
+    /// rather than read as zero: a made-up zero is as decorative as a made-up one, and
+    /// a caller comparing confidences could not tell it from the model's own figure.
+    fn published_confidence(
+        question: &str,
+        row: &serde_json::Value,
+    ) -> Result<Confidence, DecideError> {
+        row.get("confidence")
+            .and_then(|c| c.as_f64())
+            .map(Confidence::new)
+            .ok_or_else(|| DecideError::Decode {
+                backend: BACKEND,
+                reason: format!("answer for `{question}` carries no `confidence`"),
+            })
+    }
+
     /// Decode one answer per question, by name.
     fn from_wire(
         questions: &[Question],
@@ -288,11 +309,7 @@ impl SystemOneClient {
                     }
                 }
                 AnswerSpace::Choice { options } => {
-                    let confidence = Confidence::new(
-                        row.get("confidence")
-                            .and_then(|c| c.as_f64())
-                            .unwrap_or(0.0),
-                    );
+                    let confidence = Self::published_confidence(&question.id, row)?;
                     let chosen = row.get("choice").and_then(|c| c.as_str()).ok_or_else(|| {
                         DecideError::Decode {
                             backend: BACKEND,
@@ -312,11 +329,25 @@ impl SystemOneClient {
                     // The distribution arrives keyed by option name. It is re-ordered
                     // into the caller's option order, because an index into a map's
                     // arrival order means nothing.
+                    // An absent distribution is reported as none. A distribution that
+                    // leaves out an asked option is refused: filling the gap with zero
+                    // would state a probability the server never gave.
                     let probabilities = match row.get("probabilities").and_then(|p| p.as_object()) {
                         Some(map) => options
                             .iter()
-                            .map(|option| map.get(option).and_then(|p| p.as_f64()).unwrap_or(0.0))
-                            .collect(),
+                            .map(|option| {
+                                map.get(option).and_then(|p| p.as_f64()).ok_or_else(|| {
+                                    DecideError::Decode {
+                                        backend: BACKEND,
+                                        reason: format!(
+                                            "choice answer for `{}` gives no probability for \
+                                             option `{option}`",
+                                            question.id
+                                        ),
+                                    }
+                                })
+                            })
+                            .collect::<Result<Vec<f64>, DecideError>>()?,
                         None => Vec::new(),
                     };
                     Answer::Choice {
@@ -326,11 +357,7 @@ impl SystemOneClient {
                     }
                 }
                 AnswerSpace::Score { min, max } => {
-                    let confidence = Confidence::new(
-                        row.get("confidence")
-                            .and_then(|c| c.as_f64())
-                            .unwrap_or(0.0),
-                    );
+                    let confidence = Self::published_confidence(&question.id, row)?;
                     let wire = row.get("score").and_then(|v| v.as_f64()).ok_or_else(|| {
                         DecideError::Decode {
                             backend: BACKEND,
@@ -473,6 +500,10 @@ impl Decider for SystemOneClient {
 }
 
 #[cfg(test)]
+#[path = "systemone_tls_tests.rs"]
+mod tls_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use kgraf_core::Protocol;
@@ -493,9 +524,8 @@ mod tests {
 
     #[test]
     fn a_request_matches_the_published_schema_field_for_field() {
-        // The assertion the first version of this file lacked. Not "does our client
-        // round-trip its own mock", but "is this the document the server validates
-        // against": a state value, a required model, and questions keyed by name.
+        // Not "does our client round-trip its own mock", but "is this the document the server
+        // validates against": a state value, a required model, and questions keyed by name.
         let client = SystemOneClient::new("http://localhost:8000", 8192).expect("client");
         let questions = vec![
             Question::noul("collides", "will these collide?"),
@@ -763,6 +793,65 @@ mod tests {
             }
             other => panic!("got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_choice_or_score_without_a_confidence_is_refused_not_read_as_zero() {
+        // A made-up zero would pass for the model's own figure.
+        for (question, row) in [
+            (
+                Question::choice("q", "which", vec!["a".into(), "b".into()]).expect("q"),
+                json!({"type": "choice", "choice": "a"}),
+            ),
+            (
+                Question::score("q", "rate", 1, 3).expect("q"),
+                json!({"type": "score", "score": 1.0}),
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({"answers": {"q": row}})),
+                )
+                .mount(&server)
+                .await;
+            let client = SystemOneClient::new(server.uri(), 8192).expect("client");
+            let ledger = Ledger::open_in_memory().expect("ledger");
+            let token = ledger_token(&ledger);
+            let err = client
+                .decide(&state(), &[question], &token)
+                .await
+                .expect_err("must refuse");
+            assert!(
+                matches!(&err, DecideError::Decode { reason, .. } if reason.contains("confidence")),
+                "got {err:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_choice_distribution_missing_an_asked_option_is_refused() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "answers": {"c": {"type": "choice", "choice": "a", "confidence": 0.9,
+                                  "probabilities": {"a": 0.9}}}
+            })))
+            .mount(&server)
+            .await;
+        let client = SystemOneClient::new(server.uri(), 8192).expect("client");
+        let ledger = Ledger::open_in_memory().expect("ledger");
+        let token = ledger_token(&ledger);
+        let questions =
+            vec![Question::choice("c", "which", vec!["a".into(), "b".into()]).expect("q")];
+        let err = client
+            .decide(&state(), &questions, &token)
+            .await
+            .expect_err("must refuse");
+        assert!(
+            matches!(&err, DecideError::Decode { reason, .. } if reason.contains("`b`")),
+            "got {err:?}"
+        );
     }
 
     #[tokio::test]

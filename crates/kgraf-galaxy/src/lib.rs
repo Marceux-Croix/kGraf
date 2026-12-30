@@ -24,6 +24,7 @@
 //! rules ported from codebase-memory-mcp (MIT, `third_party/codebase-memory-mcp/UPSTREAM`).
 
 pub mod activity_overlay;
+pub mod agent_name;
 pub mod badges;
 pub mod budget;
 pub mod call_trace;
@@ -41,6 +42,7 @@ pub mod fold_key;
 pub mod fold_store;
 pub mod galaxy;
 pub mod gpu;
+pub mod label_placement;
 pub mod labels;
 pub mod lod;
 pub mod marks;
@@ -53,6 +55,7 @@ pub mod project_view;
 pub mod reroute;
 pub mod scene;
 pub mod selection;
+mod session_holder;
 pub mod sessions;
 pub mod tree;
 pub mod view;

@@ -1,5 +1,4 @@
-//! A per-model brief-following bench (item 8 of the coordination-hardening
-//! set).
+//! A per-model brief-following bench.
 //!
 //! **What this measures.** A fixed suite of small, self-contained briefs
 //! (`briefs::suite`), at least two per [`kgraf_core::model_profile::TaskKind`],
@@ -20,15 +19,12 @@
 //! live, verified `Source::Live` tally for the same model and kind, once one
 //! exists, overrides it.
 //!
-//! Reuse search (decision 0055) before writing this crate: the project's own
-//! evidence and `ROADMAP.md` reuse-candidate list have no existing
-//! brief-following harness; crates.io has `criterion` (performance
-//! benchmarking, not brief-following) and `insta` (snapshot testing, no
-//! agent loop); GitHub has no permissively licensed harness that drives
-//! kGraf's own worker/provider/ledger stack, since the whole point is
-//! measuring *this* stack's own worker path (`kgraf_host::worker`,
-//! `kgraf_runtime::spawn_worker`) rather than reimplementing a second agent
-//! loop, which is why the runner calls straight into it instead.
+//! Reuse (decision 0055): no existing harness follows briefs. crates.io has `criterion`
+//! (performance benchmarking, not brief-following) and `insta` (snapshot testing, no agent loop);
+//! GitHub has no permissively licensed harness that drives kGraf's own worker/provider/ledger
+//! stack, since the whole point is measuring *this* stack's own worker path (`kgraf_host::worker`,
+//! `kgraf_runtime::spawn_worker`) rather than reimplementing a second agent loop, which is why the
+//! runner calls straight into it instead.
 
 pub mod brief;
 pub mod check;

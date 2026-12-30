@@ -290,9 +290,10 @@ fn status_labels_are_painted_on_the_work_nodes_and_agents() {
     assert!(has("c: blocked (by a)"), "{texts:?}");
     assert!(has("a: in flight"), "{texts:?}");
     assert!(
-        has("r1/a@n1: apply_patch *** Begin Patch"),
+        has("a: apply_patch *** Begin Patch"),
         "the agent's current action: {texts:?}"
     );
+    assert!(!has(HOLDER), "no raw holder id is drawn: {texts:?}");
 }
 
 const HOLDER: &str = "r1/a@n1";

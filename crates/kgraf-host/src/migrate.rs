@@ -1,6 +1,6 @@
 //! Moving a project's state from `.haustoria` to `.kgraf` (decision 0062).
 //!
-//! Haustoria was renamed kGraf on 2026-09-27. A project used under the former
+//! kGraf was first called Haustoria. A project used under the former
 //! name has its state (ledger, graph, schedules, run records, allow rules,
 //! transcripts, worktrees) in [`LEGACY_STATE_DIR`]. On first use under kGraf,
 //! [`migrate_state_dir`] moves it to [`STATE_DIR`] and repairs what points
@@ -236,8 +236,8 @@ pub(crate) fn migrate_state_dir_with(
     if !keep {
         // Cleared before it is removed, still under the lock: a process that
         // opened the file before the removal and gets the lock after it reads
-        // no mark, so it never reports a finished move as one to resume
-        //. It also sees the path gone and opens it again. An
+        // no mark, so it never reports a finished move as one to resume.
+        // It also sees the path gone and opens it again. An
         // empty file (no move happened) needs no clearing.
         if !now.is_empty() {
             lock.set_len(0)
@@ -1090,8 +1090,8 @@ const TMP_SUFFIX: &str = ".kgraf-migrate.tmp";
 
 /// Replace `path`'s contents through a temporary file and a rename, keeping
 /// its permissions (the allow-rule store refuses a file others can write).
-/// Neither the target nor the temporary file is ever a link that is followed
-///: the target must be a regular file, and the temporary file is
+/// Neither the target nor the temporary file is ever a link that is followed:
+/// the target must be a regular file, and the temporary file is
 /// created new, without following a link, after a leftover regular one from
 /// a killed run is removed.
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {

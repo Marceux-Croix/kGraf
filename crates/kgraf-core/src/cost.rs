@@ -692,7 +692,7 @@ mod tests {
 
     #[test]
     fn cost_derives_from_the_three_live_call_records() {
-        // Usage and cost are recorded for both on real speakers' usage, not
+        // Usage and cost are recorded for both on real servers' usage, not
         // on a mock's: cost is derived at read time from recorded usage and a price
         // table, so this is the whole mechanism. The rates are round numbers, not
         // either vendor's list; the arithmetic is what is under test.
@@ -711,7 +711,7 @@ mod tests {
 
         // 92 in at $3/M, 17 text + 47 reasoning at $15/M.
         assert_eq!(table.cost(&kimi.0, &kimi.1).expect("priced"), Money(1236));
-        // Recorded before the thinking split was fixed (54 text, 0 reasoning). With
+        // An older recorded normal form (54 text, 0 reasoning). With
         // reasoning priced at the output rate the cost is the same either way, which
         // is why that defect never showed in money.
         assert_eq!(

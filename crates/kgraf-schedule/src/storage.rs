@@ -1,25 +1,21 @@
 //! The **old** graph-meta key layout for a schedule definition, and schedule id
 //! validation.
 //!
-//! Schedules used to be one graph-meta row each, `schedule:<id>`. Since
-//! decision 0052 section 3 a schedule lives on a work node (`crate::node_store`),
-//! and nothing writes these keys any more. They are kept so
-//! [`crate::node_store::migrate_legacy`] can find an old row and move it onto a work
+//! The legacy layout is one graph-meta row per schedule, `schedule:<id>`. A schedule lives on a
+//! work node (`crate::node_store`, decision 0052 section 3), and nothing writes these keys. They
+//! are kept so [`crate::node_store::migrate_legacy`] can find an old row and move it onto a work
 //! node. [`validate_schedule_id`] is still the one id check every caller uses.
 
 use crate::error::ScheduleError;
 
-/// **Superseded.** This used to name a single
-/// shared row listing every schedule id, read-modify-written by every `schedule
-/// add`/`remove` - which meant two concurrent calls could both read the same
-/// snapshot, both write back, and the second write's "before" state would not
-/// reflect the first, silently losing an entry. No code here writes this key
-/// anymore; ids are now derived by scanning `meta` keys under [`SCHEDULE_PREFIX`]
-/// (each schedule owns only its own row, so two concurrent calls on two different
-/// ids touch two different rows and can never race on a shared one). Kept only so
-/// [`schedule_ids_from_meta_keys`] can recognize and skip a leftover blob from a
-/// database that predates this change, rather than trying to parse it as a schedule
-/// definition and failing the whole read.
+/// **Not used.** A single shared row listing every schedule id, read-modify-written by every
+/// `schedule add`/`remove`, loses entries: two concurrent calls can read the same snapshot and both
+/// write back. No code here writes this key anymore; ids are now derived by scanning `meta` keys
+/// under [`SCHEDULE_PREFIX`] (each schedule owns only its own row, so two concurrent calls on two
+/// different ids touch two different rows and can never race on a shared one). Kept only so
+/// [`schedule_ids_from_meta_keys`] can recognize and skip a leftover blob from a database that
+/// predates this change, rather than trying to parse it as a schedule definition and failing the
+/// whole read.
 pub const INDEX_KEY: &str = "schedule:index";
 
 /// The key prefix every schedule's own row starts with.
@@ -45,11 +41,10 @@ pub fn schedule_ids_from_meta_keys(keys: impl IntoIterator<Item = String>) -> Ve
 
 /// Refuses an id that would collide with [`INDEX_KEY`] itself, or that is not safe as
 /// a key/path/ref component (a schedule literally named
-/// `index` used to silently overwrite the index blob on the old single-key design;
-/// today's per-key layout no longer collides that way, but a permissive id can still
-/// collide with a *future* reserved prefix, or break assumptions a shell command, a
-/// file name, or a git ref built from it would otherwise get to rely on - refused
-/// once, here, rather than trusted everywhere an id is used).
+/// `index` would overwrite the index blob in a single-key design; the per-key layout does not
+/// collide that way, but a permissive id can still collide with a *future* reserved prefix, or
+/// break assumptions a shell command, a file name, or a git ref built from it would otherwise get
+/// to rely on - refused once, here, rather than trusted everywhere an id is used).
 pub fn validate_schedule_id(id: &str) -> Result<(), ScheduleError> {
     if id.is_empty() {
         return Err(ScheduleError::InvalidScheduleId {

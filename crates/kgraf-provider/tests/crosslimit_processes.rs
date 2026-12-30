@@ -1,11 +1,9 @@
 //! Real, multiple-process tests of [`kgraf_provider::SharedLimiterStore`]
-//! (decision 0072). The real-speaker rule's "verified against a running speaker" reasoning
-//! extends to a cross-process mechanism: an in-process stand-in for "another
-//! process" would restate this crate's own assumption that SQLite's file
-//! locking, not shared memory, is what makes two `RouteLimiter`s agree.
-//! Every process here is `crosslimit-hammer` (`kgraf-crosslimit-hammer`,
-//! dev-dependency-only), built with `escargot` the same way `kgraf-mcp`'s
-//! live tests build `mcp-echo-server`.
+//! (decision 0072). A cross-process mechanism is verified against real processes: an in-process
+//! stand-in for "another process" would restate this crate's own assumption that SQLite's file
+//! locking, not shared memory, is what makes two `RouteLimiter`s agree. Every process here is
+//! `crosslimit-hammer` (`kgraf-crosslimit-hammer`, dev-dependency-only), built with `escargot` the
+//! same way `kgraf-mcp`'s live tests build `mcp-echo-server`.
 
 use kgraf_provider::{RateLimit, SharedLimiterStore};
 use std::path::PathBuf;

@@ -1,49 +1,32 @@
 # Decision 0080: kGraf does not limit spend
 
-**Status:** Accepted; supersedes the spend-cap parts of decision 0017 (its concurrency
-limits, the work-item cap and the live-agent ceiling, stand unchanged)
-**Supersedes:** 0017 (in part: the spend-cap parts)
-**Related:** kGraf's every-token-attributed standing rule
+**Status:** Accepted
+**Related:** [decision 0017](0017-concurrency-limits-and-settings.md) (its spend caps are removed; its other limits stand), [decision 0067](0067-every-agent-is-an-addressable-session.md)
+
+## In short
+
+kGraf never stops or refuses work because of cost. It does record the cost of every call. If you need a hard spending limit, set it in your model provider's own console.
+
+Words used on this page:
+
+- A **worker** is an agent that carries out one task.
+- To **dispatch** a task is to start a worker on it.
 
 ## Context
 
-An earlier build gave kGraf per-task, per-run, and per-hour spending caps, and a separate
-per-worker spend ceiling, so a run could be automatically paused or ended once it crossed a
-configured dollar limit.
+Per-task, per-run and per-hour caps, and a per-worker ceiling, ended or paused runs when a configured amount was passed. A spend limit is a different question from how much runs at once.
 
 ## Decision
 
-**kGraf never refuses a dispatch, a reservation, or a round of work for want of budget.**
-Every spend cap is removed. A user who wants a hard stop on spend sets it directly in their
-own model provider's own console; kGraf is not that console.
+- No dispatch, reservation or round is refused for lack of budget. There are no cap flags.
+- Every token and cost is still attributed. Estimates are still held and compared with actual cost.
+- An old configuration file that sets a cap loads, with a one-time notice that it is ignored.
+- Limits on how many agents run, how many rounds a worker may take and how large a request may be are unchanged. They are not spend limits.
 
-**Accounting stays complete and unchanged.** Every token and every dollar spent is still
-attributed and recorded exactly as before; every cost figure the application shows still comes
-from the same real, settled numbers it always did. What changes is only that nothing compares
-those numbers to a limit and refuses on the result.
+## Options rejected
 
-**An old configuration file that still sets a spend cap loads without error**, with a one-time
-notice that the setting is now ignored, rather than failing to load at all.
+Very high default caps (a hidden limit is still a limit); keeping the refusal machinery but always succeeding (dead code).
 
-**Every other kind of limit stays untouched.** How many pieces of work or agents may run at
-once, how many rounds a worker may take, and the size of a single request are all concurrency
-or scope limits, not spend limits, and none of them changed.
+## Consequences and limits
 
-## Consequences
-
-- A run that would previously have hit a spend cap now simply runs to completion, with every
-  call still fully recorded in the ledger.
-- Removing a cap is not a claim that overall spend goes down; kGraf makes no savings claim
-  anywhere in its own design, and this decision does not create one.
-- Old scripts or saved run configurations that used the previous spend-limiting flags will need
-  those flags removed; the underlying settings are no longer read.
-
-## Alternatives considered
-
-- **Keep the caps, but raise their default values very high.** Rejected: a limit a user cannot
-  see, verify, or reach without knowing an internal number is still a limit, just a hidden one,
-  and it still needs a value that could surprise someone reusing an old, smaller one.
-- **Remove the enforcement, but keep the underlying reservation-and-refusal machinery in
-  place, always returning success.** Rejected as more code than it is worth: a refusal type
-  that can never actually be produced is dead weight a future reader would have to prove is
-  dead.
+A run that exceeds any amount runs to completion. Scripts that pass the old cap flags must drop them. Removing a cap says nothing about whether spend goes up or down.

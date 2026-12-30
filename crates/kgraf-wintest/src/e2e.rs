@@ -2,7 +2,7 @@
 //! Git Bash with a scripted model, the cmd and PowerShell readers under an
 //! ask rule, the network notice, and the Git for Windows check.
 //!
-//! These automate sections 5, 6 and 6a of docs/WINDOWS-TESTING.md. The
+//! These automate cases 5, 6 and 6a of docs/WINDOWS-TESTING.md. The
 //! model is [`crate::stub`], so no API key is used. Each run gets its own
 //! repository, permission file and kGraf files inside the work folder. The
 //! judges are pure functions of the tool results, tested on any host.

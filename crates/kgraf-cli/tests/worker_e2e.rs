@@ -571,7 +571,7 @@ async fn a_worker_runs_end_to_end_on_the_real_tools_transcript_masking_mcp_and_l
     let ws = segment.workspace().clone();
     assert_eq!(ws.name(), "w1-1");
     assert_ne!(ws.root(), repo.root.as_path(), "its own worktree");
-    // Seeded into the workspace's scratch, outside the worktree (item 2).
+    // Seeded into the workspace's scratch, outside the worktree.
     let target = ShellTool::target_dir(&ws);
     assert!(!target.starts_with(ws.root()));
     let seeded = segment.seeded.clone().expect("seeded");
@@ -987,7 +987,7 @@ async fn a_worker_cancelled_mid_stream_resumes_from_its_durable_transcript() {
             .await
             .is_err()
     );
-    // An attempt ref that no longer matches the recorded end is refused (item 1).
+    // An attempt ref that no longer matches the recorded end is refused.
     git(&repo.root, &["update-ref", &attempt_ref, &repo.main_tip]);
     let err = start(&repo, &mut opened, "w2", "t1", true, None)
         .await
@@ -1491,7 +1491,7 @@ async fn a_kill_between_the_commit_and_the_end_record_is_recovered_on_resume() {
             panic!("committed: {committed:?}");
         };
         if remove_worktree {
-            // The order before the fix: ref written, worktree removed, no record.
+            // The crash order under test: ref written, worktree removed, no record.
             repo.manager.remove(ws.clone()).expect("remove");
         }
         drop(opened);
@@ -1612,14 +1612,12 @@ async fn a_kill_between_the_end_record_and_the_removal_resumes_past_the_leftover
     end_segment(&repo, third, &mut opened, "w10 3").await;
 }
 
-/// A stdio MCP server without its own `cwd` used to start
-/// in the worktree, which the worker writes (a reopened worktree keeps even
-/// ignored files), so a planted module there ran on the host. It now starts in
-/// a clean directory under the state directory and learns the worktree from
-/// `KGRAF_WORKTREE`. The server here is a real process: a shell that
-/// records its working directory, would run a planted script if it found one
-/// in its working directory, then execs the real echo server. Unix only: the
-/// server is a POSIX shell script run by `/bin/sh`.
+/// A stdio MCP server without its own `cwd` must not start in the worktree, which the worker writes
+/// (a reopened worktree keeps even ignored files): a planted module there would run on the host. It
+/// now starts in a clean directory under the state directory and learns the worktree from
+/// `KGRAF_WORKTREE`. The server here is a real process: a shell that records its working directory,
+/// would run a planted script if it found one in its working directory, then execs the real echo
+/// server. Unix only: the server is a POSIX shell script run by `/bin/sh`.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_stdio_mcp_server_starts_outside_the_worktree_and_never_runs_a_planted_module() {
@@ -1788,10 +1786,9 @@ async fn an_mcp_call_is_denied_without_a_persisted_rule_and_allowed_with_one() {
     end_segment(&repo, segment, &mut opened, "w10").await;
 }
 
-/// Answering `a` at the terminal for an MCP tool used to
-/// allow it once while the denial text promised a recorded rule. It now records
-/// an any-call rule, which later calls (here, a fresh unattended resolver)
-/// are allowed by.
+/// Answering `a` at the terminal for an MCP tool must record the rule the denial text promises, not
+/// only allow it once. It now records an any-call rule, which later calls (here, a fresh unattended
+/// resolver) are allowed by.
 #[tokio::test]
 async fn answering_always_at_the_terminal_records_an_mcp_rule() {
     use kgraf_cli::worker::ask::{Choice, RuleOrPromptResolver};

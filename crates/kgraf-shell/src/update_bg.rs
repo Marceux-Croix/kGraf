@@ -154,10 +154,7 @@ impl UpdateHandle {
                 // A client that cannot be built is a failure of the check or
                 // download that needs it, said in the state; a default client
                 // has none of these timeouts and is not a substitute.
-                let client = reqwest::Client::builder()
-                    .timeout(Duration::from_secs(30))
-                    .build()
-                    .map_err(|e| UpdateError::Client(e.to_string()));
+                let client = update_check::query_client(Duration::from_secs(30));
                 let download_client = update_check::download_client(
                     update_check::DOWNLOAD_CONNECT_TIMEOUT,
                     update_check::DOWNLOAD_IDLE_TIMEOUT,
@@ -632,14 +629,28 @@ mod tests {
             .await;
         let state = Mutex::new(UpdateState::Downloading);
         let (wake, woke) = wake_counter();
-        run_check(&state, &reqwest::Client::new(), &server.uri(), false, &wake).await;
+        run_check(
+            &state,
+            &update_check::query_client(Duration::from_secs(30)).expect("client"),
+            &server.uri(),
+            false,
+            &wake,
+        )
+        .await;
         assert_eq!(*state.lock().unwrap(), UpdateState::Downloading);
         assert_eq!(woke.load(Ordering::SeqCst), 0);
         assert!(server.received_requests().await.unwrap().is_empty());
 
         // The same check on an idle state does run and set its result.
         *state.lock().unwrap() = UpdateState::Idle;
-        run_check(&state, &reqwest::Client::new(), &server.uri(), false, &wake).await;
+        run_check(
+            &state,
+            &update_check::query_client(Duration::from_secs(30)).expect("client"),
+            &server.uri(),
+            false,
+            &wake,
+        )
+        .await;
         assert_eq!(*state.lock().unwrap(), UpdateState::UpToDate);
     }
 

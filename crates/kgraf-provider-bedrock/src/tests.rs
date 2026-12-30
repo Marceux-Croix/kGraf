@@ -15,6 +15,16 @@ use wiremock::{Mock, MockServer, Request as MockRequest, Respond, ResponseTempla
 const SECRET: &str = "kQ7vX2mZp9LrT4nB8sHdW1yUeC6aFjG3oIxV5tR0";
 const TOKEN: &str = "FwoGZXIvYXdzEBYaDPq3lN8tK2mVh4dR7SLcQeXAMPLEsessiontoken0123456789";
 
+/// A plain client on the shared TLS configuration; reqwest is built without a
+/// provider of its own, so `reqwest::Client::new()` would panic.
+fn test_client() -> reqwest::Client {
+    let tls = kgraf_tls::client_config(kgraf_tls::Trust::BundledRoots).expect("tls");
+    reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
+        .build()
+        .expect("client")
+}
+
 fn auth() -> AwsAuth {
     AwsAuth {
         access_key_id: "AKIAIOSFODNN7EXAMPLE".into(),
@@ -550,11 +560,7 @@ async fn an_unbounded_error_body_read_stops_at_the_size_limit() {
         .respond_with(ResponseTemplate::new(500).set_body_string("y".repeat(300_000)))
         .mount(&server)
         .await;
-    let http = reqwest::Client::new()
-        .post(server.uri())
-        .send()
-        .await
-        .expect("send");
+    let http = test_client().post(server.uri()).send().await.expect("send");
     let text = read_error_body(http, std::time::Duration::from_secs(5)).await;
     assert_eq!(text.len(), MAX_ERROR_BODY_BYTES);
 }
@@ -1273,7 +1279,7 @@ async fn an_error_body_that_stalls_keeps_the_bytes_that_arrived() {
         stream.flush().expect("flush");
         std::thread::sleep(std::time::Duration::from_millis(1500));
     });
-    let http = reqwest::Client::new()
+    let http = test_client()
         .post(format!("http://127.0.0.1:{port}"))
         .send()
         .await

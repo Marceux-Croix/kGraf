@@ -13,8 +13,8 @@
 //! plan root [`kgraf_graph::SCHEDULE_PLAN_ID`], with the instruction verbatim in
 //! its body (decisions 0056, 0057). A created node that already carries history
 //! (an earlier schedule with the same id) is never reused: the new one gets
-//! `schedules/<id>.2`, `.3`, and so on, so two schedules' histories never mix
-//!. A created node with no history (left by a crash before its schedule
+//! `schedules/<id>.2`, `.3`, and so on, so two schedules' histories never mix.
+//! A created node with no history (left by a crash before its schedule
 //! row was written) is reused.
 //!
 //! **History.** [`record`] appends one row per run event on the schedule's node:
@@ -22,8 +22,7 @@
 //! A run event with a run id is written once, however often it is retried or
 //! rebuilt ([`reconcile`]). A disable is recorded once per distinct reason, not once
 //! per tick. History is the timeline only: whether a schedule is disabled now is the
-//! claim table's answer (`ScheduleStore::schedule_status`), never a history row's
-//!.
+//! claim table's answer (`ScheduleStore::schedule_status`), never a history row's.
 //!
 //! **Rebuilding lost rows.** A history write can fail (a busy graph) or be lost (a
 //! crash between the tick and the write). [`Reconciler`] compares the claim table's
@@ -32,13 +31,12 @@
 //! queues, and runs claimed before the schedule was on its node. A partial unique
 //! index makes each run event one row, whoever writes it.
 //!
-//! **Migration.** Schedules used to be one graph-meta row each (`schedule:<id>`,
-//! `crate::storage`). [`migrate_legacy`] moves each such row onto a created work
-//! node and removes the meta row, and returns what it did so the caller can say so.
-//! It is idempotent, and two processes migrating at once both succeed: one moves the
-//! row, the other finds it already moved.
+//! **Migration.** The legacy layout keeps one graph-meta row per schedule (`schedule:<id>`,
+//! `crate::storage`). [`migrate_legacy`] moves each such row onto a created work node and removes
+//! the meta row, and returns what it did so the caller can say so. It is idempotent, and two
+//! processes migrating at once both succeed: one moves the row, the other finds it already moved.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use kgraf_graph::{
     GraphStore, NewScheduleEvent, RunSpend, SCHEDULE_PLAN_ID, ScheduleEvent, WorkKind, WorkNode,
     WorkSchedule,
@@ -197,8 +195,8 @@ pub fn created_node_id(schedule_id: &str) -> String {
     format!("{SCHEDULE_PLAN_ID}/{schedule_id}")
 }
 
-fn millis(t: DateTime<Utc>) -> i64 {
-    t.timestamp_millis()
+fn millis(t: Timestamp) -> i64 {
+    crate::instant::to_millis(t)
 }
 
 /// The first non-empty line of an instruction, cut to 60 characters: the created
@@ -242,7 +240,7 @@ fn free_node_id(graph: &GraphStore, schedule_id: &str) -> Result<String, Schedul
 fn create_node(
     graph: &GraphStore,
     def: &ScheduleDefinition,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<String, ScheduleError> {
     let json = |context, value: serde_json::Value| {
         serde_json::to_string(&value).map_err(|source| ScheduleError::Json {
@@ -306,7 +304,7 @@ fn append(
     node_id: &str,
     kind: EventKind,
     detail: &str,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> Result<(), ScheduleError> {
     graph.append_schedule_event(&NewScheduleEvent {
         schedule_id,
@@ -329,7 +327,7 @@ pub fn add(
     graph: &GraphStore,
     def: &ScheduleDefinition,
     node: NodeChoice<'_>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<String, ScheduleError> {
     crate::storage::validate_schedule_id(&def.id)?;
     def.to_schedule()?;
@@ -379,7 +377,7 @@ pub fn load_all(graph: &GraphStore) -> Result<Vec<NodeSchedule>, ScheduleError> 
 pub fn remove(
     graph: &GraphStore,
     id: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Option<String>, ScheduleError> {
     let Some(existing) = graph.schedule(id)? else {
         return Ok(None);
@@ -389,8 +387,8 @@ pub fn remove(
     Ok(Some(existing.node_id))
 }
 
-/// Deletes an old graph-meta schedule row that [`migrate_legacy`] refused to move
-///. Returns whether one was stored.
+/// Deletes an old graph-meta schedule row that [`migrate_legacy`] refused to move.
+/// Returns whether one was stored.
 pub fn remove_legacy(graph: &GraphStore, id: &str) -> Result<bool, ScheduleError> {
     let key = schedule_key(id);
     if graph.meta(&key)?.is_none() {
@@ -406,7 +404,7 @@ pub struct RunRecord<'a> {
     pub schedule_id: &'a str,
     pub kind: EventKind,
     pub run_id: Option<&'a str>,
-    pub due_at: Option<DateTime<Utc>>,
+    pub due_at: Option<Timestamp>,
     /// A reason or error text, verbatim; empty when there is none.
     pub detail: &'a str,
     /// The run's spend as read from the ledger by run id.
@@ -420,11 +418,11 @@ pub struct OwnedRunRecord {
     pub schedule_id: String,
     pub kind: EventKind,
     pub run_id: Option<String>,
-    pub due_at: Option<DateTime<Utc>>,
+    pub due_at: Option<Timestamp>,
     pub detail: String,
     pub spend: Option<RunSpend>,
     /// When the event happened; kept, so a late write records the right time.
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
 }
 
 impl OwnedRunRecord {
@@ -448,7 +446,7 @@ impl OwnedRunRecord {
 pub fn record(
     graph: &GraphStore,
     rec: &RunRecord<'_>,
-    at: DateTime<Utc>,
+    at: Timestamp,
 ) -> Result<bool, ScheduleError> {
     let node_id = match graph.schedule(rec.schedule_id)? {
         Some(s) => s.node_id,
@@ -510,7 +508,7 @@ pub const REBUILT_DETAIL: &str =
 /// which is the rebuild at thread start.
 #[derive(Debug, Default)]
 pub struct Reconciler {
-    watermarks: std::collections::HashMap<String, DateTime<Utc>>,
+    watermarks: std::collections::HashMap<String, Timestamp>,
 }
 
 impl Reconciler {
@@ -531,7 +529,7 @@ impl Reconciler {
             if occs.is_empty() {
                 continue;
             }
-            let attached = DateTime::<Utc>::from_timestamp_millis(s.created_ms);
+            let attached = crate::instant::from_millis(s.created_ms);
             let have = graph.schedule_run_ids_with(&s.id, &OUTCOME_EVENTS)?;
             let mut watermark = after;
             let mut leading = true;
@@ -689,10 +687,10 @@ fn migrate_one(
     id: String,
     key: &str,
     text: &str,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Migration, ScheduleError> {
     // Both sides must decode to compare them; a row that does not decode is never
-    // cleared (two failed decodes used to compare equal).
+    // cleared (two failed decodes must not compare equal).
     let def = match decode(&id, text) {
         Ok(def) if def.id == id => def,
         Ok(def) => {
@@ -769,10 +767,7 @@ fn migrate_one(
 /// (see the module doc). Returns one entry per row it found; empty when there was
 /// nothing to move. A row that cannot be moved is left in place and reported as
 /// [`Migration::Refused`], never dropped.
-pub fn migrate_legacy(
-    graph: &GraphStore,
-    now: DateTime<Utc>,
-) -> Result<Vec<Migration>, ScheduleError> {
+pub fn migrate_legacy(graph: &GraphStore, now: Timestamp) -> Result<Vec<Migration>, ScheduleError> {
     let keys = graph.meta_keys(SCHEDULE_PREFIX)?;
     let has_index = keys.iter().any(|k| k == INDEX_KEY);
     let mut out = Vec::new();
@@ -793,7 +788,7 @@ pub fn migrate_legacy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::instant::utc;
 
     fn graph() -> (tempfile::TempDir, GraphStore) {
         let dir = tempfile::tempdir().expect("dir");
@@ -811,8 +806,8 @@ mod tests {
         .expect("valid")
     }
 
-    fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 9, 27, 3, 0, 0).unwrap()
+    fn now() -> Timestamp {
+        utc(2026, 9, 27, 3, 0, 0).unwrap()
     }
 
     fn spend(micros: i64) -> RunSpend {
@@ -1027,7 +1022,7 @@ mod tests {
         assert_eq!(last.spend, Some(paid));
     }
 
-    fn settle(claims: &ScheduleStore, id: &str, due: DateTime<Utc>, run: &str, ok: bool) {
+    fn settle(claims: &ScheduleStore, id: &str, due: Timestamp, run: &str, ok: bool) {
         let generation = match claims
             .claim_occurrence(id, due, "a", due, std::time::Duration::from_secs(900))
             .expect("claim")
@@ -1050,17 +1045,17 @@ mod tests {
             .expect("outcome");
     }
 
-    /// Verifier item 7: runs a migrated schedule made before it was on a node get
+    /// Runs a migrated schedule made before it was on a node get
     /// no rebuilt rows; a run after the move that lost its row does.
     #[test]
     fn runs_from_before_a_migration_are_not_rebuilt() {
         let (_d, g) = graph();
         let claims = ScheduleStore::open_in_memory().expect("claims");
-        let before = now() - chrono::TimeDelta::days(2);
+        let before = now() - jiff::SignedDuration::from_hours(48);
         settle(&claims, "nightly", before, "sched-nightly-old", true);
         legacy(&g, &def("nightly"));
         migrate_legacy(&g, now()).expect("migrate");
-        let after = now() + chrono::TimeDelta::days(1);
+        let after = now() + jiff::SignedDuration::from_hours(24);
         settle(&claims, "nightly", after, "sched-nightly-new", true);
         assert_eq!(reconcile(&g, &claims, &|_: &str| None).expect("r"), 1);
         let rebuilt: Vec<Option<String>> = g
@@ -1073,7 +1068,7 @@ mod tests {
         assert_eq!(rebuilt, vec![Some("sched-nightly-new".to_owned())]);
     }
 
-    /// Verifier items 3 and 8: a run id in the retry queue is not rebuilt, and the
+    /// A run id in the retry queue is not rebuilt, and the
     /// watermark keeps a settled prefix from being read again, while an occurrence
     /// still claimed is read again until it settles.
     #[test]
@@ -1081,9 +1076,9 @@ mod tests {
         let (_d, g) = graph();
         add(&g, &def("nightly"), NodeChoice::FromInstruction, now()).expect("add");
         let claims = ScheduleStore::open_in_memory().expect("claims");
-        let d1 = now() + chrono::TimeDelta::hours(1);
-        let d2 = now() + chrono::TimeDelta::hours(2);
-        let d3 = now() + chrono::TimeDelta::hours(3);
+        let d1 = now() + jiff::SignedDuration::from_hours(1);
+        let d2 = now() + jiff::SignedDuration::from_hours(2);
+        let d3 = now() + jiff::SignedDuration::from_hours(3);
         settle(&claims, "nightly", d1, "r1", true);
         settle(&claims, "nightly", d2, "r2", false);
         // d3 is claimed and still running.

@@ -19,7 +19,7 @@
 //!    `take_shortfall_stuck`: a worker stopped for reporting past the bound
 //!    of answered reports finishes as an error, counted a failure.
 //!    `verify_before_hold`: an attempt stopped on a held shortfall that
-//!    changed files in its scope is verified first (amended 2026-10-02);
+//!    changed files in its scope is verified first;
 //!    `settle_held_verify` merges it on a pass and keeps the hold otherwise.
 //! 3. `finalize_ordinary` applies a held decision as the contract's held
 //!    reason, once every attempt has finished. A request waiting for the
@@ -145,24 +145,24 @@ impl RunLoop {
                 .into(),
             ));
         }
-        // Decision 0093, amended 2026-10-01: a permission report is decided
+        // Decision 0093: a permission report is decided
         // on the subject its worker's refusals ground it in; a report that
         // grounds nothing, or asks for a path that needs no grant or belongs
         // to another contract, is answered and the worker continues.
         let asked = stored(&need);
         let why = stored(&why);
-        // Decision 0030, amended 2026-10-06: a file the contract's cargo
+        // Decision 0030: a file the contract's cargo
         // acceptance cannot pass without, written only by a contract that
         // runs later, holds the contract for a re-plan. Answering "do not
         // edit it" would leave the worker at a check that cannot pass.
         let mut plan_shape_hold: Option<String> = None;
-        // The other programs a refused command runs (decision 0094, amended
-        // 2026-10-06), granted with the one the report names.
+        // The other programs a refused command runs (decision 0094), granted with the one the
+        // report names.
         let mut with: Vec<String> = Vec::new();
         let (need, why) = match (kind, grounding) {
             (ShortfallKind::Instructions, _) => {
                 plan_shape_hold = self.member_hold(&contract_id, &format!("{asked} {why}"));
-                // Decision 0093, amended 2026-10-01: a report that asks for a
+                // Decision 0093: a report that asks for a
                 // change to a file another contract owns is answered, not
                 // written into this contract's own instruction, where it
                 // would change nothing.
@@ -222,7 +222,7 @@ impl RunLoop {
                 if scope == RequestScope::File {
                     plan_shape_hold = self.member_hold(&contract_id, &subject);
                 }
-                // Decision 0087, amended 2026-10-09: a package download is
+                // Decision 0087: a package download is
                 // refused whatever is granted, so a grant would only start an
                 // attempt the policy refuses again. Held with the refusal,
                 // which says what allows the work.
@@ -485,7 +485,7 @@ impl RunLoop {
     }
 
     /// Whether an attempt that stopped on a shortfall is verified before the
-    /// shortfall's hold applies (decision 0093, amended 2026-10-02). Only a
+    /// shortfall's hold applies (decision 0093). Only a
     /// hold qualifies: a grant or an amendment re-dispatches, and a question
     /// waiting for the user is the user's to answer. The attempt must have
     /// changed files: an empty attempt has nothing to judge. Scope is not

@@ -1,13 +1,10 @@
-//! Build-tool recipes are shell commands (decision 0094, amended
-//! 2026-10-06): `make TARGET` runs the recipe lines of the target and of its
-//! prerequisites, `npm run X` (and `npm test`, `pnpm`, `yarn`, `bun run`)
-//! runs the `package.json` script with its `pre` and `post` scripts, `just
-//! RECIPE` runs the justfile recipe and its dependencies, and `cargo NAME`
-//! runs the alias `.cargo/config.toml` defines, through the runner and
-//! wrappers it names. Each recipe line is returned as a script, so the
-//! user's rules, the `forbid` rules, the deletion limit and the grants judge
-//! it as a command. A missing or unparseable recipe file, and what kGraf
-//! cannot place, is unreadable.
+//! Build-tool recipes are shell commands (decision 0094): `make TARGET` runs the recipe lines of
+//! the target and of its prerequisites, `npm run X` (and `npm test`, `pnpm`, `yarn`, `bun run`)
+//! runs the `package.json` script with its `pre` and `post` scripts, `just RECIPE` runs the
+//! justfile recipe and its dependencies, and `cargo NAME` runs the alias `.cargo/config.toml`
+//! defines, through the runner and wrappers it names. Each recipe line is returned as a script, so
+//! the user's rules, the `forbid` rules, the deletion limit and the grants judge it as a command. A
+//! missing or unparseable recipe file, and what kGraf cannot place, is unreadable.
 //!
 //! The bounds (decision 0094):
 //!

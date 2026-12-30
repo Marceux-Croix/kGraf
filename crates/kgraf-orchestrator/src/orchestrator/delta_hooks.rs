@@ -820,7 +820,9 @@ impl RunLoop {
             .chain(self.record.verified_contracts.iter().cloned())
             .collect();
         // The add started while the delta streamed is never absorbed.
-        let adds = self.collapse_adds(adds, streamed, &known).await?;
+        let adds = self
+            .collapse_adds(adds, streamed, &known, change.number)
+            .await?;
         let roster = self.roster();
         let tools = self.tools();
         let settings = self.perms.control.settings();
@@ -1106,7 +1108,7 @@ impl RunLoop {
         else {
             return Ok(());
         };
-        let prefix = format!("d{number}.");
+        let prefix = crate::delta::change_prefix(number);
         let interfaces: Vec<crate::checks::InterfaceContract> = interfaces
             .into_iter()
             .map(|mut ic| {

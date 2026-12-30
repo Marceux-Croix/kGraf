@@ -354,7 +354,7 @@ struct DriveArgs<'a> {
 /// Validate the transcript, plan and create the segment, run it, and record
 /// its end. Nothing is created before the transcript and the resume check
 /// pass; once the worktree exists, the segment always ends
-/// through `run_segment`, which commits or keeps it (item 1).
+/// through `run_segment`, which commits or keeps it.
 fn drive(d: DriveArgs<'_>) -> Result<kgraf_runtime::WorkerResult> {
     let DriveArgs {
         runtime,
@@ -421,8 +421,8 @@ fn drive(d: DriveArgs<'_>) -> Result<kgraf_runtime::WorkerResult> {
     )
     .context("cannot open merge-back")?;
     // Decision 0060: the warm build directory is `--warm-target`, else the
-    // repository's own `target/` when it has one; with neither, the worktree
-    // builds cold, and that is said.
+    // repository's own `target/` when it has one; with neither, the project's
+    // warm build pool seeds it, or the worktree builds cold, and that is said.
     let warm = args
         .warm_target
         .clone()
@@ -461,7 +461,20 @@ fn drive(d: DriveArgs<'_>) -> Result<kgraf_runtime::WorkerResult> {
             report.method,
             report.elapsed
         ),
-        None => println!("target     not seeded (no warm build directory); builds start cold"),
+        None => println!(
+            "target     not seeded ({}); builds start cold",
+            segment
+                .seed_note
+                .as_deref()
+                .unwrap_or("no warm build directory")
+        ),
+    }
+    if let Some(note) = segment
+        .seed_note
+        .as_deref()
+        .filter(|_| segment.seeded.is_some())
+    {
+        println!("target     {note}");
     }
     println!("transcript {}", transcript_path.display());
 
@@ -612,7 +625,7 @@ fn drive(d: DriveArgs<'_>) -> Result<kgraf_runtime::WorkerResult> {
                     println!("mcp        {server}: tool `{tool}` NOT registered: {why}");
                 }
             }
-            // Decision 0094, amended 2026-10-02: a rule naming an MCP tool is
+            // Decision 0094: a rule naming an MCP tool is
             // checked once the servers have listed their tools.
             if let Some(control) = &permissions {
                 let tools: Vec<String> = assembled.env.tools.names().map(str::to_owned).collect();
@@ -755,7 +768,7 @@ fn show(event: &WorkerEvent, started: std::time::Instant) {
         ),
         // Decision 0096: the loop's own measurement at a round checkpoint.
         WorkerEvent::Checkpoint { checkpoint, .. } => println!("\n[{}]", checkpoint.render()),
-        // The first block's early probe (decision 0096, amendment of 2026-10-13).
+        // The first block's early probe (decision 0096).
         WorkerEvent::Probe { probe } => println!("\n[{}]", probe.render()),
     }
     std::io::stdout().flush().ok();

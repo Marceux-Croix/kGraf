@@ -57,8 +57,7 @@ impl ModeResolver {
 
 /// What a grant names: a shell call's program, or the tool. A command that
 /// runs several programs (`env curl x`) names each, the innermost first,
-/// so the record says what ran and not only its wrapper (decision 0094,
-/// amended 2026-10-06).
+/// so the record says what ran and not only its wrapper (decision 0094).
 fn subject_of(tool: &str, input: &serde_json::Value) -> String {
     let programs = (tool == "shell")
         .then(|| kgraf_tools::command_argv(input))
@@ -238,8 +237,7 @@ mod tests {
         let (inner, asked) = person(deny(), 0);
         let r = ModeResolver::new(inner, control.clone(), true);
         // A program that runs no code of its own: an interpreter given no
-        // code reads its input, which no grant covers (decision 0094,
-        // amended 2026-10-06).
+        // code reads its input, which no grant covers (decision 0094).
         assert_eq!(
             r.answer(&paused("shell", "shell", &["jq", "."])).await,
             deny()

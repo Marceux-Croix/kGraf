@@ -44,7 +44,7 @@ pub fn added_form(
     if !own_checks {
         s.check = None;
     }
-    s.id = format!("d{number}.{}", s.id);
+    s.id = crate::delta::change_id(number, &s.id);
     Ok(s)
 }
 
@@ -65,8 +65,9 @@ pub fn streamed_index(
 /// Whether the answer still adds a contract under the streamed one's id,
 /// changed: "changed" rather than "dropped" in the cut's reason.
 pub fn adds_same_id(streamed: &ContractSpec, adds: &[ContractSpec], number: u32) -> bool {
-    adds.iter()
-        .any(|raw| format!("d{number}.{}", crate::plan::sanitize_id(&raw.id)) == streamed.id)
+    adds.iter().any(|raw| {
+        crate::delta::change_id(number, &crate::plan::sanitize_id(&raw.id)) == streamed.id
+    })
 }
 
 /// The words a re-ask adds when the change has a live started contract.
@@ -74,7 +75,7 @@ pub fn adds_same_id(streamed: &ContractSpec, adds: &[ContractSpec], number: u32)
 /// planner is told what runs and is given the add as it wrote it, so that a
 /// keep is possible field for field ([`streamed_index`]).
 pub fn keep_note(streamed: &ContractSpec, number: u32) -> String {
-    let prefix = format!("d{number}.");
+    let prefix = crate::delta::change_prefix(number);
     let mut raw = streamed.clone();
     if let Some(id) = raw.id.strip_prefix(&prefix) {
         raw.id = id.to_owned();

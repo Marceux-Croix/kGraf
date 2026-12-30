@@ -152,7 +152,7 @@ impl PermissionUi {
 }
 
 /// One script-construct switch changed in the settings surface (decision
-/// 0094, amended 2026-10-02): the live control first, so the next call any
+/// 0094): the live control first, so the next call any
 /// worker makes is judged with it, then the user-level file.
 pub fn set_script_construct(ui: &PermissionUi, construct: ScriptConstruct, on: bool) -> Line {
     ui.control.set_script_construct(construct, on);
@@ -639,6 +639,8 @@ pub struct PermissionBar {
     pub confirming_reject: bool,
     /// The plan contract whose writes the graph lights; `None`: all of them.
     pub plan_focus: Option<String>,
+    /// The code names of the graph nodes a pending plan reads, by node id.
+    pub node_names: std::collections::HashMap<String, String>,
     /// The highlight to apply on the next frame, taken by the window.
     highlight: Option<Vec<String>>,
     /// The highlight last applied.
@@ -975,7 +977,12 @@ pub fn draw_plan(
                                 format!("writes {}", item.writes.join(", "))
                             });
                             if !item.slices.is_empty() {
-                                meta.push(format!("reads {}", item.slices.join(", ")));
+                                let names: Vec<&str> = item
+                                    .slices
+                                    .iter()
+                                    .map(|id| bar.node_names.get(id).unwrap_or(id).as_str())
+                                    .collect();
+                                meta.push(format!("reads {}", names.join(", ")));
                             }
                             if let Some(route) = &item.route {
                                 meta.push(format!("on {route}"));

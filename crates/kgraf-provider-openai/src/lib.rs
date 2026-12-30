@@ -34,6 +34,8 @@ pub mod responses;
 
 #[cfg(test)]
 mod azure_tests;
+#[cfg(test)]
+mod tls_tests;
 
 pub use azure::{AzureSettings, AzureSettingsError, AzureTransport};
 pub use chat::{ChatCompletionsAdapter, ReasoningDialect, StreamedUsageLocation, UsageDialect};
@@ -48,9 +50,8 @@ pub use responses::OpenAiAdapter;
 /// Only ever used to enrich an error already being raised, so a body that
 /// never finishes reading falls back to an empty string rather than hanging
 /// the failure path: `connect_timeout` alone (see each adapter's `new`)
-/// leaves reading an error body with no bound at all, which is the same
-/// stream-hostile-whole-request-timeout defect this project fixed for a
-/// healthy response, just on the failure path instead.
+/// leaves reading an error body with no bound at all, which is the same hazard as a whole-request
+/// timeout on a healthy stream, just on the failure path instead.
 pub(crate) async fn bounded_error_body(
     timeout: std::time::Duration,
     response: reqwest::Response,

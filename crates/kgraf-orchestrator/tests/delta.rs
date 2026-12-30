@@ -15,7 +15,7 @@ use kgraf_orchestrator::delta::{ChangeSource, ChangeState, RecordedChange};
 use kgraf_orchestrator::{
     ChangeInput, ClosedContract, Closure, ContractStatus, Integration, Orchestrator,
     OrchestratorConfig, OrchestratorError, Received, RunStateRecord, RunStatus, RunStore,
-    TraceEvent, TraceLog,
+    TraceEvent, TraceFault, TraceLog,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -133,7 +133,7 @@ fn received() -> Received {
     Received::now()
 }
 
-/// Acceptance 3: `--resume RUN --change TEXT` on a completed run gives one
+/// `--resume RUN --change TEXT` on a completed run gives one
 /// `replan_delta` row, no `decompose` and no re-grounding, and runs only
 /// what the change added. The trace has the `reopened` event and the B4 and
 /// B9 latency events, each summing.
@@ -282,7 +282,7 @@ fn seeded(state: ChangeState) -> RunStateRecord {
     r
 }
 
-/// Acceptance 6: a kill in each change state resumes with no repeated model
+/// A kill in each change state resumes with no repeated model
 /// call and no partial application. `calls` is the delta calls the resume
 /// makes; `applies` whether `d1.b` is added (exactly once).
 fn kill_state_case(state: ChangeState, calls: usize, applies: bool) {
@@ -440,7 +440,7 @@ fn stopped_with_running(p: &Parts) -> RunStateRecord {
     r
 }
 
-/// Acceptance 4: an amendment of a stopped run's running contract waits as
+/// An amendment of a stopped run's running contract waits as
 /// a redirect in the worker's inbox, delivered when it resumes, and is kept
 /// on the contract for a later attempt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -486,7 +486,7 @@ async fn an_amendment_of_running_work_is_a_redirect_in_its_inbox() {
     let _ = bounded(run).await;
 }
 
-/// Acceptance 4: a supersession of running work stops its attempt: the
+/// A supersession of running work stops its attempt: the
 /// worker is not continued, its worktree is released (retention decides
 /// whether it is kept), its session ends cancelled, and the transcript stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -562,7 +562,7 @@ async fn a_supersession_of_running_work_cancels_its_attempt() {
     assert!(transcript.exists(), "the transcript is kept");
 }
 
-/// Acceptance 12 through the real path: in Manual, a change file applies an
+/// Through the real path: in Manual, a change file applies an
 /// additive change, and a cutting one is left pending and fails the exit
 /// naming why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -614,7 +614,7 @@ async fn in_manual_a_cutting_change_waits_and_fails_the_exit() {
     assert!(line.detail.contains("manual"), "{}", line.detail);
 }
 
-/// Acceptance 5: a reopen another process holds the run for is refused, and
+/// A reopen another process holds the run for is refused, and
 /// nothing is written: the change is not lost (it stays with the caller).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reopen_of_a_run_another_process_holds_is_refused_with_nothing_written() {
@@ -655,7 +655,7 @@ async fn a_reopen_of_a_run_another_process_holds_is_refused_with_nothing_written
     assert_eq!(kind(&p, "replan_delta"), 0);
 }
 
-/// Acceptance 11: an edit that changes no line makes no call and writes
+/// An edit that changes no line makes no call and writes
 /// nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_edit_that_changes_no_line_makes_no_call() {
@@ -687,7 +687,7 @@ async fn an_edit_that_changes_no_line_makes_no_call() {
     assert!(record_of(&p, "r1").changes.is_empty());
 }
 
-/// Acceptance 2 and 7: plan review's Change applies a delta to the shown
+/// Plan review's Change applies a delta to the shown
 /// plan, with one `replan_delta` row and no second `decompose`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn plan_review_change_is_one_delta_and_no_second_decompose() {
@@ -828,7 +828,7 @@ impl kgraf_orchestrator::Workspaces for Landed {
     }
 }
 
-/// Acceptance 10: a copy keeps a contract whose commit is an ancestor of the
+/// A copy keeps a contract whose commit is an ancestor of the
 /// base, or whose merge was empty, as done; one not in the base, an
 /// unversioned one and an open one remain; exactly one delta call applies
 /// the edit, and no `decompose` is made. The source is not written.
@@ -1025,7 +1025,7 @@ fn open_journal(interrupted: bool) -> kgraf_orchestrator::land_record::LandingEn
     }
 }
 
-/// Acceptance 5 with landing: a reopen while a land journal is open (a land
+/// With landing: a reopen while a land journal is open (a land
 /// in progress, or a checkout it stopped part way, which is named) is
 /// refused with nothing written and no call made; a land holding the run's
 /// lease refuses it as busy.
@@ -1370,7 +1370,7 @@ async fn planning_reads_the_instruction_log() {
     assert!(p.planner.prompts()[0].contains("PLANLOGMARK"));
 }
 
-/// Acceptance 8 of the review: a kill after the change applied and before
+/// A kill after the change applied and before
 /// its outside work leaves a resume to do it, once: the redirect row (kept
 /// as it was when it already exists) and the stopped attempt's discard.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1699,6 +1699,114 @@ async fn a_chain_of_added_contracts_on_verified_work_collapses() {
     let added = r.changes[0].applied.clone().expect("applied").added;
     assert_eq!(added, vec!["d1.x".to_owned()], "{report:?}");
     assert!(r.is_verified("d1.x"));
+}
+
+/// The merged chains of a change's adds, as their records name them.
+fn chain_records(trace: &[TraceEvent]) -> Vec<(String, Vec<String>)> {
+    trace
+        .iter()
+        .filter_map(|e| match e {
+            TraceEvent::ChainCollapsed {
+                contract, merged, ..
+            } => Some((contract.clone(), merged.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A process that ends after an added chain's `chain_collapsed` record and
+/// before its change is applied: the resumed run applies the saved answer,
+/// merges the same chain again, and its record from before the end stands,
+/// so the trace holds one. The record names the ids the change gives its
+/// adds (`d1.`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_cut_off_after_its_chain_record_records_the_chain_once() {
+    let dir = tempfile::tempdir().expect("dir");
+    with_src(dir.path());
+    std::fs::create_dir_all(dir.path().join("docs")).expect("docs");
+    let add = |id: &str, instruction: &str, path: &str, deps: &[&str]| {
+        serde_json::json!({"id": id, "instruction": instruction,
+            "acceptance": format!("{path} exists"), "writes": [{"path": path}],
+            "depends_on": deps, "tools": ["write_file"]})
+    };
+    // x -> y merges. z1 -> z2 -> z3 is kept (three large document steps over
+    // one worker's plan target), and its notice is written after x -> y's
+    // record.
+    let big = "pad ".repeat(6_000);
+    let delta = serde_json::json!({"kind": "delta", "add": [
+        add("x", "make x WRITE src/x.rs", "src/x.rs", &["a"]),
+        add("y", "make y WRITE src/y.rs", "src/y.rs", &["x"]),
+        add("z1", &big, "docs/z1.md", &["a"]),
+        add("z2", &big, "docs/z2.md", &["z1"]),
+        add("z3", &big, "docs/z3.md", &["z2"]),
+    ]})
+    .to_string();
+    let p = Parts::open(
+        dir.path(),
+        planner(plan_json(&[c("a", "make a", "src/a.rs", &[])]), delta),
+        |_| SERVES.into(),
+        Duration::from_millis(5),
+    );
+    completed_run(&p).await;
+    let services = |p: &Parts| {
+        let mut s = p.services(100_000);
+        s.routes.truncate(1);
+        s
+    };
+    // The write after the record fails: the change ends there, as a killed
+    // process would, before it is applied.
+    let fault = TraceFault::when(|e| {
+        matches!(e, TraceEvent::Notice { detail, .. }
+            if detail.contains("d1.z1 -> d1.z2 -> d1.z3 kept as planned"))
+    });
+    let ended = bounded(
+        Orchestrator::new(cfg(), services(&p))
+            .expect("orchestrator")
+            .with_trace_fault(fault)
+            .reopen(
+                RunId::new("r1"),
+                ChangeInput::change("add x then y, and the docs", received()),
+            ),
+    )
+    .await;
+    assert!(
+        ended.is_err(),
+        "the faulted write ends the change: {ended:?}"
+    );
+    let before = trace_of(&p, "r1").await;
+    assert_eq!(
+        chain_records(&before),
+        [(
+            "d1.x".to_owned(),
+            vec!["d1.x".to_owned(), "d1.y".to_owned()]
+        )]
+    );
+    let r = record_of(&p, "r1");
+    assert!(
+        r.changes[0].applied.is_none(),
+        "the change was not applied: {:?}",
+        r.changes[0].state
+    );
+
+    let report = bounded(
+        Orchestrator::new(cfg(), services(&p))
+            .expect("orchestrator")
+            .resume(RunId::new("r1")),
+    )
+    .await
+    .expect("resume");
+    assert_eq!(report.status, RunStatus::Completed, "{report:?}");
+    let r = record_of(&p, "r1");
+    let added = r.changes[0].applied.clone().expect("applied").added;
+    assert!(added.contains(&"d1.x".to_owned()), "{added:?}");
+    assert!(r.is_verified("d1.x"));
+    assert_eq!(
+        chain_records(&trace_of(&p, "r1").await),
+        [(
+            "d1.x".to_owned(),
+            vec!["d1.x".to_owned(), "d1.y".to_owned()]
+        )]
+    );
 }
 
 /// The trace of a reopen opens its session with the `reopened` event, which

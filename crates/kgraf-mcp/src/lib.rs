@@ -1,6 +1,6 @@
 //! The MCP client (decision 0051), built on the `rmcp` crate.
 //!
-//! This file set is the Wave 0 seam, with no `rmcp` dependency yet:
+//! The seam types, with no `rmcp` dependency of their own:
 //!
 //! - [`McpServerConfig`]: per server, the transport (stdio or Streamable HTTP), the
 //!   command or URL, headers, a timeout and the server's instructions. A value of
@@ -10,8 +10,7 @@
 //! - [`replace_server_tools`]: how discovered tools enter a `ToolRegistry`, under
 //!   `mcp__<server>__<tool>` names, with each refused tool reported.
 //!
-//! Since the Wave 0 seam above was written, this crate has grown the concrete
-//! implementation:
+//! The concrete implementation:
 //!
 //! - [`client::RmcpCaller`]: [`McpCaller`] on the official `rmcp` crate, for both
 //!   stdio and Streamable HTTP servers.

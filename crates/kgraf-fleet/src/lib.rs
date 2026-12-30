@@ -48,9 +48,11 @@
 //! credential. Each claim row carries its [`Confidence`]: only `openai`
 //! embeddings were exchanged with the live service.
 
+mod endpoint;
 pub mod reasoning;
 pub mod tool_choice;
 
+pub use endpoint::connect_endpoint;
 pub use reasoning::{
     LevelOutcome, REASONING_MEASUREMENTS, ReasoningMeasurement, reasoning_measurement,
 };
@@ -211,20 +213,18 @@ pub struct Entry {
     ///
     /// Independent of the entry's overall [`Confidence`]: a route can be
     /// `Verified` end to end for a non-streaming call and still have never
-    /// exchanged a single streamed request, which is exactly the gap an
-    /// Testing found this project's evidence did not close. Defaults to
+    /// exchanged a single streamed request, which is a gap this field records. Defaults to
     /// [`Confidence::Unverified`] everywhere it has not been probed live.
-    /// [`StreamedUsageLocation::None`] must never build an adapter willing
-    /// to stream (checked in `build`, and enforced again inside the adapter
-    /// itself per the fail-loud rule): paying for a request whose usage can never be
-    /// attributed, then discovering that only after the connection closed,
-    /// is worse than refusing before it leaves.
+    /// [`StreamedUsageLocation::None`] must never build an adapter willing to stream (checked in
+    /// `build`, and enforced again inside the adapter itself per the fail-loud rule): paying for a
+    /// request whose usage can never be attributed, then discovering that only after the connection
+    /// closed, is worse than refusing before it leaves.
     pub streamed_usage: Option<(StreamedUsageLocation, Confidence)>,
     /// What reasoning this route returns, declared as a model limit rather than
     /// a bug (decision 0067). This is the
     /// catalog's stated intent for the route, checked against what a session
     /// actually observes (`session_panel::observed_visibility`); a mismatch is
-    /// shown as a disagreement, never resolved silently (the fail-loud rule, the real-speaker rule). An
+    /// shown as a disagreement, never resolved silently (fail loud). An
     /// [`Confidence::Unverified`] entry always declares
     /// [`ReasoningVisibility::Unknown`] (checked in `check_catalog`): a route
     /// nobody has run is not the place to assert what it returns.
@@ -285,6 +285,31 @@ pub enum FleetError {
         #[source]
         source: kgraf_decide::DecideError,
     },
+}
+
+kgraf_diag::impl_diag_code!(FleetError, "kgraf-fleet", {
+    PromptCacheKeyWire => "KG-1601",
+    Unknown => "KG-1602",
+    CredentialMissing => "KG-1603",
+    CredentialUnusable => "KG-1604",
+    Provider => "KG-1605",
+    Kind => "KG-1606",
+    BadBaseUrl => "KG-1607",
+    Decider => "KG-1608",
+});
+
+#[cfg(test)]
+mod diag_code_tests_fleet_error {
+    use super::*;
+
+    /// Every code the enum names is a glossary entry of this crate.
+    #[test]
+    fn every_fleet_error_code_is_a_glossary_entry_of_kgraf_fleet() {
+        assert_eq!(
+            kgraf_diag::unlisted_codes(FleetError::DIAG_CODES, "kgraf-fleet"),
+            Vec::<String>::new()
+        );
+    }
 }
 
 /// The catalog.
@@ -1419,9 +1444,8 @@ const AZURE_EMBEDDINGS_SOURCE: &str = "https://learn.microsoft.com/en-us/azure/a
 /// <https://docs.together.ai/reference/embeddings-2>) has no `usage`, so every
 /// call would bill and then raise `UsageMissing`.
 pub const KIND_CLAIMS: &[KindClaim] = &[
-    // Verified live: one call of one text (2026-09-29, 20:54 UTC), before
-    // request batching, the vector-width check and per-model header recording
-    // were added; those are tested against recorded replies only.
+    // Verified live with one call of one text. Request batching, the vector-width check and
+    // per-model header recording are tested against recorded replies only.
     KindClaim {
         confidence: Confidence::Verified,
         ..KindClaim::new(
@@ -1916,10 +1940,10 @@ mod tests {
 
     #[test]
     fn the_kimi_route_s_streamed_usage_location_is_verified() {
-        // A live streamed call on 2026-09-26 confirmed the earlier recollection:
-        // Kimi reports streamed usage inside `choices[0].usage`, recorded at
+        // A live streamed call confirmed it: Kimi reports streamed usage inside `choices[0].usage`,
+        // recorded at
         // `tests/fixtures/2026-09-26-kimi-chat-stream.sse`. The
-        // catalog must not understate the confidence once a live call has settled it.
+        // catalog states it as confirmed.
         let kimi = entry("kimi").expect("kimi");
         assert_eq!(
             kimi.streamed_usage,

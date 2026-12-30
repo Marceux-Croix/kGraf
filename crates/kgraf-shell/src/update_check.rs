@@ -10,7 +10,7 @@
 //! module's own doc both say so plainly.
 //!
 //! **Reuse considered and rejected: `axoupdater`.** cargo-dist's own updater (MIT OR
-//! Apache-2.0, crates.io 0.10.2, checked 2026-09-28) is the tool decision 0055 and
+//! Apache-2.0, crates.io 0.10.2) is the tool decision 0055 and
 //! that name. Read at
 //! `axoupdater-0.10.2/src/lib.rs::AxoUpdater::run` and `src/receipt.rs`: its `run()`
 //! downloads and executes a `{app_name}-installer.sh` (`.ps1` on Windows) asset that
@@ -25,9 +25,9 @@
 //! Releases API query with the workspace's own `reqwest` client and a `semver`
 //! compare, both already workspace dependencies.
 //!
-//! **Asset naming.** The three packaging scripts fix these names (read directly from
-//! each script, 2026-09-28): macOS `kGraf-<version>-macos-universal.dmg` (universal
-//! binary, arch-independent); Windows `kGraf-<version>-windows-x86_64.msi` (only
+//! **Asset naming.** The three packaging scripts fix these names (read directly from each script):
+//! macOS `kGraf-<version>-macos-universal.dmg` (universal binary, arch-independent); Windows
+//! `kGraf-<version>-windows-x86_64.msi` (only
 //! `x86_64` is packaged, decision 0061); Linux `kgraf_<version>_<deb_arch>.deb`
 //! (`amd64`/`arm64`) or, if that is not published, `kgraf-<version>-linux-<arch>.tar.gz`
 //! (`x86_64`/`aarch64`). [`asset_candidates`] is this table.
@@ -364,11 +364,27 @@ pub fn download_client(
     connect: std::time::Duration,
     idle: std::time::Duration,
 ) -> Result<reqwest::Client, UpdateError> {
-    reqwest::Client::builder()
+    tls_builder()?
         .connect_timeout(connect)
         .read_timeout(idle)
         .build()
         .map_err(|e| UpdateError::Client(e.to_string()))
+}
+
+/// The client for the release query: one whole-request timeout. An error when
+/// it cannot be built; a default client is never a substitute.
+pub fn query_client(timeout: std::time::Duration) -> Result<reqwest::Client, UpdateError> {
+    tls_builder()?
+        .timeout(timeout)
+        .build()
+        .map_err(|e| UpdateError::Client(e.to_string()))
+}
+
+/// A builder on the post-quantum TLS configuration (decision 0103).
+fn tls_builder() -> Result<reqwest::ClientBuilder, UpdateError> {
+    let tls = kgraf_tls::client_config(kgraf_tls::Trust::BundledRoots)
+        .map_err(|e| UpdateError::Client(e.to_string()))?;
+    Ok(reqwest::Client::builder().use_preconfigured_tls(tls))
 }
 
 /// The download itself. Sets `created` once the destination file exists.
@@ -544,6 +560,10 @@ impl Launcher for RealLauncher {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "update_tls_tests.rs"]
+mod tls_tests;
 
 #[cfg(test)]
 mod tests {
@@ -813,7 +833,7 @@ mod tests {
             ])))
             .mount(&server)
             .await;
-        let client = reqwest::Client::new();
+        let client = tls_builder().expect("tls").build().expect("client");
         let releases = fetch_releases(&client, &server.uri()).await.expect("ok");
         assert_eq!(releases.len(), 1);
         assert_eq!(releases[0].tag_name, "v0.7.6");
@@ -826,7 +846,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(403))
             .mount(&server)
             .await;
-        let client = reqwest::Client::new();
+        let client = tls_builder().expect("tls").build().expect("client");
         let err = fetch_releases(&client, &server.uri())
             .await
             .expect_err("rate limited");
@@ -836,7 +856,8 @@ mod tests {
     #[tokio::test]
     async fn fetch_releases_reports_a_network_failure_loudly() {
         // No server listening at this address at all.
-        let client = reqwest::Client::builder()
+        let client = tls_builder()
+            .expect("tls")
             .timeout(std::time::Duration::from_millis(200))
             .build()
             .expect("client");
@@ -877,7 +898,7 @@ mod tests {
             checksum_url: format!("{}/asset.tar.gz.sha256", server.uri()),
         };
         let dir = tempfile::tempdir().expect("tempdir");
-        let client = reqwest::Client::new();
+        let client = tls_builder().expect("tls").build().expect("client");
         let path = download_and_verify(&client, &candidate, dir.path())
             .await
             .expect("verified");
@@ -972,7 +993,8 @@ mod tests {
         );
         let candidate = drip_candidate(&base);
 
-        let whole = reqwest::Client::builder()
+        let whole = tls_builder()
+            .expect("tls")
             .timeout(Duration::from_millis(500))
             .build()
             .expect("client");
@@ -1011,7 +1033,7 @@ mod tests {
         let mut candidate = drip_candidate(&server.uri());
         candidate.checksum_url = format!("{}/SHA256SUMS", server.uri());
         candidate.download_url = format!("{}/asset.tar.gz", server.uri());
-        let client = reqwest::Client::new();
+        let client = tls_builder().expect("tls").build().expect("client");
         let dir = tempfile::tempdir().expect("tempdir");
         let err = download_and_verify(&client, &candidate, dir.path())
             .await
@@ -1077,7 +1099,7 @@ mod tests {
             checksum_url: format!("{}/asset.tar.gz.sha256", server.uri()),
         };
         let dir = tempfile::tempdir().expect("tempdir");
-        let client = reqwest::Client::new();
+        let client = tls_builder().expect("tls").build().expect("client");
         let err = download_and_verify(&client, &candidate, dir.path())
             .await
             .expect_err("mismatch");
@@ -1127,7 +1149,7 @@ mod tests {
             checksum_url: format!("{}/{SHA256SUMS_ASSET_NAME}", server.uri()),
         };
         let dir = tempfile::tempdir().expect("tempdir");
-        let client = reqwest::Client::new();
+        let client = tls_builder().expect("tls").build().expect("client");
         let path = download_and_verify(&client, &candidate, dir.path())
             .await
             .expect("verified against SHA256SUMS");
@@ -1156,7 +1178,7 @@ mod tests {
             checksum_url: format!("{}/{SHA256SUMS_ASSET_NAME}", server.uri()),
         };
         let dir = tempfile::tempdir().expect("tempdir");
-        let client = reqwest::Client::new();
+        let client = tls_builder().expect("tls").build().expect("client");
         let err = download_and_verify(&client, &candidate, dir.path())
             .await
             .expect_err("missing checksums file");
@@ -1190,7 +1212,7 @@ mod tests {
             checksum_url: format!("{}/{SHA256SUMS_ASSET_NAME}", server.uri()),
         };
         let dir = tempfile::tempdir().expect("tempdir");
-        let client = reqwest::Client::new();
+        let client = tls_builder().expect("tls").build().expect("client");
         let err = download_and_verify(&client, &candidate, dir.path())
             .await
             .expect_err("no line for this asset");
@@ -1228,7 +1250,7 @@ mod tests {
             checksum_url: format!("{}/{SHA256SUMS_ASSET_NAME}", server.uri()),
         };
         let dir = tempfile::tempdir().expect("tempdir");
-        let client = reqwest::Client::new();
+        let client = tls_builder().expect("tls").build().expect("client");
         let err = download_and_verify(&client, &candidate, dir.path())
             .await
             .expect_err("mismatch");

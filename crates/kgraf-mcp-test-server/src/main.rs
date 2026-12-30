@@ -1,5 +1,5 @@
 //! A minimal, real MCP server over stdio, for `kgraf-mcp`'s
-//! `tests/stdio_live.rs` (the real-speaker rule: the adapter under test must exchange a request
+//! `tests/stdio_live.rs` (the adapter under test must exchange a request
 //! and a response with a real speaker, not a mock). Built with `rmcp`'s own
 //! `server` feature directly, not the `#[tool_router]` macros, to keep this small
 //! and its behavior obvious from reading it.

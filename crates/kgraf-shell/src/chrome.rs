@@ -38,19 +38,25 @@ pub fn avatar(
     }
 }
 
-/// The kGraf mark (AST-2): a "k" drawn as graph edges with one accent node,
-/// on a 28 by 28 unit grid scaled into `rect`. An original mark.
+/// The kGraf mark (AST-2): a "k" of four strokes around one accent hub, the same
+/// geometry as `assets/app-icon/icon.svg`, on a 28 by 28 unit grid scaled into `rect`.
 pub fn kgraf_mark(painter: &egui::Painter, rect: Rect, color: Color32) {
     let s = rect.width().min(rect.height()) / 28.0;
     let at = |x: f32, y: f32| rect.min + vec2(x * s, y * s);
-    let stroke = Stroke::new(2.2 * s, color);
-    painter.line_segment([at(8.0, 5.0), at(8.0, 23.0)], stroke);
-    painter.line_segment([at(8.0, 15.0), at(17.0, 7.0)], stroke);
-    painter.line_segment([at(8.0, 15.0), at(18.0, 23.0)], stroke);
-    for (x, y) in [(8.0, 5.0), (8.0, 23.0), (18.0, 6.2), (19.0, 23.0)] {
-        painter.circle_filled(at(x, y), 2.6 * s, color);
+    let strokes = [
+        [at(9.0, 7.72), at(9.0, 4.34)],
+        [at(9.0, 20.28), at(9.0, 23.66)],
+        [at(13.9, 10.03), at(20.93, 4.34)],
+        [at(13.9, 17.97), at(20.93, 23.66)],
+    ];
+    let width = 3.45 * s;
+    for ends in strokes {
+        painter.line_segment(ends, Stroke::new(width, color));
+        for end in ends {
+            painter.circle_filled(end, width * 0.5, color);
+        }
     }
-    painter.circle_filled(at(8.0, 15.0), 3.4 * s, theme::ACCENT);
+    painter.circle_filled(at(9.0, 14.0), 3.58 * s, theme::ACCENT);
 }
 
 /// A 40 point round icon button (CMP-IBTN-1), with a tooltip. `color`

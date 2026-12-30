@@ -2,7 +2,7 @@
 //! its tests. Everything user-facing (argument parsing, printing) stays in the
 //! binary.
 //!
-//! `worker` lives in `kgraf-host` now (the orchestrator's attempt environments
+//! `worker` lives in `kgraf-host` (the orchestrator's attempt environments
 //! are assembled through it for every host: this command and the desktop shell);
 //! it is re-exported here so `kgraf_cli::worker::...` paths are unchanged.
 

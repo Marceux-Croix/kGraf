@@ -1,4 +1,4 @@
-//! The session view (design 0067): reasoning visibility as a stated model
+//! The session view (decision 0067): reasoning visibility as a stated model
 //! limit, the `addressable` gate, and "Attach as context".
 //!
 //! **This is drawn, in the running app, in the one text surface's "Up next"
@@ -37,8 +37,8 @@ use kgraf_core::session::{InboxKind, InjectMode, ReasoningVisibility, SessionKin
 use kgraf_orchestrator::StoredRun;
 
 /// One session's facts as this view needs them: a slice of
-/// [`kgraf_core::session::SessionFacts`] plus display-only additions this unit
-/// owns (see the module docs on `addressable`).
+/// [`kgraf_core::session::SessionFacts`] plus display-only additions this module owns (see the
+/// module docs on `addressable`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionView {
     pub id: String,
@@ -85,7 +85,7 @@ pub fn controls(view: &SessionView) -> Controls {
 }
 
 /// The observed classification of what a session's model actually returned,
-/// from live data (design 0067, "What visible thought means per provider"):
+/// from live data (decision 0067, "What visible thought means per provider"):
 /// - no rounds yet: `Unknown` (nothing to observe);
 /// - reasoning tokens billed but no reasoning text: `None` (the vendor hides
 ///   the text even though it charges for it);
@@ -139,7 +139,7 @@ pub fn label(v: ReasoningVisibility) -> &'static str {
     }
 }
 
-/// Where reasoning is hidden, the session view states this (design 0067):
+/// Where reasoning is hidden, the session view states this (decision 0067):
 /// a model limit, not a bug. `None` when reasoning is visible or not yet
 /// known, so a caller shows nothing extra in those cases.
 pub fn hidden_reasoning_line(v: ReasoningVisibility, reports_tokens: bool) -> Option<&'static str> {
@@ -157,7 +157,7 @@ pub fn hidden_reasoning_line(v: ReasoningVisibility, reports_tokens: bool) -> Op
     }
 }
 
-/// The composer's mode switch (design 0067, point 3): at the next tool-batch
+/// The composer's mode switch (decision 0067, point 3): at the next tool-batch
 /// boundary, or interrupting the round in flight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SendMode {
@@ -359,7 +359,7 @@ pub fn session_view_for(
 
 /// `worker`'s `addressable` and `kind` facts (a resolver's
 /// `kind` is what tells the panel to draw CMP-AV-6's label) and its
-/// children's ids (design 0067's `spawned` edges), from the project's graph
+/// children's ids (decision 0067's `spawned` edges), from the project's graph
 /// store. `None` when the store has no row for `worker` yet.
 fn graph_facts(
     store: &kgraf_graph::GraphStore,

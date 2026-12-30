@@ -1,6 +1,6 @@
 //! Real-use instrumentation for the six open questions of 0056/0057.
 //!
-//! The owner's rule: measured in real use, not in a soak run, so every record is a
+//! These are measured in real use, not in a soak run, so every record is a
 //! trace field written while the harness works, locally. One JSON line per
 //! event in the run directory; the ledger already holds per-call tokens and cost,
 //! and trace records name ledger calls rather than copying them.
@@ -190,6 +190,10 @@ pub enum TraceEvent {
         /// field existed.
         #[serde(default)]
         tool_calls: u32,
+        /// The attempt's transcript, relative to the run directory. Absent in
+        /// a trace written before the field existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transcript: Option<String>,
     },
     /// Question 2.
     Compaction {
@@ -233,8 +237,11 @@ pub enum TraceEvent {
     /// `worker_stopped` (a worker stopped at its deadline; `worker` names it)
     /// `tree_verified` (that worker's tree is verified as it stands because no
     /// further attempt could run; `remaining_ms` is the time left to the
-    /// limit), or `attempt_refused` (no attempt of `contract` started: the time left
-    /// was below the floor). Times are from when the run opened.
+    /// limit), `attempt_refused` (no attempt of `contract` started: the time left
+    /// was below the floor), or `limit_overrun` (the run ended past its limit;
+    /// `elapsed_ms` is when, and `worker` names a worker that stopped past its
+    /// deadline, else empty: `limit_overrun.rs`). Times are from when the run
+    /// opened.
     TimeLimit {
         at_ms: i64,
         contract: String,
@@ -597,6 +604,20 @@ pub enum TraceEvent {
         contract: String,
         outcome: String,
         detail: String,
+    },
+    /// A merge-back conflict, with the contract of this run already on the
+    /// integration branch that wrote the same paths: one record per
+    /// colliding contract, following the `integration` record of the
+    /// conflict. A conflict with a path no other contract of the run wrote (a
+    /// change made outside the run) has no such record.
+    MergeCollision {
+        at_ms: i64,
+        /// The contract whose merge-back conflicted.
+        contract: String,
+        /// The landed contract it collided with.
+        with: String,
+        /// The conflicting paths that contract also wrote.
+        paths: Vec<String>,
     },
     /// A worker-to-worker message: posted (with its recipients and files),
     /// delivered in a brief, or refused (an empty or overlong body).
@@ -1247,6 +1268,7 @@ fn scrub_trace_fields(event: TraceEvent) -> TraceEvent {
         | TraceEvent::Compaction { .. }
         | TraceEvent::ExtractorChanged { .. }
         | TraceEvent::RateLimitWaits { .. }
+        | TraceEvent::MergeCollision { .. }
         | TraceEvent::Latency(_)
         | TraceEvent::DispatchLatency(_)
         | TraceEvent::DispatchGap { .. }

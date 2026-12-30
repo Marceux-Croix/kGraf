@@ -1,8 +1,8 @@
 //! The main thread has room to parse the command line. Windows reserves 1 MB for
 //! an executable's main thread unless its PE header asks for more, and a debug
-//! build of `kgraf` needs more than that for clap's subcommand tree, so every
-//! command died with STACK_OVERFLOW before it printed anything. The workspace
-//! linker flag (`/STACK:8388608` in `.cargo/config.toml`) raises the reserve.
+//! build of `kgraf` needs more than that for clap's subcommand tree, so without the larger stack
+//! every command dies with STACK_OVERFLOW before it prints anything. The workspace linker flag
+//! (`/STACK:8388608` in `.cargo/config.toml`) raises the reserve.
 
 /// The stack reserve the main thread gets on macOS and Linux, in bytes.
 const WANTED: u64 = 8 * 1024 * 1024;

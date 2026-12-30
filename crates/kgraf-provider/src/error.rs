@@ -230,21 +230,38 @@ pub enum ProviderError {
     },
 }
 
-impl kgraf_diag::DiagCode for ProviderError {
-    fn diag_code(&self) -> &'static str {
-        match self {
-            ProviderError::MissingCredential { .. } => "KG-0301",
-            ProviderError::Http { .. } | ProviderError::ModelOutputMalformed { .. } => "KG-0302",
-            ProviderError::RateLimited { .. } => "KG-0303",
-            ProviderError::ModelUnsupported { .. } => "KG-0304",
-            ProviderError::UsageMissing { .. } => "KG-0305",
-            ProviderError::TurnNotUsable { .. } => "KG-0306",
-            _ => kgraf_diag::catch_all_for("kgraf-provider").code,
-        }
-    }
+kgraf_diag::impl_diag_code!(ProviderError, "kgraf-provider", {
+    ModelUnsupported => "KG-0304",
+    ModelSubstituted => "KG-0307",
+    CapabilityNotHonored => "KG-0308",
+    Unsent => "KG-0309",
+    Transport => "KG-0310",
+    Http => "KG-0302",
+    ModelOutputMalformed => "KG-0302",
+    Decode => "KG-0311",
+    UsageMissing => "KG-0305",
+    StreamTruncated => "KG-0312",
+    TurnNotUsable => "KG-0306",
+    ReasoningNotOff => "KG-0313",
+    Usage => "KG-0314",
+    Accounting => "KG-0315",
+    Cancelled => "KG-0316",
+    MissingCredential => "KG-0301",
+    RateLimited => "KG-0303",
+    RateLimitStoreUnavailable => "KG-0317",
+});
 
-    fn diag_component(&self) -> &'static str {
-        "kgraf-provider"
+#[cfg(test)]
+mod diag_code_tests_provider_error {
+    use super::*;
+
+    /// Every code the enum names is a glossary entry of this crate.
+    #[test]
+    fn every_provider_error_code_is_a_glossary_entry_of_kgraf_provider() {
+        assert_eq!(
+            kgraf_diag::unlisted_codes(ProviderError::DIAG_CODES, "kgraf-provider"),
+            Vec::<String>::new()
+        );
     }
 }
 

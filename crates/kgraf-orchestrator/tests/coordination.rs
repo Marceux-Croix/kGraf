@@ -972,8 +972,7 @@ async fn a_gate_whose_cover_is_not_on_the_integration_branch_is_refused() {
 /// credential (this test's stand-in for a provider, tool or git error text
 /// quoted into a "why" string kGraf did not write itself) must not reach the
 /// stored record unredacted, whether or not the run ever goes on to build a
-/// user-facing `Blocked` status from it (which was already scrubbed before
-/// this fix, and stays so).
+/// user-facing `Blocked` status from it (which is scrubbed too).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_gate_held_reason_naming_a_token_is_scrubbed_in_the_stored_record() {
     let dir = tempfile::tempdir().expect("dir");

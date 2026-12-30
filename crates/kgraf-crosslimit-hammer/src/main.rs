@@ -76,12 +76,10 @@ fn admit(args: &[String]) {
     println!("{admitted}");
 }
 
-/// `SharedLimiterStore::open`, retrying its own `LockTimeout` (review
-/// MEDIUM, fix 4 and fix 5): many of these processes can start at once
-/// against the same fresh file (this bench's own concurrency levels do
-/// exactly that), and open's writability probe contending briefly with
-/// another process's own `open` is expected, correct contention, not a bug
-/// in this load-generating tool.
+/// `SharedLimiterStore::open`, retrying its own `LockTimeout`: many of these processes can start at
+/// once against the same fresh file (this bench's own concurrency levels do exactly that), and
+/// open's writability probe contending briefly with another process's own `open` is expected,
+/// correct contention, not a bug in this load-generating tool.
 fn open_retrying_on_contention(path: &std::path::Path) -> SharedLimiterStore {
     loop {
         match SharedLimiterStore::open(path) {

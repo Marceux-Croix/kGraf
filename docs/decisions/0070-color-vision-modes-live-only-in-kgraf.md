@@ -1,56 +1,29 @@
 # Decision 0070: Color vision modes live in kGraf's own theme code, chosen by measurement
 
 **Status:** Accepted
-**Related:** decision 0066; kGraf's style guide
+**Related:** [decision 0066](0066-a-project-switcher-in-the-guide.md)
+
+## In short
+
+kGraf uses five colors that each carry a meaning: progress, danger, needs input, selection and neutral. It offers extra color sets for four kinds of color vision deficiency, chosen by computer simulation. Color is never the only cue.
 
 ## Context
 
-kGraf's visual design uses five meaningful colors (progress, danger, needs input, selection,
-neutral) to carry state across the application and the code graph. A user with a color vision
-deficiency needs those five meanings to stay distinguishable from one another, which the
-application's single default palette does not guarantee.
+With a color vision deficiency, one default palette does not keep the five meanings apart.
 
 ## Decision
 
-kGraf adds four color vision modes beside the standard one: for the two most common forms of
-red-green color blindness, for blue-yellow color blindness, and for total color blindness.
-Each mode has its own table of the five meaningful colors, chosen specifically for what that
-condition would actually let a user perceive, rather than for what a sighted person sees.
+- **Four modes besides standard:** protanopia, deuteranopia, tritanopia and achromatopsia (no color vision). Each has its own five colors for the dark page, light page and graph view. Set in Settings, Appearance. It applies at once, without restart.
+- **Chosen by simulation.** The Machado, Oliveira and Fernandes (2009) model at full severity (achromatopsia is simulated as relative luminance), with distinctness measured by CIEDE2000.
+- **Bars.** The three dichromacy modes keep a simulated difference of at least 20 between every pair on every surface (measured minimums 20.9 to 28.2). Achromatopsia has only brightness to work with and must also meet text contrast, so it cannot exceed about 10. Its bar is 9.5 (measured 9.75 to 10.7). Tests enforce these.
+- **Contrast** meets WCAG AA: 4.5:1 for colored text and icons on a page, 3:1 for marks on the graph and for the progress color.
+- **Second cue.** Every colored mark also has a word, icon or shape. In achromatopsia the five brightness levels are ordered consistently as well.
 
-**Each mode's colors were chosen by simulation, not by guesswork.** Each candidate palette was
-run through a published, peer-reviewed simulation of the relevant color vision deficiency, and
-the distance between every pair of the five meanings was measured with a standard,
-perceptually calibrated color-difference formula. A palette is accepted only once every pair
-of meanings clears a minimum measured distance under simulation, for every background surface
-the application draws them on.
+## Options rejected
 
-**Total color blindness gets its own, lower bar.** With only brightness to work with, and a
-minimum readable-text contrast also required at the same time, no five-color palette can
-reach the same separation the other three modes reach; its own bar is set to what is
-achievable under both constraints together, not lowered to match the easier modes.
+- **Simulating the deficiency at paint time:** costs every frame and touches the whole renderer, for no better result.
+- **One colorblind-safe palette for all conditions:** more constrained and worse for any one of them.
 
-**Color is never the only cue.** Every meaningful color is already paired with a word, an
-icon, or a shape wherever it appears, and for total color blindness this becomes the primary
-way a user tells the five meanings apart, with the five brightness levels ordered consistently
-as a secondary cue.
+## Consequences and limits
 
-**The setting applies live**, without restarting the application, everywhere color is drawn:
-the standard interface and the code graph read the same chosen mode.
-
-## Consequences
-
-- Ordinary readable-text contrast requirements are checked for every mode, on every surface
-  color is drawn against, including a solid card background over the base color and a menu
-  background, not only the plain page.
-- A single shared palette safe under every form of color blindness at once was considered and
-  rejected: it would be more constrained than tuning one palette per condition, giving a worse
-  result for a user who knows their own condition.
-
-## Alternatives considered
-
-- **Simulate color vision deficiency at paint time, for every draw call.** Rejected: it would
-  touch every part of the renderer and add a cost to every single frame, for no better a
-  result than five colors chosen once, in advance, to survive the same simulation.
-- **One single "colorblind-safe" palette for every condition.** Rejected: a palette safe under
-  every condition at once is necessarily more constrained, and less well-suited to any one
-  condition, than a palette tuned specifically for it.
+The simulations are models. They are not a test with users who have these conditions.

@@ -9,16 +9,21 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+# Per-variant error codes for the local diagnostics file (decision 0069). No cycle: kgraf-diag
+# depends on neither this crate nor anything above it.
+kgraf-diag.workspace = true
 kgraf-core.workspace = true
 kgraf-provider.workspace = true
 async-trait.workspace = true
 reqwest.workspace = true
+kgraf-tls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+kgraf-tls = { workspace = true, features = ["test-support"] }
 wiremock.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

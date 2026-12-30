@@ -737,8 +737,8 @@ pub struct PendingQuestionView {
     pub question: String,
 }
 
-/// Who can answer a worker's question in time, which sets how long it waits
-///. It follows [`AskRouter`]'s rule for approval asks: a run the
+/// Who can answer a worker's question in time, which sets how long it waits.
+/// It follows [`AskRouter`]'s rule for approval asks: a run the
 /// box started is attended and waits [`DEFAULT_ASK_TIMEOUT`], as an approval
 /// ask in the box does; any other run (scheduled, or started from the CLI,
 /// where no box exists) is unattended and waits [`SCHEDULED_ASK_TIMEOUT`].

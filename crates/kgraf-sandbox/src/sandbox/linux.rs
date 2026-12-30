@@ -316,12 +316,10 @@ const HOME_READS: &[&str] = &[
 // checkout (`<root>/.kgraf/worktrees/<name>`), so cargo in the worktree
 // reads `<root>/Cargo.toml` and `<root>/.cargo/config.toml`; Landlock lets
 // it `stat` them but refuses the read, and cargo stops with "failed to read
-// `<root>/Cargo.toml`: Permission denied". Never above the limit: an earlier
-// version walked up to `/`, and a planted `/tmp/.cargo/config.toml` whose
-// `runner` then ran as the user inside every contract check forged a pass.
-// Rejected: letting the whole checkout be read (far more than cargo needs),
-// and stopping cargo's walk (its only stop is its internal
-// `__CARGO_TEST_ROOT`).
+// `<root>/Cargo.toml`: Permission denied". Never above the limit: a walk up to `/` would let a
+// planted `/tmp/.cargo/config.toml`, whose `runner` runs as the user inside every contract check,
+// forge a pass. Rejected: letting the whole checkout be read (far more than cargo needs), and
+// stopping cargo's walk (its only stop is its internal `__CARGO_TEST_ROOT`).
 use super::ANCESTOR_READS;
 
 /// Device files every build tool writes to.
@@ -1215,7 +1213,7 @@ mod tests {
     }
 
     /// The JVM and .NET package stores are readable; the credential files
-    /// beside them are not (decision 0084, amended 2026-10-06). An installed
+    /// beside them are not (decision 0084). An installed
     /// dependency tree in the checkout is readable and runnable through its
     /// grant, never writable, and a link inside it that points at a
     /// credential file is refused at its target. Fake fixtures under a temp
@@ -1522,10 +1520,9 @@ mod tests {
 
     /// The owner of an ancestor `.cargo` swaps `config`
     /// between a regular file and a link to a secret directory while
-    /// policies are built. The first version resolved the path three times
-    /// and granted the directory in under a second. Now it is opened once
-    /// without following links, so over three seconds of attempts the secret
-    /// is never read.
+    /// policies are built. Resolving the path three times lets the directory be granted in under a
+    /// second. It is opened once without following links, so over three seconds of attempts the
+    /// secret is never read.
     #[test]
     fn a_link_swapped_in_while_the_rules_are_built_grants_nothing() {
         use std::sync::atomic::{AtomicBool, Ordering};

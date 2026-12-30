@@ -3,8 +3,7 @@
 #
 # No Apple Developer ID exists yet, so signing is ad-hoc and notarization is wired but
 # inactive (fail loud: it prints that it is skipped, it never skips silently). This is
-# the local release path (see scripts/release-local.md, which this script implements
-# end to end for macOS).
+# the whole local release path for macOS.
 #
 # Usage:
 #   scripts/package-macos.sh            # build + sign (ad-hoc) + dmg + verify
@@ -15,7 +14,7 @@
 # KGRAF_NOTARY_PROFILE (a `xcrun notarytool store-credentials` keychain profile
 # name) or the trio KGRAF_APPLE_ID / KGRAF_APP_SPECIFIC_PASSWORD /
 # KGRAF_TEAM_ID. Without these, the script signs ad-hoc and prints, loudly, that
-# notarization was skipped -- it never skips in silence (SR "fail loud").
+# notarization was skipped -- it never skips in silence.
 
 set -euo pipefail
 
@@ -67,23 +66,21 @@ APP_NAME="kGraf"
 CLI_NAME="kgraf"
 SHELL_BIN="kgraf-app"
 # Reverse-DNS bundle id. No registered domain or Developer ID exists yet,
-# so this is a placeholder scoped to the repository owner's GitHub
-# handle; change it here (or via KGRAF_BUNDLE_ID) once a real one is assigned --
+# so this is a placeholder based on the repository's GitHub
+# account; change it here (or via KGRAF_BUNDLE_ID) once a real one is assigned --
 # Gatekeeper and TCC both key permission grants off this string, so changing it later
 # resets any such grants on machines that already ran an earlier build.
-# It was com.marceux-croix.haustoria before the rename (decision 0062), which did exactly
-# that once: TCC grants given to Haustoria.app are not carried over, and kGraf.app is a
-# new bundle beside an installed Haustoria.app, not a replacement for it. Nothing else
-# keys off the id: the app is not sandboxed (no container), keeps nothing in
-# NSUserDefaults, and its settings and logs move by name at first launch
-# (crates/kgraf-shell/src/app_dirs.rs).
+# Grants given to an app under the former id (decision 0062, Haustoria.app) are
+# not carried over, and kGraf.app installs beside it rather than replacing it.
+# Nothing else keys off the id: the app is not sandboxed (no container), keeps
+# nothing in NSUserDefaults, and moves its settings and logs by name at first
+# launch (crates/kgraf-shell/src/app_dirs.rs).
 BUNDLE_ID="${KGRAF_BUNDLE_ID:-com.marceux-croix.kgraf}"
 
-# Version comes from Cargo, not hand-maintained here (task requirement). Every
+# Version comes from Cargo, not hand-maintained here. Every
 # crate inherits `[workspace.package].version` from the root Cargo.toml, so
-# reading it there (rather than any one crate's Cargo.toml, which now says
-# `version.workspace = true`, not a literal) covers kgraf-shell,
-# kgraf-cli, and everything else in lockstep.
+# reading it there (rather than any one crate's Cargo.toml, which says `version.workspace = true`,
+# not a literal) covers kgraf-shell, kgraf-cli, and everything else in lockstep.
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
 if [[ -z "$VERSION" ]]; then
   echo "could not read [workspace.package].version from Cargo.toml" >&2
@@ -128,9 +125,9 @@ lipo -info "$APP_DIR/Contents/MacOS/$SHELL_BIN"
 lipo -info "$APP_DIR/Contents/Resources/bin/$CLI_NAME"
 
 echo "==> Building AppIcon.icns from the designed icon asset"
-# The iconset just copies the designed PNGs (crates/kgraf-shell/assets/app-icon/) to
+# The iconset just copies the designed PNGs (crates/kgraf-shell/assets/app-icon/macos/) to
 # the standard iconset names; no cargo build step or rasterizer is needed for this.
-ICON_DIR="$ROOT/crates/kgraf-shell/assets/app-icon"
+ICON_DIR="$ROOT/crates/kgraf-shell/assets/app-icon/macos"
 cp "$ICON_DIR/icon-16.png"   "$ICONSET_DIR/icon_16x16.png"
 cp "$ICON_DIR/icon-32.png"   "$ICONSET_DIR/icon_16x16@2x.png"
 cp "$ICON_DIR/icon-32.png"   "$ICONSET_DIR/icon_32x32.png"
@@ -190,12 +187,11 @@ PLIST
 # terminal user adds it by linking or exporting, e.g. after installing to /Applications:
 #   ln -s "/Applications/$APP_NAME.app/Contents/Resources/bin/$CLI_NAME" /usr/local/bin/$CLI_NAME
 # or: export PATH="/Applications/$APP_NAME.app/Contents/Resources/bin:$PATH"
-echo "==> CLI installed at Contents/Resources/bin/$CLI_NAME (see PATH note above and scripts/release-local.md)"
+echo "==> CLI installed at Contents/Resources/bin/$CLI_NAME (not on your PATH; link it from /usr/local/bin to use it in a terminal)"
 
-# LICENSE and THIRD_PARTY_NOTICES.md exist at the repository root but were never
-# actually copied into the bundle -- a user who only ever has the .app has no way to
-# see either. Copied before the bundle-level `codesign` below, so the ad-hoc signature
-# covers them like any other bundle resource.
+# The bundle carries LICENSE and THIRD_PARTY_NOTICES.md: a user who only has the .app has no other
+# way to read them. Copied before the bundle-level `codesign` below, so the ad-hoc signature covers
+# them like any other bundle resource.
 echo "==> Staging LICENSE and THIRD_PARTY_NOTICES.md into the bundle"
 if [[ ! -f "$ROOT/LICENSE" ]]; then
   echo "LICENSE is missing from the repository root" >&2

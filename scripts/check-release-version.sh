@@ -2,8 +2,7 @@
 # Asserts the workspace's Cargo version matches the latest git tag's numeric part
 # (MAJOR.MINOR.PATCH), so `kgraf --version`, the packaged bundles
 # (scripts/package-{macos,linux,windows}.sh, all of which read the same
-# [workspace.package].version) and the tag history never drift apart again the way
-# 0.1.0 vs v0.7.x did (see scripts/release-local.md's "Version alignment" section).
+# [workspace.package].version) and the tag history never drift apart.
 #
 # Not a `cargo test`: the version-tag relationship is a fact about this git checkout
 # (its tag history), not about the compiled crate, and a `cargo test` binary has no

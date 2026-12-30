@@ -21,7 +21,6 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use chrono::{DateTime, TimeZone, Utc};
 use kgraf_galaxy::{PlanNode, WorkState};
 use kgraf_graph::{GraphStore, RunSpend};
 use kgraf_orchestrator::{ScheduledRuns, TickEvent};
@@ -58,7 +57,7 @@ pub fn open(project: &Path) -> Result<Option<(GraphStore, Vec<Migration>)>, Shel
     }
     let graph = GraphStore::open_existing_for_facts(&path, project)
         .map_err(|e| config_err(&format!("cannot open {}", path.display()), &e))?;
-    let moved = node_store::migrate_legacy(&graph, Utc::now())
+    let moved = node_store::migrate_legacy(&graph, jiff::Timestamp::now())
         .map_err(|e| config_err("cannot move old schedules onto work nodes", &e))?;
     Ok(Some((graph, moved)))
 }
@@ -73,7 +72,7 @@ pub fn load_all(graph: &GraphStore) -> Result<Vec<node_store::NodeSchedule>, She
 /// history; the tray line and the log carry those. A deferral is recorded once per
 /// occurrence (its first), not once per tick while it waits; a deferred occurrence
 /// that starts is a start.
-fn run_record(event: &TickEvent) -> Option<(EventKind, &str, Option<DateTime<Utc>>, String)> {
+fn run_record(event: &TickEvent) -> Option<(EventKind, &str, Option<jiff::Timestamp>, String)> {
     Some(match event {
         TickEvent::Started {
             schedule_id,
@@ -178,7 +177,7 @@ fn run_record(event: &TickEvent) -> Option<(EventKind, &str, Option<DateTime<Utc
 pub fn records_of(
     events: &[TickEvent],
     spend: &dyn Fn(&str) -> Option<RunSpend>,
-    now: DateTime<Utc>,
+    now: jiff::Timestamp,
 ) -> Vec<OwnedRunRecord> {
     let mut out = Vec::new();
     for event in events {
@@ -417,7 +416,7 @@ const OUTCOME_EVENTS: [&str; 4] = ["started", "reclaimed", "completed", "failed"
 /// The failure card of one history row, when it is a failure: (key, words). The
 /// key names the row (`scheduled:<schedule>#<seq>`): each attempt, including a
 /// retry of the same occurrence, is its own row, so a dismissed failure never
-/// hides the next one (final check item 1).
+/// hides the next one.
 pub fn failure_of(event: &kgraf_graph::ScheduleEvent) -> Option<(String, String)> {
     if event.event != "failed" {
         return None;
@@ -439,7 +438,7 @@ pub fn failure_of(event: &kgraf_graph::ScheduleEvent) -> Option<(String, String)
 }
 
 /// Every schedule whose newest run outcome in the graph's durable history is a
-/// failure, one card each (final check item 5: a failure recorded while the app
+/// failure, one card each (a failure recorded while the app
 /// was closed shows on the next launch).
 pub fn failed_runs(graph: &GraphStore) -> Result<Vec<(String, String)>, ShellError> {
     let err = |e: kgraf_graph::GraphError| config_err("cannot read the schedules' history", &e);
@@ -482,8 +481,8 @@ pub(crate) fn cut(text: &str) -> String {
 }
 
 fn at_text(ms: i64) -> String {
-    match Utc.timestamp_millis_opt(ms).single() {
-        Some(t) => t.format("%Y-%m-%d %H:%M UTC").to_string(),
+    match kgraf_schedule::instant::from_millis(ms) {
+        Some(t) => t.strftime("%Y-%m-%d %H:%M UTC").to_string(),
         None => format!("at {ms} ms"),
     }
 }
@@ -632,8 +631,9 @@ mod tests {
         (dir, graph)
     }
 
-    fn due() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 9, 27, 3, 0, 0).unwrap()
+    fn due() -> jiff::Timestamp {
+        // 2026-09-27T03:00:00Z.
+        jiff::Timestamp::from_second(1_790_478_000).unwrap()
     }
 
     fn nightly(graph: &GraphStore) {
@@ -773,9 +773,8 @@ mod tests {
         );
     }
 
-    /// Acceptance item 3, with the claim table deciding: the reason
-    /// leads the label once, the state is the distinct disabled state, and the
-    /// failed run's detail (the same reason) is not repeated.
+    /// With the claim table deciding: the reason leads the label once, the state is the distinct
+    /// disabled state, and the failed run's detail (the same reason) is not repeated.
     #[test]
     fn a_disable_reason_from_the_claim_table_leads_the_node_label_once() {
         let (_dir, graph) = project();
@@ -917,7 +916,7 @@ mod tests {
         assert_eq!((report.written, report.rebuilt), (0, 0), "written once");
     }
 
-    fn claim(claims: &ScheduleStore, due: DateTime<Utc>) -> i64 {
+    fn claim(claims: &ScheduleStore, due: jiff::Timestamp) -> i64 {
         match claims
             .claim_occurrence(
                 "nightly",
@@ -933,7 +932,7 @@ mod tests {
         }
     }
 
-    /// Final check items 1 and 5: scheduled failures are read from the graph's
+    /// Scheduled failures are read from the graph's
     /// history, so they survive a restart (a fresh connection to the same
     /// file); each failed attempt has its own key; a later start supersedes a
     /// failure and a deferral of another occurrence does not.
@@ -943,7 +942,7 @@ mod tests {
         nightly(&graph);
         let mut recorder = HistoryRecorder::default();
         let no_spend = |_: &str| None;
-        let at = |m: i64| due() + chrono::Duration::minutes(m);
+        let at = |m: i64| due() + jiff::SignedDuration::from_mins(m);
         let rec = |kind, run: Option<&str>, detail: &str, m: i64| OwnedRunRecord {
             schedule_id: "nightly".into(),
             kind,
@@ -1011,7 +1010,7 @@ mod tests {
         }
     }
 
-    /// Verifier item 1: the claim table disabled the schedule and the history has
+    /// The claim table disabled the schedule and the history has
     /// no disable row at all. The node shows the disabled state with the claim
     /// table's reason; with `disabled_reasons` ignoring the claim table this fails.
     #[test]
@@ -1047,7 +1046,7 @@ mod tests {
         assert!(node.label.contains(&reason.to_string()), "{}", node.label);
     }
 
-    /// Verifier item 3: an outcome still waiting in the retry queue is written
+    /// An outcome still waiting in the retry queue is written
     /// from there, with its own error text, not rebuilt from the claim table.
     #[test]
     fn a_queued_outcome_wins_over_a_rebuilt_one() {
@@ -1088,7 +1087,7 @@ mod tests {
         assert_eq!(failed, ["the gate failed: tests red"]);
     }
 
-    /// Verifier item 4: past the cap, the oldest waiting rows are dropped and the
+    /// Past the cap, the oldest waiting rows are dropped and the
     /// count is reported as an error (the loop logs errors at error level).
     #[test]
     fn the_retry_queue_is_capped_and_says_how_many_it_dropped() {
@@ -1125,7 +1124,7 @@ mod tests {
         );
     }
 
-    /// Verifier item 5: a write pass stops at the first busy graph. Three waiting
+    /// A write pass stops at the first busy graph. Three waiting
     /// rows cost one busy timeout, not three, and all stay queued.
     #[test]
     fn a_busy_graph_stops_the_write_pass_at_the_first_row() {

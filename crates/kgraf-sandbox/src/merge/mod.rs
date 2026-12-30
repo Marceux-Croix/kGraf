@@ -62,7 +62,16 @@
 //!
 //! The API is synchronous, like the rest of this crate.
 
+mod already_merged;
 pub mod blob;
+
+/// This module's failpoints (`kgraf_core::failpoint`), scoped by attempt
+/// name, each passed once in [`MergeBack::merge_then`]:
+/// - `merge.ref_move.before`: the merge commit exists, the branch has not
+///   moved.
+/// - `merge.ref_move.after`: the branch moved; the attempt is not yet marked
+///   merged and its ref and worktree are not yet removed.
+pub const FAILPOINTS: &[&str] = &["merge.ref_move.before", "merge.ref_move.after"];
 mod generated;
 mod land;
 mod parse;
@@ -941,7 +950,7 @@ impl MergeBack {
     /// `conftest.py` a committed `.gitignore` hides, an install of the
     /// worker's own). Each can make a tool skip the build or the test of the
     /// committed sources and report a pass for work that fails (decision
-    /// 0084, amended 2026-10-06). After this the check sees the commit plus
+    /// 0084). After this the check sees the commit plus
     /// the dependency links kGraf makes again before it runs, as the gate
     /// sees a new worktree of the merged commit.
     ///
@@ -1120,6 +1129,11 @@ impl MergeBack {
 
         for _ in 0..CAS_RETRIES {
             let tip = self.integration_tip()?;
+            // Merged before, and the process stopped before it said so: the
+            // merge commit already made is the attempt's (`already_merged.rs`).
+            if let Some((merge_commit, before)) = self.merge_of(&tip, &commit)? {
+                return self.settle_merged(attempt, after, &commit, merge_commit, before);
+            }
             let computed = self.compute_merge(&tip, &commit)?;
             if !computed.is_clean() {
                 let conflict = Box::new(MergeConflict {
@@ -1155,6 +1169,7 @@ impl MergeBack {
                 ],
                 None,
             )?;
+            kgraf_core::failpoint::check("merge.ref_move.before", attempt.name())?;
             let moved = self.git.exec(
                 &Target::Repo,
                 &[],
@@ -1179,23 +1194,8 @@ impl MergeBack {
                     &moved,
                 ));
             }
-            attempt.advance(AttemptEvent::Merged {
-                merge_commit: merge_commit.clone(),
-            })?;
-            // Upstream `merge --delete`: the environment has served its
-            // purpose, unless the user keeps worktrees and their builds.
-            let retired = match after {
-                MergedWorktree::Remove => self.retire(attempt, Some(&commit)),
-                MergedWorktree::Keep => self.delete_attempt_ref(attempt, &commit),
-            };
-            retired.map_err(|source| MergeError::CleanupFailed {
-                merge_commit: merge_commit.clone(),
-                source: Box::new(source),
-            })?;
-            return Ok(MergeOutcome::Merged {
-                merge_commit,
-                integration_before: tip,
-            });
+            kgraf_core::failpoint::check("merge.ref_move.after", attempt.name())?;
+            return self.settle_merged(attempt, after, &commit, merge_commit, tip);
         }
         Err(MergeError::Contended {
             branch: self.branch.clone(),
@@ -1331,6 +1331,35 @@ impl MergeBack {
             Ok(outcome) => Ok((chosen, outcome.into())),
             Err(error) => Err(fail(error, vec![chosen])),
         }
+    }
+
+    /// Mark `attempt` merged as `merge_commit` (made on `before`), then clean
+    /// up as `after` says.
+    fn settle_merged(
+        &self,
+        attempt: &mut Attempt,
+        after: MergedWorktree,
+        commit: &str,
+        merge_commit: String,
+        before: String,
+    ) -> Result<MergeOutcome, MergeError> {
+        attempt.advance(AttemptEvent::Merged {
+            merge_commit: merge_commit.clone(),
+        })?;
+        // Upstream `merge --delete`: the environment has served its
+        // purpose, unless the user keeps worktrees and their builds.
+        let retired = match after {
+            MergedWorktree::Remove => self.retire(attempt, Some(commit)),
+            MergedWorktree::Keep => self.delete_attempt_ref(attempt, commit),
+        };
+        retired.map_err(|source| MergeError::CleanupFailed {
+            merge_commit: merge_commit.clone(),
+            source: Box::new(source),
+        })?;
+        Ok(MergeOutcome::Merged {
+            merge_commit,
+            integration_before: before,
+        })
     }
 
     /// Delete the attempt ref (only if it still names `commit`) and remove

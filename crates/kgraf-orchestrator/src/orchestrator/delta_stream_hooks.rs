@@ -458,24 +458,23 @@ impl RunLoop {
 
     /// Chain collapse over a change's adds, the started one left out: it is
     /// never absorbed, and its successors collapse among themselves with it
-    /// as external.
+    /// as external. Records name the adds as change `number` will (`d<n>.`,
+    /// `delta::prepare` rule 1).
     pub(super) async fn collapse_adds(
         &mut self,
         mut adds: Vec<ContractSpec>,
         streamed: Option<usize>,
         known: &BTreeSet<String>,
+        number: u32,
     ) -> Result<Vec<ContractSpec>, OrchestratorError> {
+        let prefix = crate::delta::change_prefix(number);
         let Some(k) = streamed.filter(|k| *k < adds.len()) else {
-            return self
-                .collapse_chains_with(adds, &BTreeSet::new(), known)
-                .await;
+            return self.collapse_chains_with(adds, known, &prefix).await;
         };
         let head = adds.remove(k);
         let mut external = known.clone();
         external.insert(head.id.clone());
-        let mut out = self
-            .collapse_chains_with(adds, &BTreeSet::new(), &external)
-            .await?;
+        let mut out = self.collapse_chains_with(adds, &external, &prefix).await?;
         // Back at its place in the answer: the adds' order is the planned
         // dispatch order when the user has pinned none, as on the off path.
         out.insert(k.min(out.len()), head);

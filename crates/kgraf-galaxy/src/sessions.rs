@@ -27,7 +27,7 @@
 //!   `connections.rs` already decides "over the soft limit" (its `Pacer`, a true
 //!   sliding 60 s window per sender and connection) and records it as the delivered
 //!   message's own `not_before_ms`, so this reads that fact back rather than tuning a
-//!   second, independent count of its own (2026-09-28). Drawn on the actor's
+//!   second, independent count of its own. Drawn on the actor's
 //!   existing state dot (STG-DRAW-7, `badges::ActorState::Paced`, `project_view.rs`) as
 //!   a gray ring (COL-5: a state, not a fault): never yellow, because yellow means
 //!   "needs your input" and feeds the project dot, hamburger and bell aggregates
@@ -44,6 +44,7 @@ use crate::project::{
     work_anchor,
 };
 use crate::scene::{EdgeInput, NodeInput, Population};
+use crate::session_holder::named_by_holder;
 
 /// Messages on a connection past which its edge draws at full intensity: a rendering
 /// choice only (0067's data model, "its intensity follows the message rate"), unrelated
@@ -145,6 +146,8 @@ impl ProjectModel {
         target: &mut impl SceneEdit,
         graph: &SessionGraph,
     ) -> Result<(), GalaxyError> {
+        let holders: Vec<&str> = self.agents().map(|(holder, _)| holder).collect();
+        let graph = &named_by_holder(graph, &holders);
         let by_id: HashMap<&str, &SessionFacts> =
             graph.nodes.iter().map(|s| (s.id.as_str(), s)).collect();
 
@@ -438,8 +441,7 @@ mod tests {
     }
 
     /// The badge follows `SessionGraph::paced` exactly: `kgraf-orchestrator`'s pacer
-    /// fact, not a message or connection count this crate would tune on its own
-    /// (2026-09-28).
+    /// fact, not a message or connection count this crate would tune on its own.
     #[test]
     fn a_paced_session_is_badged_and_an_unpaced_one_is_not() {
         let (mut m, mut scene) = empty();

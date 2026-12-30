@@ -44,6 +44,9 @@ kgraf-sandbox.workspace = true
 kgraf-secrets.workspace = true
 kgraf-session.workspace = true
 kgraf-tools.workspace = true
+# The run-start key exchange check: one handshake per hosted route's host with
+# the provider clients' own profile (decision 0103).
+kgraf-tls.workspace = true
 # The Terminal-Bench bridge: `AttemptAssembler::tbench_bridge_socket`.
 kgraf-tbench-bridge.workspace = true
 # The public API (`Error`, `NotReady`) is thiserror. `anyhow` is here only for
@@ -87,6 +90,8 @@ windows-sys = { version = "0.61.2", features = [
 libc = "0.2.185"
 
 [dev-dependencies]
+# `kgraf_core::failpoint::arm`: the land tests fault each persistence step.
+kgraf-core = { workspace = true, features = ["test-support"] }
 # Builds `mcp-echo-server` (kgraf-mcp-test-server) for the attempt-environment
 # tests, which talk to a real MCP server over stdio.
 escargot = "0.5"
@@ -94,3 +99,5 @@ escargot = "0.5"
 # `route_capacity_inputs` tests must not see another test's recorded
 # header observations in the process-wide registry (decision 0067).
 kgraf-provider = { workspace = true, features = ["test-support"] }
+# The loopback TLS server the run-start key exchange check is tested against.
+kgraf-tls = { workspace = true, features = ["test-support"] }

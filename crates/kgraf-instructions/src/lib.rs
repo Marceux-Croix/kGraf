@@ -55,6 +55,25 @@ pub enum InstructionsError {
     },
 }
 
+kgraf_diag::impl_diag_code!(InstructionsError, "kgraf-instructions", {
+    Io => "KG-1701",
+    Config => "KG-1702",
+});
+
+#[cfg(test)]
+mod diag_code_tests_instructions_error {
+    use super::*;
+
+    /// Every code the enum names is a glossary entry of this crate.
+    #[test]
+    fn every_instructions_error_code_is_a_glossary_entry_of_kgraf_instructions() {
+        assert_eq!(
+            kgraf_diag::unlisted_codes(InstructionsError::DIAG_CODES, "kgraf-instructions"),
+            Vec::<String>::new()
+        );
+    }
+}
+
 /// Where a file came from, relative to the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

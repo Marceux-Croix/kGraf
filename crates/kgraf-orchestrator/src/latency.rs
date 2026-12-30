@@ -433,13 +433,12 @@ impl LatencyEvent {
             == self.wall_us
     }
 
-    /// One short line: the kind, its budget id, the wall time and the split.
+    /// One short line: the kind, the wall time and the split.
     pub fn line(&self) -> String {
         let ms = |us: i64| format!("{:.1}", us as f64 / 1_000.0);
         let mut line = format!(
-            "latency {} ({}): {} ms = kgraf {} + model {} + tools {}",
+            "latency {}: {} ms = kgraf {} + model {} + tools {}",
             self.kind_name(),
-            self.kind.budget(),
             ms(self.wall_us),
             ms(self.kgraf_us),
             ms(self.model_us),
@@ -1023,7 +1022,7 @@ mod tests {
         assert!(e.sums());
         assert_eq!(
             e.line(),
-            "latency contract_merged (B10): 2.0 ms = kgraf 1.0 + model 1.0 + tools 0.0"
+            "latency contract_merged: 2.0 ms = kgraf 1.0 + model 1.0 + tools 0.0"
         );
         let json = serde_json::to_string(&e).expect("json");
         assert!(json.contains("\"kind\":\"contract_merged\""), "{json}");
@@ -1080,11 +1079,11 @@ mod tests {
         let lines = book.lines();
         assert_eq!(lines.len(), 2);
         assert!(
-            lines[0].starts_with("latency note_ack (B1): 9.0 ms"),
+            lines[0].starts_with("latency note_ack: 9.0 ms"),
             "{lines:?}"
         );
         assert!(
-            lines[1].starts_with("latency root_gate (B10a): 5.0 ms"),
+            lines[1].starts_with("latency root_gate: 5.0 ms"),
             "{lines:?}"
         );
     }

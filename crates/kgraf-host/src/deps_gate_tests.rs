@@ -420,7 +420,7 @@ async fn ready_dependencies_pass_without_asking() {
     assert!(!host.dependency_consents().path().exists());
 }
 
-// ---- installs of the other package managers (amended 2026-10-07) ---------
+// ---- installs of the other package managers  ---------
 
 /// An install runner that records each command and makes the install.
 #[derive(Default)]

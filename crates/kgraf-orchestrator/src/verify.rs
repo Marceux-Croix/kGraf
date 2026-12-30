@@ -70,7 +70,7 @@ pub trait Verifier: Send + Sync {
     /// open (`unmerged`, with the files each writes): their work may be
     /// missing from the attempt's tree. A verifier whose check needs that
     /// work may defer the check to the root gate for such an attempt, saying
-    /// so in the verdict (decision 0018, amended 2026-10-02 and 2026-10-10).
+    /// so in the verdict (decision 0018).
     /// The default ignores the list.
     async fn verify_among(
         &self,

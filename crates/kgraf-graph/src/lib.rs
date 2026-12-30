@@ -27,6 +27,7 @@
 
 pub mod chunk;
 pub mod cochange;
+mod cold_load;
 pub mod error;
 pub mod events;
 pub mod facts;
@@ -39,6 +40,7 @@ pub mod plan_mirror;
 pub mod presumed;
 pub mod query;
 pub mod rank;
+pub mod read_count;
 pub mod sessions;
 pub mod slice;
 pub mod snapshot;

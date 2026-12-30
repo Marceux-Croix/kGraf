@@ -15,8 +15,8 @@
 //! `.kgraf/worker.json` and the credential environment variables are read as
 //! the command reads them. The shell has no settings surface for routes yet, so the
 //! file is written by hand. With no file, or an invalid one, `configured()` fails
-//! with the reason, and `SchedulerLoop::tick` checks this *before* claiming anything
-//!, so nothing is claimed or disabled for a fact true of the whole process: it
+//! with the reason, and `SchedulerLoop::tick` checks this *before* claiming anything,
+//! so nothing is claimed or disabled for a fact true of the whole process: it
 //! reports `TickEvent::NotRunnable` every tick, and the tray line shows the reason
 //! (logged once per distinct reason). The file is read again on each check until
 //! it opens, so adding it needs no restart; a later change of its content
@@ -56,7 +56,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{TimeDelta, Utc};
 use kgraf_core::RunId;
 use kgraf_host::{Host, HostFactory, RunConfig};
 use kgraf_orchestrator::{
@@ -305,10 +304,7 @@ impl ProjectFactory {
         factories
             .iter()
             .flat_map(|f| f.host().take_notices())
-            .map(|n| {
-                n.plain_text()
-                    .map_or_else(|| format!("{n:?}"), str::to_owned)
-            })
+            .map(|n| n.sentence())
             .collect()
     }
 
@@ -658,6 +654,11 @@ pub struct ScheduleSummary {
 }
 
 impl ScheduleSummary {
+    /// The failure the summary shows instead of the schedule, if any.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     pub fn line(&self) -> String {
         if let Some(err) = &self.error {
             return format!("schedules: error - {err}");
@@ -732,7 +733,7 @@ impl ScheduleBoard {
     /// each attempt has its own and a dismissed one never hides the next. A later
     /// start or completion of the schedule supersedes it. Read from the graph each
     /// tick, so a failure recorded while the app was closed shows on the next
-    /// launch (final check item 5). The window shows each as a pinned card.
+    /// launch. The window shows each as a pinned card.
     pub fn failed_runs(&self) -> Vec<(String, String)> {
         self.failed
             .lock()
@@ -908,7 +909,7 @@ impl SchedulerHandle {
     }
 
     /// What [`Self::pause`] needs, to pause from another thread: a close waits
-    /// for a tick there, never on the UI thread (final check item 3).
+    /// for a tick there, never on the UI thread.
     pub fn pauser(&self) -> Pauser {
         Pauser {
             enabled: self.enabled.clone(),
@@ -1061,8 +1062,14 @@ async fn run_loop(
                 } else {
                     match ensure_state(&mut state, &state_dir, &claimant, &factory) {
                         Ok((active_loop, starter)) => {
-                            let tick =
-                                tick_once(active_loop, starter, &factory, &defs, Utc::now()).await;
+                            let tick = tick_once(
+                                active_loop,
+                                starter,
+                                &factory,
+                                &defs,
+                                jiff::Timestamp::now(),
+                            )
+                            .await;
                             update_failing(&mut failing, &defs, &tick.build_failures, &tick.events);
                             events = tick.events.clone();
                             tick_attention = Some(tick);
@@ -1076,7 +1083,7 @@ async fn run_loop(
                 //    lease renewals waiting.
                 let mut report = recorder.write(
                     &graph,
-                    schedule_store::records_of(&events, &spend, Utc::now()),
+                    schedule_store::records_of(&events, &spend, jiff::Timestamp::now()),
                 );
                 // 2. Read the claim table: the loop's own connection while it runs,
                 //    else the file on disk opened read-only when one exists (never
@@ -1138,7 +1145,7 @@ async fn run_loop(
     // lease - this instance may be the one restarting next, or another instance may
     // be running; either way there is no reason to make it wait.
     if let Some(st) = state.as_mut() {
-        let events = st.loop_.release_pending(Utc::now());
+        let events = st.loop_.release_pending(jiff::Timestamp::now());
         for event in &events {
             log::info!("scheduler shutdown: {event:?}");
         }
@@ -1148,7 +1155,7 @@ async fn run_loop(
             let spend = |run: &str| factory.run_spend(run);
             let report = recorder.record_tick(
                 &graph,
-                schedule_store::records_of(&events, &spend, Utc::now()),
+                schedule_store::records_of(&events, &spend, jiff::Timestamp::now()),
                 None,
                 &spend,
             );
@@ -1251,7 +1258,7 @@ async fn tick_once(
     starter: &ScheduledRuns,
     factory: &ProjectFactory,
     defs: &[ScheduleDefinition],
-    now: chrono::DateTime<Utc>,
+    now: jiff::Timestamp,
 ) -> Tick {
     starter.set_instructions(
         defs.iter()
@@ -1343,7 +1350,7 @@ fn ensure_state<'a>(
         let store = ScheduleStore::open(&state_dir.join("schedule.db"))
             .map_err(|e| format!("cannot open the claim table: {e}"))?;
         let starter = Arc::new(ScheduledRuns::new(factory.clone(), BTreeMap::new(), 1));
-        let on_time_window = TimeDelta::from_std(TICK_INTERVAL * 2)
+        let on_time_window = jiff::SignedDuration::try_from(TICK_INTERVAL * 2)
             .unwrap_or(kgraf_orchestrator::DEFAULT_ON_TIME_WINDOW);
         let store = Arc::new(Mutex::new(store));
         let loop_ = SchedulerLoop::new(store.clone(), starter.clone(), claimant.to_owned())
@@ -1362,8 +1369,8 @@ fn ensure_state<'a>(
 
 /// Builds this tick's `TrackedSchedule` list, and separately names every definition
 /// whose own `to_schedule()` failed (these must show as failing on the
-/// board, not just be logged and silently dropped from the tick - the previous
-/// version's caller never learned they existed).
+/// board, not just be logged and silently dropped from the tick - a caller would otherwise never
+/// learn they existed).
 fn track_schedules(
     defs: &[ScheduleDefinition],
 ) -> (Vec<TrackedSchedule>, std::collections::BTreeSet<String>) {
@@ -1591,8 +1598,8 @@ mod tests {
         std::fs::create_dir_all(&state_dir).expect("mkdir");
         let graph =
             kgraf_graph::GraphStore::open(&state_dir.join("graph.db"), &project).expect("graph");
-        let def =
-            ScheduleDefinition::one_shot("nightly", "do it", Utc::now(), "UTC").expect("valid");
+        let def = ScheduleDefinition::one_shot("nightly", "do it", jiff::Timestamp::now(), "UTC")
+            .expect("valid");
         graph
             .set_meta(
                 &kgraf_schedule::schedule_key(&def.id),
@@ -1702,7 +1709,7 @@ mod tests {
     fn a_failure_persists_in_the_failing_set_until_a_completion() {
         let def = ScheduleDefinition::recurring("s1", "x", "0 0 3 * * *", "UTC").unwrap();
         let mut failing = std::collections::BTreeSet::new();
-        let due = Utc::now();
+        let due = jiff::Timestamp::now();
         update_failing(
             &mut failing,
             std::slice::from_ref(&def),
@@ -1753,8 +1760,7 @@ mod tests {
     struct FakeModel {
         prompts: Mutex<Vec<&'static str>>,
         /// Set when a classification call's user text carries the literal
-        /// `ghp_` prefix (fix, 2026-09-28's scrubbing test): proof the
-        /// model read the recovered real text, not the scrubbed marker a
+        /// `ghp_` prefix: proof the model read the recovered real text, not the scrubbed marker a
         /// persisted copy would carry.
         saw_secret: Mutex<bool>,
     }
@@ -1966,20 +1972,20 @@ mod tests {
         let (_dir, root, factory, _model) = hosted_repo();
         let graph =
             kgraf_graph::GraphStore::open(&root.join(".kgraf/graph.db"), &root).expect("graph");
-        // `Utc::now()` has sub-millisecond digits; schedule instants are cut to
+        // `jiff::Timestamp::now()` has sub-millisecond digits; schedule instants are cut to
         // whole milliseconds, so the deferral is kept, not given up.
-        let now = Utc::now();
+        let now = jiff::Timestamp::now();
         let defs: Vec<ScheduleDefinition> = ["first", "second"]
             .iter()
             .map(|id| {
                 let mut def = ScheduleDefinition::one_shot(
                     *id,
                     "Create made.txt",
-                    now - TimeDelta::seconds(5),
+                    now - jiff::SignedDuration::from_secs(5),
                     "UTC",
                 )
                 .expect("valid");
-                def.created_at = now - TimeDelta::seconds(10);
+                def.created_at = now - jiff::SignedDuration::from_secs(10);
                 kgraf_schedule::node_store::add(
                     &graph,
                     &def,
@@ -2004,13 +2010,19 @@ mod tests {
             let mut seen = Vec::new();
             let deadline = std::time::Instant::now() + Duration::from_secs(180);
             while std::time::Instant::now() < deadline {
-                let events = tick_once(active_loop, starter, &factory, &defs, Utc::now())
-                    .await
-                    .events;
+                let events = tick_once(
+                    active_loop,
+                    starter,
+                    &factory,
+                    &defs,
+                    jiff::Timestamp::now(),
+                )
+                .await
+                .events;
                 let spend = |r: &str| factory.run_spend(r);
                 let report = recorder.record_tick(
                     &graph,
-                    schedule_store::records_of(&events, &spend, Utc::now()),
+                    schedule_store::records_of(&events, &spend, jiff::Timestamp::now()),
                     None,
                     &spend,
                 );
@@ -2082,15 +2094,15 @@ mod tests {
             let mut state = None;
             let (active_loop, starter) =
                 ensure_state(&mut state, &root.join(".kgraf"), "test", &factory).expect("state");
-            let now = Utc::now();
+            let now = jiff::Timestamp::now();
             let mut def = ScheduleDefinition::one_shot(
                 "nightly",
                 "Create made.txt",
-                now - TimeDelta::seconds(5),
+                now - jiff::SignedDuration::from_secs(5),
                 "UTC",
             )
             .expect("valid");
-            def.created_at = now - TimeDelta::seconds(10);
+            def.created_at = now - jiff::SignedDuration::from_secs(10);
             let mut seen = Vec::new();
             let deadline = std::time::Instant::now() + Duration::from_secs(90);
             while std::time::Instant::now() < deadline {
@@ -2099,7 +2111,7 @@ mod tests {
                     starter,
                     &factory,
                     std::slice::from_ref(&def),
-                    Utc::now(),
+                    jiff::Timestamp::now(),
                 )
                 .await
                 .events;
@@ -2169,13 +2181,13 @@ mod tests {
             &graph,
             &def,
             kgraf_schedule::NodeChoice::FromInstruction,
-            Utc::now(),
+            jiff::Timestamp::now(),
         )
         .expect("add");
         let spend = |r: &str| factory.run_spend(r);
         let report = schedule_store::HistoryRecorder::default().record_tick(
             &graph,
-            schedule_store::records_of(&events, &spend, Utc::now()),
+            schedule_store::records_of(&events, &spend, jiff::Timestamp::now()),
             None,
             &spend,
         );
@@ -2609,7 +2621,7 @@ mod tests {
         let starter = ScheduledRuns::new(factory.clone(), instructions, 1);
         let out = multi_thread().block_on(async {
             factory.configured().await.expect("configured");
-            kgraf_schedule::RunStarter::start_run(&starter, "nightly", Utc::now()).await
+            kgraf_schedule::RunStarter::start_run(&starter, "nightly", jiff::Timestamp::now()).await
         });
         assert!(
             matches!(
@@ -2807,7 +2819,7 @@ mod tests {
         model.absorb(host);
     }
 
-    /// Item 6: the box adapter on kgraf-host. `/run <instruction>` in the box
+    /// The box adapter on kgraf-host. `/run <instruction>` in the box
     /// starts a real run through the host (an in-process model behind the route's
     /// limiter and the host's ledger), the host's housekeeping runs when it ends,
     /// and the box's desk is the host's ask resolver.
@@ -3116,7 +3128,7 @@ mod tests {
         );
     }
 
-    /// Item 6: with no valid `.kgraf/run.json`, `/run` says exactly what is
+    /// With no valid `.kgraf/run.json`, `/run` says exactly what is
     /// missing, and starts nothing.
     #[test]
     fn without_run_json_the_box_says_exactly_what_is_missing() {

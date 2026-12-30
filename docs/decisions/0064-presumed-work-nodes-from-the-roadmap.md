@@ -1,59 +1,34 @@
-# Decision 0064: Presumed work nodes come from a project's own planning documents, and are adopted, never duplicated
+# Decision 0064: Open items in your planning documents appear on the graph
 
 **Status:** Accepted
-**Related:** decisions 0007, 0013, 0014, 0015, 0019, 0039, 0055
+**Related:** [decision 0007](0007-persistence-and-event-spine.md), [decision 0013](0013-document-corpus-seeds-the-graph.md), [decision 0014](0014-work-node-hierarchy-and-execution-control.md)
+
+## In short
+
+kGraf reads your roadmap and task files and shows their open items on the graph before you approve any work. Such an item is marked "presumed": it comes from a document, not from a plan you approved. When a real plan covers the same item, kGraf reuses it, so you never see it twice.
+
+Words used on this page:
+
+- A **work node** is an item of work shown on the graph.
+- To **dispatch** a task is to start a worker on it.
 
 ## Context
 
-A fresh project has no work nodes until a plan is approved and dispatched. Until then, the
-graph shows nothing about what the project's own roadmap or task list says remains to be
-done. A user opening an unfamiliar project has no way to see, at a glance, what is in flight
-or still open, without reading the documents by hand.
+A fresh project has no work nodes until a plan is dispatched, so you cannot see at a glance what your own documents say remains.
 
 ## Decision
 
-A presumed work node is an ordinary work node plus a provenance record. It stands for work a
-project's own documents describe, before any of it is approved or built. The provenance
-record keeps, per node: the source document, the section (a heading, a table row, a task),
-how it was parsed, when it was first written, and what real work later adopted it. No status
-is stored on the node itself.
+- **Sources.** Markdown files named ROADMAP, TODO, PLAN, MILESTONES, BACKLOG or TASKS, in the project root or `docs/`. `kgraf index` reads them on every run, and the desktop app reads them when it opens a project. A fixed-rule parser reads status tables and task lists; a model reads plans written as prose. Only regular files up to 4 MiB are read, and a cited path is never followed through a link out of the project.
+- **A node and its origin.** It records source document, section, how it was parsed, when it first appeared and what adopted it. It stores no status.
+- **Status is derived** on each read from what the document claims and whether the files and symbols it names exist. Disagreement (marked done but the file is missing, or not started but the code exists) is shown. This checks a claim against the code; it runs no tests. A damaged record shows as unknown and is not counted as remaining work. A cited path counts as missing only if it plausibly belongs to this project.
+- **Re-reading is safe to repeat.** Identity comes from the document's structure. An entry that disappears is marked gone, not deleted, and returns under the same identity. A plan item that matches a presumed node adopts it, so one piece of work is never drawn twice.
 
-The state shown is derived each time the graph is read, from two facts: what the document
-claims (a status word, or a checked task box) and whether the files and symbols the entry
-names exist in the codebase. A presumed node marked "done" whose named file is missing, or
-marked "not started" when the code already exists, shows that disagreement on the node. This
-is a claim read against the code, never a verification: it does not run tests. A node whose stored record is damaged shows an unknown state and is not counted as remaining work.
+## Options rejected
 
-`kgraf index` reads a project's planning documents (files named ROADMAP, TODO, PLAN,
-MILESTONES, BACKLOG or TASKS, in Markdown, in the project root or its `docs/` folder) into
-presumed nodes on every run by default. Opening a project in the desktop app does the same
-read at its own startup. A deterministic parser reads status tables and task lists first; a
-model reads a plan written as prose, since a parser cannot.
+- **A stored status column:** it would drift from the real state.
+- **A model reading every document on every run:** costs a call each time and is unstable.
+- **Deleting entries a document drops:** editing a document does not make work vanish.
 
-Re-reads are idempotent. A node's identity comes from the document's own structure (a table
-row's key, a heading path, a task's text), so a document that has not changed writes nothing
-new. An entry the document no longer lists is marked gone, not deleted, and returns under the
-same identity if it reappears. When a real, approved plan is seeded, each of its items adopts
-the presumed node it stands for: the node keeps its identity and its history, and the graph
-never draws two nodes for the same underlying work.
+## Consequences and limits
 
-## Consequences
-
-- A project with no planning document gets a stated notice, not an error.
-- A code path or symbol a document cites counts as missing only when it plausibly belongs to
-  this project, so a document that mentions another project's files is not misread as
-  unfinished work.
-- Only a regular file up to 4 MiB is read, and a cited path is never followed through a link
-  leaving the project root.
-- The desktop application only reads an already-indexed project; it never creates or rebuilds
-  one on its own.
-
-## Alternatives considered
-
-- **A stored status column on the work node.** Rejected: status is a document's claim, not
-  the project's actual state, and storing it would let the two drift apart silently.
-- **A model reading of every project on every run.** Rejected as the default: it costs a model
-  call on every startup and its results are not stable across repeated reads. Kept only for a
-  plan written as prose, where a parser has nothing to read.
-- **Deleting an entry a document no longer lists.** Rejected: work does not vanish because a
-  document was edited; it is marked gone and can return.
+A project with no planning document gets a notice, not an error. The desktop app only reads an already indexed project; it does not create or rebuild one.

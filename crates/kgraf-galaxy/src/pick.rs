@@ -1,6 +1,6 @@
 //! CPU picking in screen space.
 //!
-//! Written, not reused. The roadmap names `rstar` for picking; a 3D R-tree answers
+//! Written, not reused. `rstar` is not used for picking: a 3D R-tree answers
 //! nearest-in-world, but a click asks nearest-on-screen under a perspective camera,
 //! which changes with every camera move. A linear projection pass runs only on click
 //! and measured 0.25 ms at 100,000 nodes on an M4 Max (`benches/frame.rs`, `pick`), so
@@ -20,7 +20,7 @@ pub const MIN_CORE_PX: f32 = 1.5;
 pub const PICK_SLOP_PX: f32 = 6.0;
 /// A proxy ring's inner radius, in core radii: the shader draws nothing inside it
 /// (`points.wgsl` `RING_INNER`), so the hollow has no pick area either and a node seen
-/// through it is picked, not the ring (2026-09-27).
+/// through it is picked, not the ring.
 pub const RING_INNER: f32 = 0.62;
 
 /// Whether `inst` is a proxy ring (shape 4, `scene::Population::shape`).

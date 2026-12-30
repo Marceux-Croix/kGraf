@@ -2,19 +2,17 @@
 # Cross-builds kgraf-app.exe and kgraf.exe for x86_64-pc-windows-msvc with
 # cargo-xwin, from macOS (or Linux), and packages them.
 #
-# No Windows machine is available here, so this is the only Windows build path.
-# Nothing here runs on Windows -- see "WHAT CANNOT BE VERIFIED HERE" below and
-# scripts/release-local.md's matching section for the checks that still must run
-# on a real Windows machine before Windows support is claimed as working, not
-# just "compiles and packages".
+# This is a cross-build. Nothing here runs on Windows -- see "CHECK THIS BUILD ON A REAL
+# WINDOWS MACHINE" below for the checks to run there. A build that compiles and packages is not yet
+# known to work.
 #
 # Usage:
 #   scripts/package-windows.sh              # build + verify + msi (or zip fallback)
 #   scripts/package-windows.sh --skip-msi    # build + verify, zip only (skips wixl)
 #
 # What this script does NOT do: run either .exe (Wine is not installed and is not a
-# substitute for real Windows -- SR "fail loud" means this script says plainly what
-# it checked and what it could not, rather than let a Wine run stand in for one).
+# substitute for real Windows, so this script says plainly what it checked and what it could not,
+# rather than let a Wine run stand in for one).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -39,12 +37,11 @@ APP_NAME="kGraf"
 # A pinned cargo-xwin plus pinned XWIN_* versions means a rebuild next month links
 # against the exact same MSVC CRT/SDK bytes as this one, rather than whatever Microsoft
 # currently publishes as "latest" in xwin's manifest -- important for reproducing a bug
-# report against a specific shipped installer. Versions below were resolved by this
-# script's own run on 2026-09-26 (Apple M4 Max host): `cargo-xwin --xwin-version 17`
-# (the default major) currently resolves to SDK 10.0.26100 and CRT 14.44.17.14; those
-# concrete numbers are pinned explicitly below rather than left to XWIN_VERSION=17
-# alone, so a manifest update on Microsoft's side cannot silently change what this
-# script downloads.
+# report against a specific shipped installer. Versions below were resolved by running this script
+# (Apple M4 Max host): `cargo-xwin --xwin-version 17` (the default major) currently resolves to SDK
+# 10.0.26100 and CRT 14.44.17.14; those concrete numbers are pinned explicitly below rather than
+# left to XWIN_VERSION=17 alone, so a manifest update on Microsoft's side cannot silently change
+# what this script downloads.
 CARGO_XWIN_VERSION="0.23.1"
 export XWIN_VERSION="17"
 export XWIN_SDK_VERSION="10.0.26100"
@@ -62,7 +59,7 @@ echo "    download does. Running this script is the acceptance."
 
 # Version comes from Cargo, not hand-maintained here (same rule as scripts/package-macos.sh
 # and scripts/package-linux.sh). Every crate inherits `[workspace.package].version`
-# from the root Cargo.toml (each crate's own Cargo.toml now says
+# from the root Cargo.toml (each crate's own Cargo.toml says
 # `version.workspace = true`, not a literal), so kgraf-shell and kgraf-cli
 # stay in lockstep by construction; read it there.
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
@@ -167,14 +164,13 @@ done
 # --- verify: PE format, and the GUI/console subsystem each binary must carry ------------
 # file(1) reads the PE header's Subsystem field, no execution needed: it reports
 # "(GUI)" for IMAGE_SUBSYSTEM_WINDOWS_GUI and "(console)" for
-# IMAGE_SUBSYSTEM_WINDOWS_CUI. kgraf-app.exe MUST be "(GUI)" -- a coordinator
-# review caught it building "(console)" (crates/kgraf-shell/src/bin/kgraf-app.rs
-# lacked `windows_subsystem = "windows"`), which on Windows means a console window
-# flashes up beside the shell's own window on every launch; this crate's
-# `crates/kgraf-shell/src/diag.rs` module keeps --probe/--measure output reachable
-# despite the fix (reattaching the launching console for a diagnostic invocation only,
-# or a rotated, size-capped log file otherwise -- see its module doc). kgraf.exe
-# is the CLI and MUST stay "(console)": that IS its UI.
+# IMAGE_SUBSYSTEM_WINDOWS_CUI. kgraf-app.exe MUST be "(GUI)": without `windows_subsystem =
+# "windows"` in crates/kgraf-shell/src/bin/kgraf-app.rs it builds as "(console)", which on Windows
+# means a console window flashes up beside the shell's own window on every launch; this crate's
+# `crates/kgraf-shell/src/diag.rs` module keeps --probe/--measure output reachable although it is a
+# GUI program (reattaching the launching console for a diagnostic invocation only, or a rotated,
+# size-capped log file otherwise -- see its module doc). kgraf.exe is the CLI and MUST stay
+# "(console)": that IS its UI.
 echo "==> file(1) on each executable (expect PE32+ x86-64, MS Windows; kgraf.exe and kgraf-sandbox-runner.exe console, kgraf-app.exe GUI)"
 for exe in "$CLI_EXE" "$APP_EXE" "$RUNNER_EXE"; do
   desc="$(file -b "$exe")"
@@ -322,7 +318,7 @@ MSI_PATH="$DIST_DIR/$APP_NAME-$VERSION-windows-x86_64.msi"
 # implementation of the WiX XML schema that runs natively on macOS and Linux and
 # produces a genuine MSI (Composite Document File / CFBF format) -- verified below with
 # `file`(1) and `msiinfo`, not merely "wixl exited 0". See docs/decisions/0061 for the
-# full comparison against the originally planned cargo-dist/cargo-packager path.
+# full comparison with the cargo-dist and cargo-packager paths.
 if [[ "$SKIP_MSI" -eq 1 ]]; then
   echo "==> --skip-msi: building the zip only"
   HAVE_WIXL=0
@@ -338,58 +334,43 @@ if [[ "$HAVE_WIXL" -eq 1 ]]; then
   echo "==> Building the x64 MSI with wixl"
   WXS_PATH="$STAGE_DIR/kgraf.wxs"
   # UpgradeCode and every Component's Guid are fixed UUIDs, each generated with
-  # python3's `uuid.uuid4()` (the LicenseFile/NoticesFile GUIDs in an earlier version
-  # of this script were hand-typed rather than actually generated, and are now real
-  # `uuid4()` output like the rest), recorded here, that MUST NOT change between
-  # releases: WiX's major-upgrade detection keys off UpgradeCode, and a Component's
-  # identity (for repair/uninstall) keys off its own Guid. Regenerating them on every
-  # run, or on the next release, would make every future installer unable to
-  # recognize or upgrade this one. ShortcutComponent's Guid was deliberately
-  # regenerated once already: its key-path registry value
-  # moved from HKCU to HKLM, which changes what the component actually represents; a
-  # new Guid was the correct response to that, not the previous Guid kept
-  # unchanged -- nothing had shipped yet under the old one, so nothing needed the old
-  # identity preserved.
+  # python3's `uuid.uuid4()` recorded here, that MUST NOT change between releases: WiX's
+  # major-upgrade detection keys off UpgradeCode, and a Component's identity (for repair/uninstall)
+  # keys off its own Guid. Regenerating them on every run, or on the next release, would make every
+  # future installer unable to recognize or upgrade this one. A component whose key path changes
+  # needs a new Guid.
   #
-  # Decision 0062 (rename to kGraf, 2026-09-27): UpgradeCode is KEPT, so installing
+  # Decision 0062 (rename to kGraf): UpgradeCode is KEPT, so installing
   # kGraf is a major upgrade of an installed Haustoria: MajorUpgrade removes the old
   # product (its `Program Files\Haustoria` folder, its PATH entry -- the `=-*PATH` row
   # it was built with removes it on uninstall -- its Start Menu folder and its
-  # HKLM\Software\Haustoria value) and installs this one. Every Component Guid was
-  # regenerated (python3 `uuid.uuid4()`) at the rename: each component's key path
-  # changed (new file names, new install folder, new registry key), and Windows
-  # Installer's component rules tie a Guid to one key path for life. The new Guids are
-  # fixed from here on, under the same rule as above.
+  # HKLM\Software\Haustoria value) and installs this one. No Component Guid is shared with
+  # Haustoria: each component's key path differs (file names, install folder, registry key), and
+  # Windows Installer's component rules tie a Guid to one key path for life.
   #
-  # C2: `wixl -a x64` (below) is what actually makes this an x64 package (Template
+  # `wixl -a x64` (below) is what actually makes this an x64 package (Template
   # x64;1033 in the summary info, msidbComponentAttributes64bit (256) set on every
-  # per-machine Component) -- an earlier version of this script omitted `-a x64` and
-  # produced a 32-bit-tagged MSI. N5: this was never actually installed on Windows
-  # (no Windows machine here); the honest claim is that a 32-bit-tagged MSI would
-  # likely have installed the CLI/shell into `Program Files (x86)` on a 64-bit
-  # Windows machine, not that it was observed doing so.
+  # per-machine Component) -- omitting `-a x64` produces a 32-bit-tagged MSI, which would likely
+  # install into `Program Files (x86)` on 64-bit Windows (not observed: nothing here installs the
+  # MSI).
   #
-  # H1/N1: the Environment element in CliExe adds INSTALLFOLDER to the machine PATH
+  # The Environment element in CliExe adds INSTALLFOLDER to the machine PATH
   # (System="yes": HKLM, so every user gets it, matching the per-machine InstallScope
   # above; Part="last"/Action="set": an append, not an overwrite, of the existing
   # PATH). Permanent="yes" here -- NOT "no" -- because `wixl` reverses WiX's own
-  # documented meaning of this attribute: verified empirically (this script's own
-  # comment is not enough to trust blindly -- see scripts/release-local.md's bug
-  # report text for msitools), `wixl -a x64` compiling `Permanent="yes"` emits an
+  # documented meaning of this attribute: measured on its output, `wixl -a x64` compiling `Permanent="yes"` emits an
   # Environment table row of `=-*PATH` (the "remove this value on uninstall" marker),
-  # while `Permanent="no"` emits `=*PATH` (append, never removed). A first version of
-  # this script used `Permanent="no"` -- the WiX-documented spelling for "not
-  # permanent, so remove on uninstall" -- and got the opposite of what it asked for:
-  # the PATH entry would have survived every uninstall. `scripts/package-windows.sh`
-  # asserts the `=-*PATH` row below so a future `wixl` release fixing this reversal
-  # (or an accidental revert of this comment) fails the build instead of silently
-  # shipping the bug again.
+  # while `Permanent="no"` emits `=*PATH` (append, never removed). So `Permanent="no"`, the
+  # WiX-documented spelling for "not permanent, so remove on uninstall", would leave the PATH entry
+  # behind after every uninstall. `scripts/package-windows.sh` asserts the `=-*PATH` row below so a
+  # future `wixl` release fixing this reversal (or an accidental change here) fails the build
+  # instead of silently shipping a wrong row.
   #
   # MajorUpgrade AllowSameVersionUpgrades="yes" -- rerunning the installer for the
   # exact version already present repairs/reinstalls instead of refusing with "a later
   # version is already installed" (WiX's default compares strictly greater-than
-  # otherwise), which matters for this project's own iterative packaging runs during
-  # development, not just an end user's upgrade path.
+  # otherwise), which matters for repeated packaging runs during development, not just an end user's
+  # upgrade path.
   #
   # the Start Menu shortcut's key path is now a real, separate HKLM registry value
   # in the ShortcutComponent itself (Root="HKLM", matching InstallScope="perMachine" --
@@ -465,7 +446,7 @@ WXSEOF
       ;;
   esac
 
-  # C2: Template x64 in the summary info is the MSI-level marker of a 64-bit package.
+  # Template x64 in the summary info is the MSI-level marker of a 64-bit package.
   SUMMARY="$(msiinfo suminfo "$MSI_PATH")"
   echo "$SUMMARY" | grep "^Template:"
   if ! echo "$SUMMARY" | grep -q "^Template: x64;1033$"; then
@@ -483,7 +464,7 @@ WXSEOF
     }
   done
 
-  # C2: component attribute bit 0x100 (256) is msidbComponentAttributes64bit; every
+  # Component attribute bit 0x100 (256) is msidbComponentAttributes64bit; every
   # per-machine file component set Win64="yes" above must carry it (the registry-
   # keypath shortcut component's own attributes additionally carry the
   # msidbComponentAttributesRegistryKeyPath bit, so its total is 256+4=260, not 256
@@ -501,12 +482,12 @@ WXSEOF
     fi
   done <<<"$COMPONENT_TABLE"
 
-  # H1/N1: the Environment table row PATH modification. `=-*PATH`, not `=*PATH`: the
+  # The Environment table row PATH modification. `=-*PATH`, not `=*PATH`: the
   # leading `-` is WiX's own on-disk marker for "remove this value on uninstall",
   # which is what the `.wxs` above's `Permanent="yes"` (wixl's reversed spelling of
   # "not permanent") must produce -- see this file's `.wxs`-generation comment above
   # for the full explanation. `=*PATH` (no `-`) would mean the entry survives an
-  # uninstall, the opposite of N1's fix.
+  # uninstall.
   echo "-- Environment table (expect one PATH row on CliExe, marked removable on uninstall) --"
   ENV_TABLE="$(msiinfo export "$MSI_PATH" Environment)"
   echo "$ENV_TABLE"
@@ -545,11 +526,9 @@ fi
 echo "==> Building the zip (always, so there is at least one Windows artifact even without wixl)"
 rm -f "$ZIP_PATH"
 SOURCE_DATE_EPOCH="$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || date +%s)"
-# `date -r EPOCH` is BSD/macOS syntax; `date -d @EPOCH` is GNU/Linux syntax. An
-# earlier version of this script only tried the BSD form and swallowed a failure with
-# `|| true`, so on a GNU host the zip would have silently stopped being reproducible
-# instead of failing -- exactly the silent-degradation SR "fail loud" exists to catch.
-# Both are tried; if neither formats the timestamp, this is now a hard error, not a
+# `date -r EPOCH` is BSD/macOS syntax; `date -d @EPOCH` is GNU/Linux syntax. Trying only the BSD
+# form and swallowing a failure with `|| true` would leave the zip silently non-reproducible on a
+# GNU host. Both are tried; if neither formats the timestamp, this is a hard error, not a
 # quietly-skipped step.
 if TOUCH_STAMP="$(date -r "$SOURCE_DATE_EPOCH" +%Y%m%d%H%M.%S 2>/dev/null)" && [[ -n "$TOUCH_STAMP" ]]; then
   :
@@ -571,8 +550,8 @@ echo "$ZIP_LISTING"
 # Captured into a variable first, not `unzip -l ... | grep -q ...` directly: under
 # `set -o pipefail` (this script's own shebang line), `grep -q`'s early exit on a
 # match can SIGPIPE `unzip` before it finishes writing, and pipefail then reports the
-# whole pipeline as failed on `unzip`'s SIGPIPE exit status even though `grep` found
-# the match -- a real, reproducible flake this exact pattern hit during this task.
+# whole pipeline as failed on `unzip`'s SIGPIPE exit status even though `grep` found the match,
+# which makes the check flaky.
 for f in kgraf.exe kgraf-app.exe LICENSE.txt THIRD_PARTY_NOTICES.md; do
   echo "$ZIP_LISTING" | grep -q " $f\$" || {
     echo "zip is missing $f" >&2
@@ -594,35 +573,21 @@ if [[ "$HAVE_WIXL" -eq 1 ]]; then
 fi
 cat <<'NOTE'
 
-==> WHAT CANNOT BE VERIFIED HERE (no Windows machine, no GitHub Actions minutes):
-    this script never runs either .exe -- nothing on this macOS host executes Windows
-    binaries (Wine is not installed and would not be a substitute for real Windows
-    even if it were: SR "fail loud" over a result that only looks like a pass). The
-    owner must, on a real Windows 10+ machine, with Rust, the MSVC Build Tools (or full
-    Visual Studio) and git all installed (the sandbox test below builds real code and
-    needs a real linker, not just a runtime):
-      1. Install (msiexec /i on the .msi, or unzip the .zip) and launch, from a
-         terminal, `start /wait kgraf-app --probe` (plain `kgraf-app --probe`
-         does not reliably wait for or capture a GUI-subsystem child's output/exit code
-         from cmd.exe -- see crates/kgraf-shell/src/bin/kgraf-app.rs's module
-         doc). This reports the graphics adapter and, per decision 0054, must say
-         plainly if it fell back to WARP (software rendering) rather than silently
-         rendering on the CPU.
-      2. Run kgraf.exe --help and confirm the icon/version info show correctly in
-         Explorer's file Properties dialog and (for the .msi path) in Add/Remove
-         Programs.
-      3. Run the sandbox's escape-attempt suite for real, single-threaded, as a normal
-         (non-elevated) user:
+==> CHECK THIS BUILD ON A REAL WINDOWS MACHINE:
+    this script never runs either .exe, because nothing on a macOS host runs Windows
+    binaries. Use Windows 10 or later with Rust, the MSVC Build Tools (or full Visual
+    Studio) and git installed. The sandbox test below builds real code, so it needs a
+    real linker.
+      1. Install (msiexec /i on the .msi, or unzip the .zip) and run this from a
+         terminal: `start /wait kgraf-app --probe`. Plain `kgraf-app --probe` does not
+         reliably wait for a windowed program or show its output (see the module doc of
+         crates/kgraf-shell/src/bin/kgraf-app.rs). The probe reports the graphics
+         adapter. If it fell back to WARP (software rendering), it must say so.
+      2. Run kgraf.exe --help. Check that the icon and version show in the file's
+         Properties dialog and, for the .msi, in Add/Remove Programs.
+      3. Run the sandbox escape tests, one at a time, as a normal (non-elevated) user:
            cargo test -p kgraf-sandbox --test escape_windows -- --test-threads=1
-         crates/kgraf-sandbox/tests/escape_windows.rs is compile-checked only on
-         this host (`#![cfg(windows)]`); it has 31 #[test] functions, of which
-         `probe_entry` is the in-process probe helper the other 30 spawn as a child, not
-         itself an escape scenario -- so this is 30 escape-attempt tests, not previously
-         run on real Windows. Three specific behaviors the sandboxing evidence already
-         flags as unverified are called out in that file's own header comment.
-    Also unsigned: neither .exe nor the .msi is code-signed (no Windows code-signing
-    certificate exists yet, same gap as macOS's ad-hoc-only signing). Expect a
-    SmartScreen "Windows protected your PC" prompt and a Mark-of-the-Web warning on
-    anything downloaded through a browser; this is PARTIAL, not fixed, until a
-    certificate exists.
+         On macOS these tests are only compiled, never run.
+    Neither .exe nor the .msi is code-signed. Expect a SmartScreen "Windows protected
+    your PC" prompt and a Mark-of-the-Web warning on a file downloaded with a browser.
 NOTE

@@ -1,6 +1,5 @@
-//! Decision 0078 amendment (2026-10-06, second): how a statement names a
-//! symbol. A recorded handshake held on `symbol_unprovided` for a symbol its
-//! provider named in a list ("`` `vectorops` `` (a Python package) and
+//! Decision 0078: how a statement names a symbol. A recorded handshake held on `symbol_unprovided`
+//! for a symbol its provider named in a list ("`` `vectorops` `` (a Python package) and
 //! `` `dotproduct` ``"), written in double-backtick code spans. The record is
 //! replayed verbatim; each relaxation has a REAL companion proving a true
 //! finding still holds. The Python, JavaScript and Ruby spellings of a name

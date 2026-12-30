@@ -109,7 +109,7 @@ pub struct FeedOptions {
     /// rebuild, and the set is the feed's only growing state.
     pub reload_above: usize,
     /// An index-pass marker older than this is treated as left by a crashed pass.
-    /// A full index of 133,824 nodes took 38 s (2026-09-26), so 120 s.
+    /// A full index of 133,824 nodes took 38 s, so 120 s.
     pub max_index_wait: Duration,
 }
 

@@ -129,6 +129,31 @@ pub enum DecideError {
     Accounting(#[from] kgraf_provider::LedgerError),
 }
 
+kgraf_diag::impl_diag_code!(DecideError, "kgraf-decide", {
+    Unreachable => "KG-1501",
+    Decode => "KG-1502",
+    OutsideAnswerSpace => "KG-1503",
+    AnswerCountMismatch => "KG-1504",
+    DuplicateQuestionId => "KG-1505",
+    MissingAnswer => "KG-1506",
+    StateTooLarge => "KG-1507",
+    Accounting => "KG-1508",
+});
+
+#[cfg(test)]
+mod diag_code_tests_decide_error {
+    use super::*;
+
+    /// Every code the enum names is a glossary entry of this crate.
+    #[test]
+    fn every_decide_error_code_is_a_glossary_entry_of_kgraf_decide() {
+        assert_eq!(
+            kgraf_diag::unlisted_codes(DecideError::DIAG_CODES, "kgraf-decide"),
+            Vec::<String>::new()
+        );
+    }
+}
+
 /// Something that answers typed questions about state.
 #[async_trait::async_trait]
 pub trait Decider: Send + Sync {

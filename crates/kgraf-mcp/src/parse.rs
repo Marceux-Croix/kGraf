@@ -379,7 +379,7 @@ mod tests {
 
     /// Capping a resource's body must never eat the metadata
     /// lines that follow it. A body sized to land exactly at the cap, with metadata
-    /// after it, used to lose the metadata to the single combined-string cap.
+    /// after it, must not lose the metadata to a single combined-string cap.
     #[test]
     fn a_long_resource_body_is_capped_without_losing_its_metadata() {
         let text = "y".repeat(MAX_TEXT_PART_CHARS + 1_000);

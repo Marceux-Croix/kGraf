@@ -46,16 +46,3 @@ pub(crate) fn announce(
     }
     sentences
 }
-
-impl Notice {
-    /// The plain sentence the desktop shows for a notice made here, or `None`
-    /// for any other notice.
-    pub fn plain_text(&self) -> Option<&str> {
-        match self {
-            Notice::VerifyVacuous(s) | Notice::CapsIgnored(s) | Notice::LocalPriorityOff(s) => {
-                Some(s)
-            }
-            _ => None,
-        }
-    }
-}

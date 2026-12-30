@@ -44,6 +44,13 @@ pub struct RunConfig {
     /// route's like any other.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_routes: Vec<String>,
+    /// Decision points that consult a decider, as `point=route:model`
+    /// (`--consult`, decision 0102). The route must be a typed-decision
+    /// route in `model_routes`. The decider is asked beside the existing
+    /// path and its answer is recorded, never acted on. Empty: nothing is
+    /// consulted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consult: Vec<String>,
     /// The JSON price table (`--prices`). Relative paths in a loaded file are
     /// resolved against the file's directory.
     pub prices: PathBuf,
@@ -180,8 +187,8 @@ pub struct RunConfig {
     #[serde(default = "defaults::interface_review")]
     pub interface_review: bool,
     /// Make each straight chain of a plan one contract when its steps run on
-    /// one route and one worker can carry it (decision 0014, amendment of
-    /// 2026-10-14; `--no-collapse-chains` turns it off). **On by default.**
+    /// one route and one worker can carry it (decision 0014; `--no-collapse-chains` turns it off).
+    /// **On by default.**
     #[serde(default = "defaults::collapse_chains")]
     pub collapse_chains: bool,
     /// Start the contracts whose gate has nothing to do on the loop before a
@@ -210,8 +217,8 @@ pub struct RunConfig {
     /// scheduled or desktop run goes by the project's stored consent.
     #[serde(skip)]
     pub dependency_fetch: crate::deps::RunFetch,
-    /// The hosts each ecosystem's sandboxed install may reach (decision 0087,
-    /// amended 2026-10-07). `None` reads the user's `install_registries`
+    /// The hosts each ecosystem's sandboxed install may reach (decision 0087).
+    /// `None` reads the user's `install_registries`
     /// setting when an install is about to run, so the latest Settings
     /// apply; a test sets it. Not in `run.json`: a user setting, never a
     /// project file a worker could write.
@@ -473,6 +480,7 @@ impl RunConfig {
             routes,
             planner: None,
             model_routes: Vec::new(),
+            consult: Vec::new(),
             prices: prices.into(),
             cap_run: None,
             cap_task: None,
@@ -919,6 +927,11 @@ impl RunConfig {
             out.push(parsed);
         }
         Ok(out)
+    }
+
+    /// [`Self::consult`], parsed and checked against the model routes.
+    pub fn consult_specs(&self) -> Result<Vec<kgraf_orchestrator::consult::ConsultSpec>> {
+        crate::consult_config::consult_specs(&self.consult, &self.model_route_specs()?)
     }
 }
 

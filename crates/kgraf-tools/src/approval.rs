@@ -1918,7 +1918,7 @@ mod tests {
         control
     }
 
-    /// Decision 0094, amended 2026-10-02: the script a worker ran in Auto
+    /// Decision 0094: the script a worker ran in Auto
     /// with `mkdir` and `cp` allowed runs without asking, through the real
     /// shell hook, and the grants recorded are of `mkdir` and `cp`, never of
     /// the `sh` that ran them.

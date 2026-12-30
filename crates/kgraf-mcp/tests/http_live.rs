@@ -1,4 +1,4 @@
-//! The real-speaker rule: `RmcpCaller` over Streamable HTTP, verified against a real, running MCP
+//! `RmcpCaller` over Streamable HTTP, verified against a real, running MCP
 //! speaker. Each test spawns `mcp-echo-server --http` (`kgraf-mcp-test-server`,
 //! `rmcp`'s own `StreamableHttpService` behind a hyper listener on 127.0.0.1) as a
 //! second OS process and exchanges real HTTP with it.
@@ -26,6 +26,15 @@ use std::env::VarError;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncBufReadExt;
+
+/// A client for the test server's admin paths. reqwest is built without a
+/// crypto provider of its own, so it takes the shared TLS configuration.
+fn test_client() -> reqwest::Client {
+    kgraf_mcp::base_http_client_builder(Duration::from_secs(10))
+        .expect("tls")
+        .build()
+        .expect("client")
+}
 
 /// Build (or reuse) the `mcp-echo-server` binary; see `stdio_live.rs` for why
 /// `escargot` and not `CARGO_BIN_EXE_*`.
@@ -86,7 +95,9 @@ impl HttpServer {
     }
 
     async fn stats(&self) -> serde_json::Value {
-        reqwest::get(format!("{}/stats", self.admin))
+        test_client()
+            .get(format!("{}/stats", self.admin))
+            .send()
             .await
             .expect("stats request")
             .json()
@@ -112,7 +123,7 @@ impl HttpServer {
     }
 
     async fn expire_sessions(&self) -> u64 {
-        let body: serde_json::Value = reqwest::Client::new()
+        let body: serde_json::Value = test_client()
             .post(format!("{}/expire-sessions", self.admin))
             .send()
             .await

@@ -190,7 +190,7 @@ fn a_rate_limit_is_per_used_route_and_never_ignored() {
 }
 
 /// No per-user data directory is a fail-loud refusal, never a silent
-/// process-local limiter (requirement 3).
+/// process-local limiter.
 #[test]
 fn a_missing_data_directory_refuses_rather_than_falling_back_to_a_process_local_limiter() {
     let used = BTreeSet::from(["kimi".to_owned()]);
@@ -1109,9 +1109,9 @@ fn restarted(r: &Repo) -> Arc<GitWorkspaces> {
     Arc::new(GitWorkspaces::new(manager, merge_back))
 }
 
-/// Item 3: a killed run's worktree is reopened by its recorded gitlink,
-/// with the worker's changes, rather than refused (which restarted the
-/// contract with a fresh worker). Without the record it is still refused.
+/// A killed run's worktree is reopened by its recorded gitlink,
+/// with the worker's changes, rather than refused (which would restart the contract with a fresh
+/// worker). Without the record it is still refused.
 #[tokio::test]
 async fn a_killed_runs_worktree_is_reopened_by_its_recorded_gitlink() {
     let r = repo();
@@ -1147,7 +1147,7 @@ async fn a_killed_runs_worktree_is_reopened_by_its_recorded_gitlink() {
     assert_eq!(git_out(&r.root, &["show", "kgraf/r-1:a.txt"]), "half done");
 }
 
-/// Item 1: the process died after its verification committed the attempt
+/// The process died after its verification committed the attempt
 /// and before the merge. The resumed run reopens the worktree and verifies
 /// it again; numbered by the record's counter, the new commit does not
 /// collide with the attempt ref the dead process left.
@@ -1551,7 +1551,7 @@ async fn a_graph_that_appears_mid_run_replaces_the_shared_prefix_and_says_so() {
     }
 }
 
-/// Item 2: each attempt's environment is assembled in its own worktree.
+/// Each attempt's environment is assembled in its own worktree.
 /// The shell runs in that worktree (two attempts see their own files),
 /// its approval hook denies an unapproved write (a delegate never asks),
 /// and the configured MCP servers are registered. The model is fake; the
@@ -1945,11 +1945,11 @@ async fn the_assembled_prefix_digest_with_the_flag_off_is_pinned() {
     // and the system prompt said kGraf commits the worktree itself. Re-pinned
     // again when the `apply_patch` description said a patch without its
     // `*** Begin Patch` line is applied as if it had one. Re-pinned again
-    // (decision 0094, amended again 2026-10-02) when the shell tool
+    // (decision 0094) when the shell tool
     // description said the allowlisted cargo commands may also be given as a
     // `sh -c` script after one `cd` into the worktree: a worker that read only
     // the argv form took `cd crate && cargo check` for a command needing
-    // approval. Re-pinned again (decision 0084, amended 2026-10-06) when the
+    // approval. Re-pinned again (decision 0084) when the
     // default allowlist took every language's build and test commands, which
     // the shell tool description names (measured: with the cargo-only list
     // the digest is the previous one).
@@ -1965,12 +1965,12 @@ async fn the_assembled_prefix_digest_with_the_flag_off_is_pinned() {
     // that user; nothing that builds the prefix has changed since but the
     // platform-independent parts this test also pins on Unix.
     //
-    // Re-pinned (decision 0084, amended 2026-10-09) when the shell tool's
+    // Re-pinned (decision 0084) when the shell tool's
     // description took its sentence on time limits and its input schema took
     // `timeout_secs`. Both Windows values were measured on macOS with the
     // Windows sentences forced on (the Git Bash sentence; and, for the token
-    // sandbox, the network left open); the same forcing on the previous code
-    // gave both values the hosted Windows self-test reported, exactly.
+    // sandbox, the network left open); the same forcing reproduces the values the hosted Windows
+    // self-test reports, exactly.
     //
     // Re-pinned (decision 0099) when every worker began listing the
     // `replace_in_file` tool and the system prompt named it. The Windows
@@ -3889,7 +3889,7 @@ async fn the_plan_scope_of_a_write_set_is_its_own_test_file() {
     );
 }
 
-/// The whole check of a dependent split (decision 0018, amended 2026-10-02):
+/// The whole check of a dependent split (decision 0018):
 /// `out/greeting.txt` is contract `c1`'s file, `out/sha.txt` its dependent
 /// `c2`'s, and the run's check needs both. On `c1` alone it fails here and at
 /// the dispatch base, so with `c2` open it is deferred to the root gate: the
@@ -4783,7 +4783,7 @@ fn discover_probed(
     .expect("discover")
 }
 
-/// Decision 0018, amended 2026-10-06: Go, Maven, Gradle and .NET projects
+/// Decision 0018: Go, Maven, Gradle and .NET projects
 /// get a gate, but only when the tool is on `PATH` and the project's
 /// dependencies are installed; otherwise a note names what is missing and
 /// the command that installs it, and no gate is added that would fail every
@@ -4947,9 +4947,8 @@ fn the_npm_init_test_script_is_not_a_gate() {
 
 /// A `setup.py`, `setup.cfg` or `requirements.txt` project with Python tests
 /// gets the pytest gate as a `pyproject.toml` one does, when pytest is
-/// installed. Declaring pytest is not installing it (decision 0087, amended
-/// 2026-10-06): with pytest neither importable nor in a virtual environment,
-/// the gate failed every correct project, so it is left out with the
+/// installed. Declaring pytest is not installing it (decision 0087): with pytest neither importable
+/// nor in a virtual environment, the gate failed every correct project, so it is left out with the
 /// command that installs it.
 #[test]
 fn a_setup_py_or_requirements_project_with_tests_gets_the_pytest_gate() {
@@ -5847,11 +5846,10 @@ fn a_configured_route_rate_limit_binds_max_agents_below_the_machine_bound() {
 }
 
 /// A vendor's own reported header limit must never *raise* the effective bound above what the user
-/// configured. Before this fix, `route_capacity_inputs` preferred the header
-/// unconditionally, so a user capped at 6 rpm but whose vendor reports a
-/// header limit of 500 would see 500 used instead: about an 80x increase in
-/// the number of agents the machine would actually admit against that
-/// route, entirely defeating the user's own `--rate-limit`.
+/// configured. If `route_capacity_inputs` preferred the header unconditionally, a user capped at 6
+/// rpm whose vendor reports a header limit of 500 would see 500 used instead: about an 80x increase
+/// in the number of agents the machine would actually admit against that route, entirely defeating
+/// the user's own `--rate-limit`.
 ///
 /// Exercises `tighter_rpm` directly (not through a real `Host` and
 /// `kgraf_provider::limits`'s process-wide registry): that registry is
@@ -5899,9 +5897,8 @@ fn tighter_rpm_falls_through_when_only_one_side_or_neither_is_known() {
 /// than the configured limit does not leak into `route_capacity_inputs`'
 /// output (proves the wiring calls `tighter_rpm`, not only the function in
 /// isolation). Safe under `cargo test`'s concurrent execution: no other test
-/// in this file records under `kimi`'s real base URL (the two tests above
-/// that used to were rewritten to call `tighter_rpm` directly instead, for
-/// exactly this reason), so this is the sole reader and writer of that key.
+/// in this file records under `kimi`'s real base URL (the two tests above call `tighter_rpm`
+/// directly, for exactly this reason), so this is the sole reader and writer of that key.
 #[test]
 fn route_capacity_inputs_wires_the_header_through_tighter_rpm() {
     kgraf_provider::limits::clear_for_test();
@@ -5935,8 +5932,7 @@ fn route_capacity_inputs_wires_the_header_through_tighter_rpm() {
 
 /// Every route whose catalog base URL holds a placeholder: a limit or a 429 an
 /// adapter recorded under its resolved URL is found by the host. The catalog
-/// text (`{resource}`, `{region}`, `{project}`) is what the host used to look
-/// up, and never matched.
+/// text (`{resource}`, `{region}`, `{project}`) is not a URL a host can look up: it never matches.
 #[test]
 fn a_recorded_429_and_limit_are_found_for_every_placeholder_route() {
     fn env(name: &str) -> Option<String> {
@@ -6293,7 +6289,7 @@ async fn a_started_run_ends_through_its_handle() {
     assert!(
         matches!(
             ended,
-            Err(crate::Error::Orchestrator(OrchestratorError::NoRecord(_)))
+            Err(crate::Error::Orchestrator(ref e)) if matches!(**e, OrchestratorError::NoRecord(_))
         ),
         "{ended:?}"
     );
@@ -7241,8 +7237,8 @@ fn a_refused_cargo_file_is_a_notice_when_a_run_opens() {
 /// A run the host builds tries a
 /// worker's question against the run record first, in one call on the
 /// planner's route through the host's ledger, attributed to
-/// `orchestrator:<run>`, before any user is asked. Before the fix no host
-/// wired an answerer, so every question skipped the orchestrator.
+/// `orchestrator:<run>`, before any user is asked. A host that wires no answerer would skip the
+/// orchestrator on every question.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hosted_run_answers_a_workers_question_through_the_planner_first() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -7723,6 +7719,9 @@ mod rule_conflict;
 #[path = "rule_names_tests.rs"]
 mod rule_names;
 
+#[path = "tls_check_host_tests.rs"]
+mod tls_check_host;
+
 #[path = "run_start_notices_tests.rs"]
 mod run_start_notices;
 
@@ -7753,6 +7752,10 @@ mod check_network;
 #[cfg(unix)]
 #[path = "gate_surface_tests.rs"]
 mod gate_surface;
+
+#[cfg(unix)]
+#[path = "check_sequence_tests.rs"]
+mod check_sequence;
 
 #[cfg(unix)]
 #[path = "dependents_tests.rs"]
@@ -7910,6 +7913,9 @@ async fn a_failed_workers_worktree_and_build_are_deleted_when_deleting() {
     let ws = worktree(&r, "w-failed").await;
     let (in_tree, in_scratch) = write_build_output(&r, &ws);
     r.workspaces.release(&ws, false).await;
+    // A released tree with a build folder is kept for the run's next attempt
+    // until the run closes (`workspace_reuse`); the close settles it.
+    r.workspaces.close_spare();
     assert!(!ws.exists(), "the worktree is gone");
     assert!(!in_tree.exists() && !in_scratch.exists(), "the builds too");
     assert!(
@@ -7930,7 +7936,7 @@ async fn a_failed_workers_worktree_and_build_stay_when_keeping() {
 }
 
 /// The acceptance command failed: the attempt is committed but never
-/// registered for merge or discard, the case that used to stay on disk.
+/// registered for merge or discard, the case that could otherwise stay on disk.
 #[tokio::test]
 async fn a_worktree_whose_acceptance_check_failed_follows_the_policy() {
     for (retention, stays) in [
@@ -7947,9 +7953,12 @@ async fn a_worktree_whose_acceptance_check_failed_follows_the_policy() {
             .expect("ran");
         assert!(matches!(verdict, Verdict::Fail { .. }), "{verdict:?}");
         r.workspaces.release(&ws, false).await;
+        // A released tree with a build folder is kept for the run's next
+        // attempt until the run closes (`workspace_reuse`); the close settles it.
+        r.workspaces.close_spare();
         assert_eq!(ws.exists(), stays, "{retention:?}");
         // The check removed the ignored build output the worker left in the
-        // tree (decision 0084, amended 2026-10-06); its scratch folder
+        // tree (decision 0084); its scratch folder
         // follows the policy.
         assert!(!in_tree.exists(), "{retention:?}");
         assert_eq!(in_scratch.exists(), stays, "{retention:?}");
@@ -8018,8 +8027,11 @@ async fn a_merged_attempts_worktree_and_build_follow_the_policy() {
             "{retention:?}"
         );
         r.workspaces.release(&ws, true).await;
+        // A released tree with a build folder is kept for the run's next
+        // attempt until the run closes (`workspace_reuse`); the close settles it.
+        r.workspaces.close_spare();
         assert_eq!(ws.exists(), stays, "{retention:?}");
-        // Removed by the check (decision 0084, amended 2026-10-06).
+        // Removed by the check (decision 0084).
         assert!(!in_tree.exists(), "{retention:?}");
         assert_eq!(in_scratch.exists(), stays, "{retention:?}");
         assert_eq!(
@@ -8065,8 +8077,11 @@ async fn a_discarded_losers_worktree_and_build_follow_the_policy() {
             .expect("ran");
         assert!(verdict.passed(), "{verdict:?}");
         r.workspaces.release(&ws, false).await;
+        // A released tree with a build folder is kept for the run's next
+        // attempt until the run closes (`workspace_reuse`); the close settles it.
+        r.workspaces.close_spare();
         assert_eq!(ws.exists(), stays, "{retention:?}");
-        // Removed by the check (decision 0084, amended 2026-10-06).
+        // Removed by the check (decision 0084).
         assert!(!in_tree.exists(), "{retention:?}");
         assert_eq!(in_scratch.exists(), stays, "{retention:?}");
         assert_eq!(attempt_refs(&r, "w-loser"), "", "{retention:?}");
@@ -8319,9 +8334,13 @@ async fn every_kind_of_attempt_follows_the_policy() {
             Integration::Empty
         ));
         r.workspaces.release(&we, true).await;
+        // A released tree with a build folder is kept for the run's next
+        // attempt until the run closes (`workspace_reuse`); the close settles
+        // it, and every later release is settled at once.
+        r.workspaces.close_spare();
         assert_eq!(we.exists(), stays, "{retention:?} empty");
         // The check removed the ignored build output in the tree (decision
-        // 0084, amended 2026-10-06); the scratch folder follows the policy.
+        // 0084); the scratch folder follows the policy.
         assert!(!tree_e.exists());
         assert_eq!(scratch_e.exists(), stays);
 
@@ -9770,3 +9789,52 @@ async fn an_own_check_is_not_run_beside_a_real_run_check() {
     };
     assert!(!kgraf_orchestrator::contract_check_passed(by), "{by}");
 }
+
+/// A folder startup cleanup cannot delete never stops a run from starting:
+/// it is said as a notice and left, and the rest is cleaned. The folder is
+/// made undeletable by an immutable file shared with a path outside, which
+/// kGraf never unflags. macOS only.
+#[cfg(target_os = "macos")]
+#[test]
+fn startup_goes_on_past_a_folder_it_cannot_delete() {
+    let (dir, config) = project();
+    let root = config.root.clone();
+    let host = open_offline(config);
+    host.startup(&mut |_| {}).expect("first startup");
+    let scratch = root
+        .join(kgraf_core::legacy::STATE_DIR)
+        .join("worktrees")
+        .join(".scratch");
+    let stuck = scratch.join(".keep-w1-1-0");
+    std::fs::create_dir_all(&stuck).expect("mkdir");
+    let outside = dir.path().join("outside");
+    std::fs::write(&outside, "x").expect("write");
+    std::fs::hard_link(&outside, stuck.join("pinned")).expect("link");
+    let flag = |f: &str| {
+        std::process::Command::new("chflags")
+            .arg(f)
+            .arg(&outside)
+            .status()
+            .expect("chflags")
+    };
+    assert!(flag("uchg").success());
+    let gone = scratch.join(".carry-w2-1-0");
+    std::fs::create_dir_all(&gone).expect("mkdir");
+    let mut said = Vec::new();
+    let started = host.startup(&mut |n| said.push(n));
+    flag("nouchg");
+    started.expect("the run starts");
+    assert!(!gone.exists(), "the rest is cleaned");
+    assert!(
+        said.iter().any(|n| matches!(
+            n,
+            crate::Notice::Cleaned(r)
+                if r.path.ends_with(".keep-w1-1-0")
+                    && matches!(r.cause, kgraf_sandbox::OrphanCause::NotRemoved { .. })
+        )),
+        "{said:?}"
+    );
+}
+
+#[path = "merge_resume_tests.rs"]
+mod merge_resume;

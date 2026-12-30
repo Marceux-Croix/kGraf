@@ -17,11 +17,13 @@
 //! (bounded by plan size, 0014) are labeled before code and are never crowded out by
 //! it. The CPU budget halves the cap ([`RenderBudget::label_cap`]).
 
-use egui::{Color32, FontId, Pos2, Rect};
+use egui::{Color32, FontId, Pos2, Rect, vec2};
 use glam::Vec3;
 
 use crate::budget::RenderBudget;
 use crate::galaxy::Galaxy;
+use crate::label_placement::{ACTOR_SPOTS, CODE_SPOTS, GROUP_SPOTS, Placed, TASK_SPOTS};
+use crate::scene::Population;
 
 /// Most labels drawn (upstream `maxLabels`).
 pub const MAX_LABELS: usize = 80;
@@ -108,29 +110,49 @@ pub fn fit(text: &str, max_width: f32, width_of: impl Fn(&str) -> f32) -> String
     chars[..lo.max(1)].iter().collect::<String>() + "..."
 }
 
-/// Paints the chosen labels over the galaxy drawn in `rect`.
-pub fn draw(ui: &egui::Ui, rect: Rect, galaxy: &Galaxy, chosen: &[Label], halo: Color32) {
+/// Paints the chosen labels over the galaxy drawn in `rect`, in the order given, where
+/// they cover no label already placed (STG-DRAW-9). The labels of the selected node and
+/// of `hovered` always draw, so they are placed first. No label covers a task card, an
+/// actor's disk or a `keep_off` rectangle (the stage's notices and selection title).
+pub fn draw(
+    ui: &egui::Ui,
+    rect: Rect,
+    galaxy: &Galaxy,
+    chosen: &[Label],
+    hovered: Option<u32>,
+    keep_off: &[Rect],
+    halo: Color32,
+) {
     let ppp = ui.ctx().pixels_per_point();
     let frame = galaxy
         .camera()
         .frame(rect.width() * ppp, rect.height() * ppp);
     let painter = ui.painter_at(rect);
     let font = FontId::proportional(LABEL_FONT_SIZE);
-    let outline = halo;
-    for c in chosen {
-        let Some(world) = galaxy.shown_position(c.slot) else {
+    let selected = galaxy.selection().map(|s| s.selected());
+    let always = |c: &Label| Some(c.slot) == selected || Some(c.slot) == hovered;
+    let (first, rest): (Vec<&Label>, Vec<&Label>) = chosen.iter().partition(|c| always(c));
+    let point = |slot: u32| -> Option<Pos2> {
+        let world = galaxy.shown_position(slot)?;
+        let ([x, y], _depth) = frame.project(Vec3::from(world))?;
+        Some(Pos2::new(rect.min.x + x / ppp, rect.min.y + y / ppp))
+    };
+    let mut placed = Placed::default();
+    for r in keep_off {
+        placed.block(*r);
+    }
+    for c in chosen.iter().filter(|c| c.overlay) {
+        if let Some(at) = point(c.slot) {
+            let size = match galaxy.scene().population(c.slot) {
+                Population::Agent => vec2(24.0, 24.0),
+                _ => vec2(26.0, 16.0),
+            };
+            placed.block(Rect::from_center_size(at, size));
+        }
+    }
+    for c in first.into_iter().chain(rest) {
+        let Some(at) = point(c.slot) else {
             continue;
-        };
-        let Some(([x, y], _depth)) = frame.project(Vec3::from(world)) else {
-            continue;
-        };
-        // Above the node, or under it for a group (STG-DRAW-10).
-        let dy = if c.group { 10.0 } else { -10.0 };
-        let at = Pos2::new(rect.min.x + x / ppp, rect.min.y + y / ppp + dy);
-        let anchor = if c.group {
-            egui::Align2::CENTER_TOP
-        } else {
-            egui::Align2::CENTER_BOTTOM
         };
         if !rect.expand(40.0).contains(at) {
             continue;
@@ -147,17 +169,30 @@ pub fn draw(ui: &egui::Ui, rect: Rect, galaxy: &Galaxy, chosen: &[Label], halo: 
                     .x
             })
         });
-        // The outline: the text in black one point off in four directions.
+        let galley = painter.layout_no_wrap(text.clone(), font.clone(), c.color);
+        let (spots, clear) = if c.group {
+            (GROUP_SPOTS, vec2(0.0, 10.0))
+        } else if !c.overlay {
+            (CODE_SPOTS, vec2(8.0, 8.0))
+        } else if galaxy.scene().population(c.slot) == Population::Agent {
+            (ACTOR_SPOTS, vec2(18.0, 16.0))
+        } else {
+            (TASK_SPOTS, vec2(18.0, 12.0))
+        };
+        let Some(r) = placed.place(at, clear, galley.size(), spots, always(c)) else {
+            continue;
+        };
+        // The outline: the text in the halo color one point off in four directions.
         for d in [[-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0]] {
             painter.text(
-                at + egui::vec2(d[0], d[1]),
-                anchor,
+                r.min + vec2(d[0], d[1]),
+                egui::Align2::LEFT_TOP,
                 &text,
                 font.clone(),
-                outline,
+                halo,
             );
         }
-        painter.text(at, anchor, &text, font.clone(), c.color);
+        painter.galley(r.min, galley, c.color);
     }
 }
 

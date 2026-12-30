@@ -228,7 +228,7 @@ fn the_desk_answers_a_real_workers_ask() {
 /// answer arrives later as a `BackendEvent` from `poll`, since
 /// `InteractiveRun`'s own methods are fire-and-forget. `answer_question` and
 /// `pending_questions` are exercised separately, through a worker's own
-/// `ask_user_question` tool call, not this test (item 2):
+/// `ask_user_question` tool call, not this test:
 /// `a_question_raised_through_the_worker_tool_is_answered_through_the_host`,
 /// below.
 #[test]
@@ -864,7 +864,7 @@ fn a_failed_run_needs_input_until_dismissed() {
     // Kept on disk: a restart does not bring it back.
     assert!(kgraf_shell::projects::load_acked(&w.projects()[a].root).contains(&f.key));
 
-    // Final check item 1: resuming the same run id is a new attempt, and its
+    // Resuming the same run id is a new attempt, and its
     // failure is a new card even though the first was dismissed.
     let run = f
         .key

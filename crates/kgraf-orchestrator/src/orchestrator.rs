@@ -145,6 +145,8 @@ mod compaction_hooks;
 /// 0100, section 6).
 mod plan_stream_hooks;
 use self::plan_stream_hooks::early_finish_refusal;
+/// A configured decider consulted in shadow beside the triage call (0102).
+mod consult_hooks;
 /// A change's added contract starts while its delta streams (decision 0100,
 /// section 3, rule 7).
 mod delta_stream_hooks;
@@ -189,6 +191,8 @@ mod planner_tasks;
 // Landing (decision 0100, section 5): records for a later land, the land
 // through a live loop, and the lease a land takes with none.
 mod land_hooks;
+// Notices the host started beside the run (`late_notices.rs`).
+mod late_notice_hooks;
 pub use land_hooks::{
     LAND_LEASE_TTL_MS, LandLease, take_run_lease_for_land, take_run_lease_for_land_with_ttl,
 };
@@ -676,10 +680,9 @@ pub struct OrchestratorConfig {
     /// with plan review on. The approval is recorded and traced.
     pub approve_plan: bool,
     /// Make each straight chain of a fresh plan one contract when its steps run
-    /// on one route and one worker can carry it (decision 0014, amendment of
-    /// 2026-10-14; `plan_chain.rs`). On by default. Off keeps every plan as the
-    /// planner wrote it. Plan review and a user-chosen order keep a plan as
-    /// written whatever this says.
+    /// on one route and one worker can carry it (decision 0014; `plan_chain.rs`). On by default.
+    /// Off keeps every plan as the planner wrote it. Plan review and a user-chosen order keep a
+    /// plan as written whatever this says.
     pub collapse_chains: bool,
     /// Start the contracts whose gate has nothing to do on the loop before a
     /// contract whose gate still has a stub to land or a handshake to make,
@@ -708,6 +711,12 @@ pub struct OrchestratorConfig {
     /// contract at once, short enough that a restarted one is back within a
     /// minute.
     pub route_fault_cooldown: Duration,
+    /// A dispatch waits while every live worker is at or past this percent of
+    /// its stop point (`occupancy_gate.rs`, decision 0055). `None` turns the
+    /// hold off.
+    pub occupancy_hold_percent: Option<u64>,
+    /// The longest one occupancy hold lasts; the hold ends on its own.
+    pub occupancy_max_hold: Duration,
     /// The run's wall-clock limit, when the caller knows one (a benchmark
     /// task window, `kgraf orchestrate --time-limit`). A share of it is the
     /// budget of the optional planner asks: the interface asks and the
@@ -788,6 +797,8 @@ impl Default for OrchestratorConfig {
             early_nonparty: false,
             concurrent_planner: false,
             route_fault_cooldown: Duration::from_secs(30),
+            occupancy_hold_percent: Some(frugality::NEAR_STOP_PERCENT),
+            occupancy_max_hold: Duration::from_secs(30),
             time_limit: None,
             small: crate::triage::SmallRequestConfig::default(),
             own_checks: false,
@@ -910,21 +921,6 @@ pub enum OrchestratorError {
     /// empty change. No call is made and nothing is written.
     #[error("the edit changes nothing in the instruction, so nothing was sent")]
     NothingChanged,
-}
-
-impl kgraf_diag::DiagCode for OrchestratorError {
-    fn diag_code(&self) -> &'static str {
-        match self {
-            OrchestratorError::NoRoutes => "KG-0401",
-            OrchestratorError::RunExists(_) => "KG-0402",
-            OrchestratorError::Budget(_) => "KG-0403",
-            _ => kgraf_diag::catch_all_for("kgraf-orchestrator").code,
-        }
-    }
-
-    fn diag_component(&self) -> &'static str {
-        "kgraf-orchestrator"
-    }
 }
 
 /// Why a steer was refused.
@@ -1255,7 +1251,7 @@ fn renamed_for_replan(
     unchecked: Vec<crate::run_state::UncheckedEdge>,
     replan: u32,
 ) -> Decomposition {
-    let rename = |id: &str| format!("re{replan}.{id}");
+    let rename = |id: &str| crate::chain_record::replan_id(replan, id);
     let local: BTreeMap<String, String> = specs
         .iter()
         .map(|s| (s.id.clone(), rename(&s.id)))
@@ -1875,7 +1871,7 @@ struct InFlight {
     premerged: BTreeSet<AgentId>,
     /// Workers whose attempt stopped on a shortfall the orchestrator held,
     /// and whose in-scope result is being verified before the hold applies
-    /// (decision 0093, amended 2026-10-02): a pass merges it, a failure
+    /// (decision 0093): a pass merges it, a failure
     /// leaves the hold as it was.
     held_verify: BTreeSet<AgentId>,
     /// Workers whose attempt ended stalled or out of rounds with changes in
@@ -2463,6 +2459,8 @@ pub struct Orchestrator {
     /// Set when the run's checks and gates ran with the network open
     /// ([`Self::with_check_network_notice`]).
     check_network_notice: Option<String>,
+    /// Notices the host started beside the run ([`Self::with_late_notices`]).
+    late_notices: Option<crate::late_notices::LateNotices>,
     /// The user's live permission mode, the desk the box reads, and whether
     /// a person attends (decision 0094).
     pub(crate) perms: permission_hooks::PermissionParts,
@@ -2512,6 +2510,7 @@ impl Orchestrator {
             index_extractor_changes: Vec::new(),
             start_notices: Vec::new(),
             check_network_notice: None,
+            late_notices: None,
             perms: permission_hooks::PermissionParts::default(),
             land: Box::default(),
         })
@@ -2656,6 +2655,14 @@ impl Orchestrator {
     /// and in every report of the run, a resumed one included.
     pub fn with_check_network_notice(mut self, notice: Option<String>) -> Self {
         self.check_network_notice = notice;
+        self
+    }
+
+    /// Notices the host's checks post while the run runs: each is traced and
+    /// reported on the loop's next turn, and what is still open when the run
+    /// ends is said then. The run never waits for them.
+    pub fn with_late_notices(mut self, late: crate::late_notices::LateNotices) -> Self {
+        self.late_notices = Some(late);
         self
     }
 
@@ -2960,6 +2967,8 @@ struct RunLoop {
     /// Loop-only session state: paid session calls in flight, the judgment
     /// queue, pacing and the inbox re-check (decision 0067).
     sessions_rt: sessions::SessionRuntime,
+    /// Notices the host started beside the run (`late_notice_hooks.rs`).
+    late_notices: Option<crate::late_notices::LateNotices>,
     /// Live subagents (decision 0067, `orchestrator/subagents.rs`).
     subagents: subagents::Subagents,
     /// Speculative merge rounds (decision 0074).
@@ -3152,6 +3161,7 @@ impl RunLoop {
             index_extractor_changes,
             start_notices,
             check_network_notice,
+            late_notices,
             perms,
             land,
             intake,
@@ -3350,6 +3360,7 @@ impl RunLoop {
                 session_notices,
                 answer_wait,
             ),
+            late_notices,
             perms: permission_hooks::PermissionRuntime::new(perms),
             delta_rt: delta_hooks::DeltaRuntime::default(),
             live: live_changes::LiveRuntime::default(),
@@ -4920,6 +4931,8 @@ impl RunLoop {
                 // A contract started while the plan streamed has a worker:
                 // stopped before the run's leases are released.
                 on_heap(|| self.cut_streamed_on_error()).await;
+                // Past its time limit, it says so (`limit_overrun.rs`).
+                on_heap(|| self.note_limit_overrun_on_error()).await;
                 // A resumed run can hold notes an earlier process left
                 // waiting: reported as at any run's end (decision 0067).
                 on_heap(|| self.report_undelivered_on_error()).await;
@@ -4964,6 +4977,8 @@ impl RunLoop {
         // (`kgraf_core::heap_future`).
         if let Err(e) = on_heap(|| self.run_loop()).await {
             self.release_on_error();
+            // A failed run past its time limit says so too (`limit_overrun.rs`).
+            on_heap(|| self.note_limit_overrun_on_error()).await;
             on_heap(|| self.report_undelivered_on_error()).await;
             // A run that failed after planning is still measured.
             if let Err(analytics) = on_heap(|| self.close_frugality(false)).await {
@@ -4975,14 +4990,19 @@ impl RunLoop {
             return Err(e);
         }
         // Every attempt has ended: a note nothing carried is reported now,
-        // whatever the status (decision 0067, amendment of 2026-10-06).
+        // whatever the status (decision 0067).
         self.report_undelivered_at_run_end();
+        // Checks the host started beside the run and that are still open are
+        // said now, before the trace is flushed and the report is built.
+        self.close_late_notices();
         self.shutdown()?;
         // No loop reads input from here: a reader says so, and what arrived
         // until now is folded into the record this session ends with.
         self.publish_live(false);
         on_heap(|| self.fold_intake()).await?;
         self.record.session_end_ms = Some(self.now());
+        // A run past its time limit says so (`limit_overrun.rs`).
+        self.note_limit_overrun().await?;
         self.queue_rate_limit_waits();
         self.flush_coord().await?;
         self.save()?;
@@ -5078,6 +5098,7 @@ impl RunLoop {
             // judgment batch, and inbox rows that came due or wait for an
             // injector (sessions.rs, connections.rs).
             self.pump_sessions()?;
+            self.drain_late_notices();
             self.speculate_tick();
             self.local_priority_tick();
             if !self.stopping {
@@ -5717,16 +5738,22 @@ impl RunLoop {
         ids.sort_by_key(|id| rank(id));
         let ids = self.cross_feature_order(ids);
         let ids = self.nonparty_first(ids).await?;
+        let ids = self.exempt_from_occupancy_first(ids);
         for id in ids.clone() {
             if self.stopping {
                 break;
             }
             let full = {
-                let gate = self.s.admission.gate();
+                let mut gate = self.s.admission.gate();
                 let (items, agents) = gate.in_flight();
                 let limits = gate.limits();
-                items >= limits.max_work_items() || agents >= limits.max_live_agents()
+                items >= limits.max_work_items()
+                    || agents >= limits.max_live_agents()
+                    || gate.disk_blocks_next_item()
             };
+            if !full && self.occupancy_hold(&id).await? {
+                break;
+            }
             if full {
                 // Refuse through the gate so the refusal is counted, then stop
                 // looking: nothing else fits this round either.
@@ -5751,7 +5778,15 @@ impl RunLoop {
             }
             self.try_dispatch(&id).await?;
         }
+        self.say_disk_notices();
         self.dispatch_gates().await
+    }
+
+    /// The disk notices the gate queued since the last round, as run notices
+    /// (one per crossing; see `disk_admission`).
+    fn say_disk_notices(&mut self) {
+        let said = self.s.admission.gate().take_disk_notices();
+        self.notices.extend(said);
     }
 
     /// The cross-feature preference (0022, `pairing.rs`): the contracts the
@@ -6584,18 +6619,14 @@ impl RunLoop {
             // contract advances the shared, ever-incrementing `route_cursor`
             // (`commit_route_pick`), so a second, freshly-picked `base` already
             // differs from the first; adding the failures offset on top would
-            // double-count that rotation (observed live: a 2-route roster's
-            // `base` shift of 1 plus an `attempt` shift of 1 wrap back to the
-            // same route, mod 2). Fitness's fresh pick (`fitness_base`) is
-            // the opposite: it is deliberately reproducible given unchanged
-            // state (its own doc: "a consistent, reproducible pin"), so nothing
-            // about a redispatch alone moves it, and the offset is the only
-            // way to reach `attempt_route`'s escalation branch at all
-            // (attempt `0` never escalates). This was the root cause of the
-            // 2026-09-28 distributed-efficacy benchmark's
-            // `gate_remediation_exhausted` runs under `--routing fitness`;
-            // the (now-fixed) `route_pinned` conflation above was the root
-            // cause of the same failure under `--routing rotation`.
+            // double-count that rotation (a 2-route roster's `base` shift of 1 plus an `attempt`
+            // shift of 1 wrap back to the same route, mod 2). Fitness's fresh pick (`fitness_base`)
+            // is the opposite: it is deliberately reproducible given unchanged state (its own doc:
+            // "a consistent, reproducible pin"), so nothing about a redispatch alone moves it, and
+            // the offset is the only way to reach `attempt_route`'s escalation branch at all
+            // (attempt `0` never escalates). Without it, runs under `--routing fitness` end in
+            // `gate_remediation_exhausted`; the `route_pinned` conflation described above causes
+            // the same failure under `--routing rotation`.
             let offset_for_retry =
                 !pinned && self.config.routing == routing::RoutingPolicy::Fitness;
             let r = (0..parallel)
@@ -7892,6 +7923,9 @@ impl RunLoop {
             error: outcome_error(&f.result.outcome),
             last_stop: f.result.last_stop,
             tool_calls: f.result.tool_calls,
+            transcript: Some(crate::store::RunFiles::worker_transcript_rel(
+                f.worker.as_str(),
+            )),
         })
         .await?;
         on_heap(|| self.note_worker_time(&f.contract, &f.worker, &route_name, &f.result, now))
@@ -7906,6 +7940,9 @@ impl RunLoop {
         on_heap(|| self.observe_route_health(&f.contract, &f.worker, &route_name, &f.result, now))
             .await?;
         on_heap(|| self.trace_spend()).await?;
+        // The limiter's running totals, now: a run killed later keeps them.
+        self.queue_rate_limit_waits();
+        self.flush_coord().await?;
         let notices: Vec<&kgraf_runtime::CompactionNotice> = f
             .result
             .compaction
@@ -7971,9 +8008,8 @@ impl RunLoop {
         // orchestrator's cancel. It is neither verified nor a failure; its
         // contract goes on as the shortfall's resolution says. One stopped
         // for reporting shortfalls nothing grounded is stuck: a failure.
-        // Amended 2026-10-02: a shortfall the orchestrator held is a claim
-        // that the contract cannot be done in its scope. When the attempt
-        // changed files in its scope, the verifier judges that claim first:
+        // A shortfall the orchestrator held is a claim that the contract cannot be done in its
+        // scope. When the attempt changed files in its scope, the verifier judges that claim first:
         // the attempt goes to verification as a completed one would.
         let mut verify_held = false;
         if f.merged.is_none() && self.take_shortfall(&f.contract, &f.worker, &mut flight) {
@@ -8187,9 +8223,8 @@ impl RunLoop {
                 let review_setup = self.interface_review_setup(&c, &f.worker);
                 // The plan's other open contracts: work this attempt's tree
                 // may lack, so a check of the whole instruction can fail on
-                // it (decision 0018, amended 2026-10-02). With their files: a
-                // narrowed check is deferred only for files it needs
-                // (amended 2026-10-10).
+                // it (decision 0018). With their files: a
+                // narrowed check is deferred only for files it needs.
                 let unmerged: Vec<OpenContract> = self
                     .record
                     .open_contracts
@@ -8197,12 +8232,11 @@ impl RunLoop {
                     .filter(|o| o.contract != f.contract)
                     .cloned()
                     .collect();
-                // The producer's definition of done (0076 step 3, 0081
-                // requirement 3): read here, off `self`, since the spawn below
-                // does not hold it. Empty for a contract that produces no
-                // interface, or with contract checks off (`producer_checks_for`
-                // returns nothing in either case) -- so nothing changes for a
-                // run without `--contract-checks`.
+                // The producer's definition of done (decisions 0076 and 0081): read here, off
+                // `self`, since the spawn below does not hold it. Empty for a contract that
+                // produces no interface, or with contract checks off (`producer_checks_for` returns
+                // nothing in either case) -- so nothing changes for a run without
+                // `--contract-checks`.
                 let producer_checks = self.producer_checks_for(&f.contract);
                 let checks_runner = if producer_checks
                     .iter()
@@ -8278,7 +8312,7 @@ impl RunLoop {
                                 };
                                 break 'producer_checks;
                             }
-                            // Decision 0030, amendment of 2026-10-06: the
+                            // Decision 0030: the
                             // consumer files of a compile-only interface must
                             // still compile against the delivery. A broken
                             // shape fails the attempt; a check that gives no
@@ -8724,7 +8758,7 @@ impl RunLoop {
         } else {
             verdict
         };
-        // Decision 0093, amended 2026-10-02: an attempt verified before its
+        // Decision 0093: an attempt verified before its
         // held shortfall applies. A pass is the verifier overruling the
         // claim; a failure leaves the hold as it was.
         let held_verify = flight.held_verify.remove(&worker);
@@ -9380,11 +9414,10 @@ impl RunLoop {
                 }
             }
             let result = flight.attempts[winner].result.clone();
-            // Decision 0093 (amended 2026-10-05): accepted on a check that
-            // says nothing about the work is reported unverified, with any
-            // refusal the worker never retried as part of the reason. A
-            // refusal on an attempt whose real check passed is reported as a
-            // notice: the check confirmed the work, and the refusal is a fact.
+            // Decision 0093: accepted on a check that says nothing about the work is reported
+            // unverified, with any refusal the worker never retried as part of the reason. A
+            // refusal on an attempt whose real check passed is reported as a notice: the check
+            // confirmed the work, and the refusal is a fact.
             if let Some(Verdict::Pass { by, .. }) = &flight.attempts[winner].verdict {
                 let standing = crate::shortfall::accepted_standing(
                     &id,
@@ -10705,7 +10738,7 @@ fn stopped_unverified(attempts: &[Attempt]) -> impl Iterator<Item = (&Attempt, &
 }
 
 /// The digest of what a round's stopped attempts tried and what failed
-/// (decision 0018, amendment of 2026-10-13): one per attempt, from its stored
+/// (decision 0018): one per attempt, from its stored
 /// transcript and its changed paths, with no model call
 /// (`kgraf_runtime::attempt_digest`). The cap of
 /// [`kgraf_runtime::ATTEMPT_DIGEST_TOKENS`] is shared: with several attempts
@@ -11225,64 +11258,75 @@ async fn run_attempt(
     // or as one whole-scrubbed partial on a cancel: a
     // secret split across two deltas never reaches the file.
     let mut settler = TranscriptSettler::new();
-    loop {
-        tokio::select! {
-            ev = handle.next_event() => match ev {
-                Some(ev) => {
-                    if let Some(w) = &watch {
-                        w.observe(&ev).await;
-                    }
-                    if let WorkerEvent::Usage { usage, .. } = &ev {
-                        peak = peak.max(input_tokens(usage));
-                        on_board.observe(input_tokens(usage));
-                    }
-                    if broken.is_none() {
-                        for settled in settler.push(ev) {
-                            // Decision 0067: an `Injected` event's transcript
-                            // sequence is the delivery mark of its inbox row.
-                            let injected_id = match &settled {
-                                WorkerEvent::Injected { id, .. } => Some(id.clone()),
-                                _ => None,
-                            };
-                            // The first request of this segment left with
-                            // the brief: what the brief carries is
-                            // delivered from now (`CopyState::InBrief`).
-                            if matches!(settled, WorkerEvent::ModelCall { .. }) {
-                                let _ = first_call.set(system_now_ms());
-                            }
-                            match transcript.append(settled).await {
-                                Ok(seq) => {
-                                    if let Some(id) = injected_id {
-                                        mark_delivered(&graph, &id, seq);
-                                    }
+    // Bounded at the worker's hard cut (`attempt_drain.rs`): a stalled
+    // transcript write does not hold the attempt past the run's limit.
+    let hard_cut = deadline.and_then(|d| d.hard_at);
+    let drain = async {
+        loop {
+            tokio::select! {
+                ev = handle.next_event() => match ev {
+                    Some(ev) => {
+                        if let Some(w) = &watch {
+                            w.observe(&ev).await;
+                        }
+                        if let WorkerEvent::Usage { usage, .. } = &ev {
+                            peak = peak.max(input_tokens(usage));
+                            on_board.observe(input_tokens(usage));
+                        }
+                        if broken.is_none() {
+                            for settled in settler.push(ev) {
+                                // Decision 0067: an `Injected` event's transcript
+                                // sequence is the delivery mark of its inbox row.
+                                let injected_id = match &settled {
+                                    WorkerEvent::Injected { id, .. } => Some(id.clone()),
+                                    _ => None,
+                                };
+                                // The first request of this segment left with
+                                // the brief: what the brief carries is
+                                // delivered from now (`CopyState::InBrief`).
+                                if matches!(settled, WorkerEvent::ModelCall { .. }) {
+                                    let _ = first_call.set(system_now_ms());
                                 }
-                                Err(e) => {
-                                    // A transcript that is silently short would
-                                    // make a resume replay the wrong conversation:
-                                    // stop the worker.
-                                    broken = Some(e.to_string());
-                                    handle.cancel();
-                                    break;
+                                match transcript.append(settled).await {
+                                    Ok(seq) => {
+                                        if let Some(id) = injected_id {
+                                            mark_delivered(&graph, &id, seq);
+                                        }
+                                    }
+                                    Err(e) => {
+                                        // A transcript that is silently short would
+                                        // make a resume replay the wrong conversation:
+                                        // stop the worker.
+                                        broken = Some(e.to_string());
+                                        handle.cancel();
+                                        break;
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                None => break,
-            },
-            () = cancel.notified() => handle.cancel(),
-        }
-    }
-    if broken.is_none() {
-        for settled in settler.finish() {
-            if let Err(e) = transcript.append(settled).await {
-                broken = Some(e.to_string());
-                break;
+                    None => break,
+                },
+                () = cancel.notified() => handle.cancel(),
             }
         }
-    }
+        if broken.is_none() {
+            for settled in settler.finish() {
+                if let Err(e) = transcript.append(settled).await {
+                    broken = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+    };
+    let cut_short = crate::attempt_drain::bounded(hard_cut, drain).await;
     let mut result = handle.result().await.map_err(|e| e.to_string())?;
     result.trace_failures.extend(torn_note);
+    if cut_short {
+        result
+            .trace_failures
+            .push(crate::attempt_drain::cut_short_note(&path));
+    }
     if let Some(e) = broken {
         result.outcome = WorkerOutcome::Failed {
             error: format!("transcript write failed: {e}"),
@@ -12059,9 +12103,8 @@ mod tests {
         }
     }
 
-    /// A completed worker's answer, rebuilt
-    /// from its transcript, used to join the raw deltas, so a secret split
-    /// across two of them came back whole. It now takes the round's settled
+    /// A completed worker's answer, rebuilt from its transcript, must not join the raw deltas: a
+    /// secret split across two of them would come back whole. It now takes the round's settled
     /// message when there is one, and scrubs the result either way.
     #[test]
     fn a_rebuilt_answer_is_the_settled_message_scrubbed() {
@@ -12303,10 +12346,9 @@ mod tests {
     /// new token from the moment the grant exists: a renewal right after the
     /// grant reports no loss, and the row keeps the granted generation.
     ///
-    /// Before the fix the loop put the new token in the keeper only after the
-    /// grant returned. A renewal in that gap renewed the old generation, read
-    /// the row at the new one as taken by someone else, and reported the lease
-    /// lost, so the loop cancelled the resolver it had just started.
+    /// If the loop put the new token in the keeper only after the grant returned, a renewal in that
+    /// gap would renew the old generation, read the row at the new one as taken by someone else,
+    /// and report the lease lost, so the loop would cancel the resolver it had just started.
     #[test]
     fn a_holder_that_takes_its_own_lease_again_is_never_reported_lost() {
         let dir = tempfile::tempdir().expect("dir");
@@ -12380,8 +12422,7 @@ mod tests {
     /// gives: the renewal finds generation N lost (the message is queued), the
     /// loop grants N+1 to the same holder, then the loop handles the queued
     /// loss with the same check and cancel [`Orchestrator::on_lease_lost`]
-    /// uses. Before the fix the message carried no generation and the loop
-    /// cancelled on every loss.
+    /// uses. A message with no generation would make the loop cancel on every loss.
     #[tokio::test]
     async fn a_queued_loss_of_a_lease_taken_again_does_not_cancel_its_new_workers() {
         let dir = tempfile::tempdir().expect("dir");

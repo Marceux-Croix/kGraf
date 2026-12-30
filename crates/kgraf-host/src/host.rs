@@ -118,12 +118,12 @@ pub enum Notice {
     /// same error.
     DependenciesUnchecked(String),
     /// Installs the project needs and lacks, which the user declined to let
-    /// kGraf run (decision 0087, amended 2026-10-06 and 2026-10-07): each
+    /// kGraf run (decision 0087): each
     /// names the command that makes it. The run goes on; tests that need
     /// them fail, and their failure says the same.
     DependenciesNotInstalled(Vec<String>),
     /// kGraf ran an install command in its sandbox, with the user's consent
-    /// (decision 0087, amended 2026-10-07): which, and the hosts it reached.
+    /// (decision 0087): which, and the hosts it reached.
     DependenciesInstalled { ecosystem: String, summary: String },
     /// The quality-gate commands this run uses (discovered, configured, or
     /// the approved plan's), or none: a run that passes its gates says which
@@ -160,22 +160,20 @@ pub enum Notice {
     /// A deny or ask rule, or an allow-set tool, of the user's permission
     /// settings names no tool any worker of this run has (an MCP server that
     /// does not list it, or a built-in this run does not register), so it
-    /// does nothing in this run (decision 0094, amended 2026-10-02). For a
+    /// does nothing in this run (decision 0094). For a
     /// Claude Code tool kGraf has no tool for, the sentence says what kGraf
-    /// uses instead and which rule to write (amended 2026-10-05). The
-    /// sentence is the whole notice; it is also traced.
+    /// uses instead and which rule to write. The sentence is the whole notice; it is also traced.
     RuleMatchesNoTool(String),
     /// The verifier's checks, the quality gates and the contract checks run
     /// with the network open, because this platform's sandbox cannot deny it
-    /// (Windows; decision 0011, amended 2026-10-06). The sentence is the
+    /// (Windows; decision 0011). The sentence is the
     /// whole notice; it is also traced and in the run report. The worker's
     /// shell has its own notice ([`Notice::ShellNetworkOpen`]).
     ChecksNetworkOpen(String),
     /// The workers' shell commands run with the network open, because this
-    /// platform's sandbox cannot deny it (Windows; decision 0011, amended
-    /// 2026-10-07). The sentence is the whole notice; it is also traced when
-    /// the run opens, and each worker's shell says it in its first result
-    /// and in its description.
+    /// platform's sandbox cannot deny it (Windows; decision 0011). The sentence is the whole
+    /// notice; it is also traced when the run opens, and each worker's shell says it in its first
+    /// result and in its description.
     ShellNetworkOpen(String),
     /// What the run learned of a local route's server from the server itself:
     /// the Ollama version it reports, that it is older than the version the
@@ -323,6 +321,9 @@ pub struct Host {
     limiters: Limiters,
     orchestrator_config: OrchestratorConfig,
     admission: Arc<Admission>,
+    /// What this host measured of build folders: the estimate admission
+    /// plans disk with. Each run's workspaces note released folders in it.
+    build_sizes: Arc<crate::build_sizes::BuildSizes>,
     /// The shared, process-wide execution and agent-slot gate (decision
     /// 0067): every `Host` in this process shares one, so two open
     /// projects together cannot exceed the machine's own ceiling. Kept
@@ -344,6 +345,13 @@ pub struct Host {
     /// instead of the catalog address. Set only by tests, so they need no
     /// server on this machine.
     local_endpoints: BTreeMap<String, String>,
+    /// How the run-start key exchange check reaches a host: the network in a
+    /// production build, loopback only in a test build
+    /// ([`crate::tls_prober::default_prober`]).
+    key_exchange_prober: Arc<dyn crate::tls_prober::KeyExchangeProber>,
+    /// Route to the URL the key exchange check dials instead of the route's
+    /// catalog address. Set only by tests ([`Host::with_key_exchange_endpoint`]).
+    key_exchange_endpoints: BTreeMap<String, String>,
     /// Runs handed out by [`PreparedRun::into_orchestrator`], waiting for
     /// [`Host::finish_run`].
     ended: Mutex<BTreeMap<RunId, RunEnd>>,
@@ -385,7 +393,7 @@ pub struct Host {
     /// (decision 0087); cargo unless a test gives a fake.
     deps_tool: Arc<dyn crate::deps::DependencyTool>,
     /// Runs the installs of the other package managers, in the sandbox, with
-    /// consent (decision 0087, amended 2026-10-07); a fake in tests.
+    /// consent (decision 0087); a fake in tests.
     install_runner: Arc<dyn crate::deps::InstallRunner>,
     /// The key install answers are sealed with, instead of the per-user one
     /// ([`Host::with_consent_key`]).
@@ -465,8 +473,7 @@ pub(crate) fn tighter_rpm(
 /// [`MachineGate`] with (decision 0067): `config.max_agents` for the
 /// agent-slot and writer bounds (the same starting point `Limits::new` uses
 /// today), and this machine's own core count for `exec_slots`, since that
-/// bound is cores-and-memory-based, not configured (design, "Cores do not
-/// bound agents"). Only the *first* `Host` opened in a process actually seeds
+/// bound is cores-and-memory-based, not configured (decision 0067). Only the *first* `Host` opened in a process actually seeds
 /// the gate ([`process_machine_gate`] is a singleton); every later `Host`'s
 /// own value here is ignored in favor of the one already open. The shell's
 /// re-measure thread replaces these numbers with `kgraf-capacity::compute`'s
@@ -645,6 +652,8 @@ impl Host {
             Limits::new(config.max_items, config.max_agents).lift()?,
             gate.clone(),
         );
+        // Disk and build folders count in admission (`build_sizes`).
+        let build_sizes = crate::build_sizes::count_disk_in_admission(&admission, &state);
         let routes = config
             .routes
             .iter()
@@ -677,11 +686,14 @@ impl Host {
             limiters,
             orchestrator_config,
             admission,
+            build_sizes,
             machine_gate: gate,
             asks: None,
             permissions: Arc::new(kgraf_tools::PermissionControl::manual()),
             in_process: BTreeMap::new(),
             local_endpoints: BTreeMap::new(),
+            key_exchange_prober: crate::tls_prober::default_prober(),
+            key_exchange_endpoints: BTreeMap::new(),
             ended: Mutex::new(BTreeMap::new()),
             notices: Mutex::new(Vec::new()),
             worker_cap,
@@ -901,7 +913,7 @@ impl Host {
             GateOutcome::Unchecked(why) => notices(Notice::DependenciesUnchecked(why)),
         }
         // The other package managers' installs: run in the sandbox with
-        // consent, asked for first when unanswered (amended 2026-10-07).
+        // consent, asked for first when unanswered.
         let installs = crate::deps::ensure_installs(
             &self.config.root,
             &crate::deps::InstallEnv::for_checkout(&self.config.root),
@@ -928,8 +940,8 @@ impl Host {
     }
 
     /// The hosts a sandboxed install may reach: the run's own, else the
-    /// user's `install_registries` setting read now (decision 0087, amended
-    /// 2026-10-07). Unit tests never read the user's file.
+    /// user's `install_registries` setting read now (decision 0087). Unit tests never read the
+    /// user's file.
     fn install_hosts(&self) -> std::result::Result<crate::deps::InstallHosts, String> {
         match &self.config.install_hosts {
             Some(hosts) => Ok(hosts.clone()),
@@ -957,7 +969,7 @@ impl Host {
     }
 
     /// Run the other package managers' installs with `runner` instead of the
-    /// sandbox (decision 0087, amended 2026-10-07). For tests.
+    /// sandbox (decision 0087). For tests.
     pub fn with_install_runner(mut self, runner: Arc<dyn crate::deps::InstallRunner>) -> Self {
         self.install_runner = runner;
         self
@@ -1348,7 +1360,7 @@ impl Host {
                     // No configured parallel-slot count exists in
                     // `RunConfig` yet; `Some(0)` is "local, unconfigured",
                     // which `kgraf-capacity::compute` clamps up to 1
-                    // (design: "and 1 when none is configured").
+                    // (decision 0067: "and 1 when none is configured").
                     local_slots: Some(0),
                 },
                 // An override that is not a URL fails the build before this is
@@ -1477,6 +1489,56 @@ impl Host {
             &verified,
             notices,
         )
+    }
+
+    /// Start the key exchange check of each hosted route's server, once per
+    /// host, beside the run ([`crate::tls_check::spawn`]): the planner, the
+    /// workers and the non-generative model routes. Returns at once; each
+    /// result is posted to the returned queue when it arrives.
+    pub(crate) fn start_key_exchange_check(&self) -> kgraf_orchestrator::LateNotices {
+        let mut routes = self.route_set();
+        if let Ok(specs) = self.config.model_route_specs() {
+            routes.extend(specs.into_iter().map(|s| s.route));
+        }
+        let lookup = |v: &str| kgraf_core::legacy::env_var(v);
+        let late = kgraf_orchestrator::LateNotices::new();
+        crate::tls_check::spawn(
+            &routes,
+            &|r| match self.key_exchange_endpoints.get(&r.route) {
+                // A test named this route's server ([`Host::with_key_exchange_endpoint`]).
+                Some(url) => Ok(Some(url.clone())),
+                None => crate::tls_check::catalog_endpoint(
+                    r,
+                    self.in_process.contains_key(&r.route),
+                    &lookup,
+                ),
+            },
+            Arc::clone(&self.key_exchange_prober),
+            crate::tls_check::PROBE_WAIT,
+            &late,
+        );
+        late
+    }
+
+    /// Check key exchange through `prober` instead of the default
+    /// ([`crate::tls_prober::default_prober`]).
+    #[cfg(any(test, feature = "in-process-provider", feature = "test-support"))]
+    pub fn with_key_exchange_prober(
+        mut self,
+        prober: Arc<dyn crate::tls_prober::KeyExchangeProber>,
+    ) -> Self {
+        self.key_exchange_prober = prober;
+        self
+    }
+
+    /// Check `route`'s key exchange at `url` instead of its catalog address,
+    /// whatever serves the route, so a test with an in-process provider can
+    /// give the check a host.
+    #[cfg(any(test, feature = "in-process-provider", feature = "test-support"))]
+    pub fn with_key_exchange_endpoint(mut self, route: &str, url: &str) -> Self {
+        self.key_exchange_endpoints
+            .insert(route.to_owned(), url.to_owned());
+        self
     }
 
     /// The credential of each route of the set, from the environment: the one
@@ -1932,6 +1994,7 @@ impl Host {
         let workspaces = Arc::new(
             GitWorkspaces::new(manager.clone(), merge_back.clone())
                 .with_retention(self.worktree_retention())
+                .with_build_sizes(self.build_sizes.clone())
                 .with_permissions(self.permissions.clone()),
         );
         workspaces.warm_spare();
@@ -2031,6 +2094,9 @@ impl Host {
         // prefix stays one per vendor and model, 0043); none is called unless
         // the orchestrator or a worker chooses to.
         let model_specs = self.config.model_route_specs()?;
+        // Decision 0102: decision points that consult a decider, checked
+        // against the routes above before anything is built.
+        self.config.consult_specs()?;
         let model_calls = if model_specs.is_empty() {
             None
         } else {
@@ -2143,9 +2209,8 @@ impl Host {
         // The acceptance command always judges the merged result too, as a
         // root gate: a narrowed command ran only each contract's own tests,
         // and a whole command may be deferred to the root gate for a contract
-        // whose tree lacks other contracts' work (decision 0018, amended
-        // 2026-10-02). Either way a run never completes without it passing
-        // on the merged result. Computed before the verifier, which needs to
+        // whose tree lacks other contracts' work (decision 0018). Either way a run never completes
+        // without it passing on the merged result. Computed before the verifier, which needs to
         // know the root gate runs it.
         let (gate_commands, added_gate) =
             crate::scoped_check::with_whole_gate(gate_commands, &self.config.verify);
@@ -2163,7 +2228,7 @@ impl Host {
             notices,
         )
         .await?;
-        // Decision 0094, amended 2026-10-02: a rule naming an MCP tool is
+        // Decision 0094: a rule naming an MCP tool is
         // accepted when it is read, since a server's tools are known only once
         // it connects. Here every route's environment has connected its
         // servers, so a rule or allow-set tool that names none of the workers'
@@ -2283,7 +2348,8 @@ impl Host {
         // and the orchestrator may call them itself.
         let orchestrator = match model_calls {
             Some(calls) => orchestrator.with_model_kinds(Arc::new(
-                kgraf_orchestrator::ModelKindCalls::new(calls, run.as_str()),
+                kgraf_orchestrator::ModelKindCalls::new(calls, run.as_str())
+                    .with_consults(self.config.consult_specs()?),
             )),
             None => orchestrator,
         };
@@ -2305,6 +2371,10 @@ impl Host {
         // them, always.
         let mut start_notices = unmatched_rules;
         start_notices.extend(crate::run_start_notices::announce(&self.config, notices));
+        // Decision 0103: each hosted route's key exchange, one handshake per
+        // host, started beside the run and never waited for; each result is
+        // traced and reported when it arrives, or when the run ends.
+        let orchestrator = orchestrator.with_late_notices(self.start_key_exchange_check());
         if self.config.warn_rule_conflicts {
             let commands: Vec<(&'static str, &str)> =
                 std::iter::once(("verify", self.config.verify.as_str()))
@@ -2321,7 +2391,7 @@ impl Host {
                 notices(Notice::RuleConflict(conflict));
             }
         }
-        // Decision 0011, amended 2026-10-07: traced once with the run's other
+        // Decision 0011: traced once with the run's other
         // start notices; each worker's shell decides from the same platform
         // capability (`ShellTool`'s default `CheckNetwork::current`).
         start_notices.extend(announce_open_shell_network(
@@ -3615,7 +3685,7 @@ impl OrchestratorFactory for HostFactory {
 /// the schedule with that reason), everything else as `Build` with its class.
 pub(crate) fn factory_error(e: Error) -> OrchestratorError {
     match e {
-        Error::Orchestrator(e) => e,
+        Error::Orchestrator(e) => *e,
         Error::Credential(_) => OrchestratorError::MissingCredential(format!("{e:#}")),
         e => OrchestratorError::Build {
             transient: e.is_transient(),

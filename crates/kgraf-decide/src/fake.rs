@@ -6,11 +6,10 @@
 //! weights and no network**, which is what keeps the gates green on a machine that has
 //! never downloaded a checkpoint.
 //!
-//! And it is the control. An earlier experiment killed the code graph as a collision predictor by
-//! comparing it against a size-matched random baseline, and a later shuffled-label
-//! control scored 0.501 against the model's 0.613. A probe without a control measures
-//! nothing, so the control ships beside the mechanism rather than being written later
-//! by someone who already knows the answer.
+//! And it is the control. A size-matched random baseline ruled out the code graph as a collision
+//! predictor, and a shuffled-label control scored 0.501 against the model's 0.613. A probe without
+//! a control measures nothing, so the control ships beside the mechanism rather than being written
+//! later by someone who already knows the answer.
 
 use crate::decider::{Acceleration, DecideError, Decider, verify_answers, verify_state_size};
 use crate::decision::{Answer, AnswerSpace, Confidence, Question, State};

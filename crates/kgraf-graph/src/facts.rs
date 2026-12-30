@@ -156,6 +156,7 @@ impl GraphStore {
 
     /// One fact by id.
     pub fn fact(&self, id: i64) -> Result<Option<Fact>> {
+        self.count_read("fact");
         Ok(self
             .conn()
             .query_row(
@@ -169,6 +170,7 @@ impl GraphStore {
     /// Every fact about a subject and predicate, closed ones included, oldest
     /// first: the full history.
     pub fn fact_history(&self, subject: &str, predicate: &str) -> Result<Vec<Fact>> {
+        self.count_read("fact_history");
         let mut stmt = self.conn().prepare(&format!(
             "SELECT {COLUMNS} FROM facts WHERE subject = ?1 AND predicate = ?2
              ORDER BY valid_at, id"
@@ -180,6 +182,7 @@ impl GraphStore {
 
     /// Open facts with this predicate whose subject starts with `subject_prefix`.
     pub fn open_facts(&self, predicate: &str, subject_prefix: &str) -> Result<Vec<Fact>> {
+        self.count_read("open_facts");
         let mut stmt = self.conn().prepare(&format!(
             "SELECT {COLUMNS} FROM facts
              WHERE predicate = ?1 AND invalid_at IS NULL AND expired_at IS NULL

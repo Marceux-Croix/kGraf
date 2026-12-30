@@ -50,14 +50,12 @@ enum Msg {
 /// A running writer: the sending half of the channel, the thread's handle so
 /// it can be joined on shutdown, and this writer's own drop counter.
 ///
-/// `dropped` is **per-writer**, not one process-wide `static` (an earlier
-/// version used a bare `static AtomicU64`): a test process routinely runs
-/// several independent `DiagWriter`s in parallel threads, each writing to its
-/// own temp file, and a single shared counter let one test's dropped events
-/// get reported into a *different* test's file, whichever writer happened to
-/// process a message next. In production there is exactly one `DiagWriter`
-/// (the one behind [`init`]/[`record`]), so this is the same behavior there;
-/// it is only observable in a test that starts more than one.
+/// `dropped` is **per-writer**, not one process-wide `static` (not a bare `static AtomicU64`): a
+/// test process routinely runs several independent `DiagWriter`s in parallel threads, each writing
+/// to its own temp file, and a single shared counter would let one test's dropped events get
+/// reported into a *different* test's file, whichever writer happened to process a message next. In
+/// production there is exactly one `DiagWriter` (the one behind [`init`]/[`record`]), so this is
+/// the same behavior there; it is only observable in a test that starts more than one.
 ///
 /// `tx` is an `Option`: dropping it explicitly, before
 /// joining, is what lets the writer's `for msg in rx` loop see the channel
@@ -401,11 +399,9 @@ mod tests {
         );
     }
 
-    /// The bug this fixes: a writer with a full channel used to hang on
-    /// shutdown, because the sender was dropped only as an ordinary struct
-    /// field, after the blocking `join()` call had already started waiting
-    /// on a thread that could never see the channel disconnect while that
-    /// same sender was still alive on this call stack.
+    /// Guards against a writer with a full channel hanging on shutdown: if the sender were dropped
+    /// only as an ordinary struct field, after the blocking `join()` call, the thread could never
+    /// see the channel disconnect while that sender is still alive on this call stack.
     #[test]
     fn shutdown_does_not_hang_when_the_channel_is_full() {
         let dir = tempfile::tempdir().unwrap();

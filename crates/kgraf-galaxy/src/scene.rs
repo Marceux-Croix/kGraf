@@ -34,7 +34,7 @@ pub struct EdgeInput {
     pub target: u32,
     /// sRGB color, each channel 0..=1 (the reference design colors edges by type).
     pub color: [f32; 3],
-    /// Base intensity 0..=1 before density scaling. The evidence uses 0.25 within a
+    /// Base intensity 0..=1 before density scaling. The reference layout uses 0.25 within a
     /// cluster and 0.06 across; a call edge's confidence belongs here too (0010).
     pub intensity: f32,
 }

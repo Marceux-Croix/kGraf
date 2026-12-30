@@ -1,72 +1,35 @@
 # Decision 0028: Conversation files are never pruned
 
-**Status:** Accepted. Closes the open question in decision 0026 on whether
-conversation files are pruned.
-**Related:** decisions 0004, 0010, 0026, 0027
+**Status:** Accepted
+**Related:** [0010](0010-galaxy-ui-stack.md), [0026](0026-agent-communication-is-durable-prose.md),
+[0027](0027-contracts-are-amended-or-superseded.md)
 
----
+## In short
+
+The saved conversations between agents ([0026](0026-agent-communication-is-durable-prose.md)) are kept for good. Nothing is deleted, rotated or cut short. You can always see why an agent did what it did.
 
 ## Context
 
-Decision 0026 made agent communication durable plain-English markdown, keyed
-to stable pairs, and left pruning open because permanence collides with
-unbounded growth.
-
-It resolves in favor of permanence for three reasons.
-
-The interface promises an unabridged record: clicking an agent shows every
-message it sent or received. A pruning policy makes that promise conditional
-on age, which is a different and weaker promise.
-
-Permanence is what makes it memory rather than a log. The most valuable
-property of durable conversation, that past exchanges are first-class
-retrievable context, depends on the past still being there. A pruned
-conversation is exactly the one a returning agent needed.
-
-It is audit-grade. A system that spends the user's money autonomously should
-not be able to quietly remove the record of why. Nothing being removable is a
-stronger guarantee than a retention policy, and it is simpler to verify.
-
-### The growth is probably not the problem it sounds like
-
-Prose in markdown is small and compresses well, and volume is already bounded
-by a batched delivery policy that avoids streaming informational traffic. A
-pair exchanging fifty messages of a few hundred words accumulates tens of
-kilobytes.
-
-This should still be measured rather than assumed. If growth does become a
-problem, the answer is not pruning, since that is what this record
-forecloses. It is splitting files, archival storage that remains addressable,
-or a different representation. The record stays complete.
+The interface promises that you can see every message an agent sent or received. A record that
+spends your money should not be able to remove why it did.
 
 ## Decision
 
-Agent conversation files are permanent. Nothing is pruned, rotated,
-truncated, or archived out of the working set. The record grows
-monotonically.
+Conversation files only grow. The conversation about a replaced agreement is kept too.
 
-## Consequences
+## Why
 
-Conversation nodes compete with code nodes for the graph's rendering budget.
-A rendering cutover threshold (a point-sprite fallback for very large node
-counts) was set without conversations in mind, and agents plus code cross it
-sooner than code alone would.
+- A conversation that was pruned is the one a returning agent needed.
+- A rule that nothing is removed is stronger and easier to check than a retention policy.
+- Prose is small: fifty messages of a few hundred words are tens of kilobytes.
 
-The likely answer is that conversations render as a separate layer or
-satellite rather than in the primary field, following precedent from
-multi-project graph rendering support elsewhere in the design. This is a
-concern for future visual design work that an earlier record did not
-anticipate, and it is recorded here rather than discovered at render time.
+## Options rejected
 
-Repository growth should be measured over time and reported, so that a
-surprise is a finding rather than an incident.
+Any policy that keeps or deletes by age or size.
 
-A superseded contract's conversation survives it (decision 0027). The
-exchange that established an inadequate contract is part of why the work
-went the way it did, and is exactly the kind of context a later agent needs.
+## Consequences and limits
 
-## Alternatives considered
-
-None recorded separately; permanence is chosen directly against the
-alternative of some retention or pruning policy, for the three reasons
-stated above.
+- Repository size should be watched. If it becomes a problem, split or archive the files while keeping
+  them addressable.
+- Conversations take graph space alongside code, which very large graphs may need to handle
+  separately.

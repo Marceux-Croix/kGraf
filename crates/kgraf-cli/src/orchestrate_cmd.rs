@@ -34,6 +34,8 @@ pub struct OrchestrateArgs {
     pub planner: Option<String>,
     /// `--model-route kind=route:model` (decision 0089).
     pub model_routes: Vec<String>,
+    /// `--consult point=route:model` (decision 0102).
+    pub consult: Vec<String>,
     pub instruction: Option<PathBuf>,
     pub resume: Option<String>,
     pub run: Option<String>,
@@ -60,8 +62,8 @@ pub struct OrchestrateArgs {
     /// `RunConfig` into `kgraf-host`, which installs a `RoutedInterfaceReviewer`
     /// on the orchestrator next to `Host::contract_checks` (`host.rs`).
     pub interface_review: bool,
-    /// `--no-collapse-chains` turns this off (decision 0014, amendment of
-    /// 2026-10-14): a straight chain of contracts is made one contract.
+    /// `--no-collapse-chains` turns this off (decision 0014): a straight chain of contracts is made
+    /// one contract.
     pub collapse_chains: bool,
     /// `--early-nonparty`: contracts no interface binds are dispatched first
     /// within one round.
@@ -165,6 +167,7 @@ fn run_config(root: &Path, args: &OrchestrateArgs) -> RunConfig {
         routes: args.routes.clone(),
         planner: args.planner.clone(),
         model_routes: args.model_routes.clone(),
+        consult: args.consult.clone(),
         prices: args.prices.clone(),
         cap_run: None,
         cap_task: None,
@@ -227,102 +230,10 @@ fn run_config(root: &Path, args: &OrchestrateArgs) -> RunConfig {
     }
 }
 
-/// One line per notice, as the command always printed them.
+/// One line per notice: its label in a fixed-width column, then its text.
 fn notice_line(n: &Notice) -> String {
-    match n {
-        Notice::Cleaned(removed) => format!(
-            "cleaned    {} ({:?})",
-            removed.path.display(),
-            removed.cause
-        ),
-        Notice::Stranded { path, name } => format!(
-            "stranded   {}: its owner ran on another machine or in another PID namespace \
-             (or its host or process cannot be read); check, then run `kgraf clean {name}`",
-            path.display()
-        ),
-        Notice::CleanedMcpHome(path) => {
-            format!("cleaned    {} (a dead process's MCP home)", path.display())
-        }
-        Notice::CleanedCheckScratch(path) => format!(
-            "cleaned    {} (a dead process's contract-check scratch)",
-            path.display()
-        ),
-        Notice::AncestorReadRefused(detail) => format!("sandbox    {detail}"),
-        Notice::NoWorkerConfig(path) => format!(
-            "config     none ({} is absent): no MCP servers",
-            path.display()
-        ),
-        Notice::McpServer {
-            route,
-            server,
-            report,
-        } => format!("mcp        {route}: {server}: {report:?}"),
-        Notice::EstimatedSpend {
-            call,
-            model,
-            amount,
-            reason,
-        } => format!("estimated  ledger call {call} ({model}) at {amount}: {reason}"),
-        Notice::PrefixChanged { route, change } => format!(
-            "cache miss {route}: its shared prefix differs from the last run's in this process \
-             ({} -> {}); the first calls pay a cache write",
-            change.old, change.new
-        ),
-        Notice::DependenciesFetched { registry, summary } => {
-            format!("fetched    dependencies from {registry} (decision 0087): {summary}")
-        }
-        Notice::DependenciesUnchecked(why) => format!(
-            "deps       the offline dependency check could not decide, so nothing was fetched: \
-             {why}"
-        ),
-        Notice::DependenciesNotInstalled(missing) => {
-            format!("deps       not installed: {}", missing.join("; "))
-        }
-        Notice::DependenciesInstalled { ecosystem, summary } => {
-            format!("installed  {ecosystem} dependencies (decision 0087): {summary}")
-        }
-        Notice::GateCommands(commands) if commands.is_empty() => {
-            "gates      none: no test command was configured or found, so the run has no quality \
-             gate"
-                .to_owned()
-        }
-        Notice::GateCommands(commands) => format!("gates      {}", commands.join("; ")),
-        Notice::AcceptanceNarrowed {
-            command,
-            added_gate,
-        } => format!(
-            "accept     each contract runs the tests of its own files from `{command}`; the whole \
-             command runs on the merged result as a root gate{}",
-            if *added_gate { " (added)" } else { "" }
-        ),
-        Notice::AcceptanceWhole {
-            command,
-            added_gate,
-        } => format!(
-            "accept     each contract runs `{command}` whole; it also runs on the merged result \
-             as a root gate{}, and it is deferred to that gate for a contract that cannot pass it \
-             before the plan's other contracts merge",
-            if *added_gate { " (added)" } else { "" }
-        ),
-        Notice::OutputCapClamped { which, clamp } => {
-            format!("clamped    {}", clamp.sentence(which))
-        }
-        Notice::Reasoning(sentence) => format!("reasoning  {sentence}"),
-        Notice::RuleConflict(conflict) => format!("notice     {}", conflict.sentence()),
-        Notice::RuleMatchesNoTool(sentence) => format!("notice     {sentence}"),
-        Notice::ChecksNetworkOpen(sentence) | Notice::ShellNetworkOpen(sentence) => {
-            format!("sandbox    {sentence}")
-        }
-        Notice::LocalServer(sentence)
-        | Notice::VerifyVacuous(sentence)
-        | Notice::CapsIgnored(sentence)
-        | Notice::LocalPriorityOff(sentence) => format!("notice     {sentence}"),
-        Notice::GraphEmpty { root, files_seen } => format!(
-            "graph      empty after indexing {} ({files_seen} file(s) seen): no graph slices \
-             for this run, likely no supported language in the tree",
-            root.display()
-        ),
-    }
+    let (label, text) = n.label_and_text();
+    format!("{label:<10} {text}")
 }
 
 fn print_notice(n: Notice) {
@@ -628,7 +539,7 @@ pub fn run(root: &Path, args: OrchestrateArgs) -> Result<()> {
     // run is built, so building again is safe.
     //
     // A start can stop on two questions in turn (cargo's fetch, then the
-    // other package managers' installs, amended 2026-10-07): each is asked,
+    // other package managers' installs): each is asked,
     // then the run is built again. A third stop is not asked again.
     let mut asked_questions = 0;
     let prepared = loop {
@@ -801,9 +712,9 @@ pub fn run(root: &Path, args: OrchestrateArgs) -> Result<()> {
             Ok(outcome) => Ok(Some(outcome)),
             // An edit that changes no line sends nothing and changes nothing:
             // said, and not a failure (decision 0100).
-            Err(kgraf_host::Error::Orchestrator(
-                kgraf_orchestrator::OrchestratorError::NothingChanged,
-            )) => {
+            Err(kgraf_host::Error::Orchestrator(e))
+                if matches!(*e, kgraf_orchestrator::OrchestratorError::NothingChanged) =>
+            {
                 println!("edit       no line of the instruction changed; nothing was sent");
                 Ok(None)
             }
@@ -902,7 +813,7 @@ fn kept_lines(kept: &kgraf_host::Result<Vec<PathBuf>>, run: &RunId) -> Vec<Strin
 /// as `schedule run-now` see a blocked or stopped run as the failure it is.
 pub(crate) fn ensure_completed(report: &kgraf_orchestrator::RunReport) -> Result<()> {
     use kgraf_orchestrator::RunStatus;
-    // A change this session asked for that did not apply fails the exit,
+    // A change this run asked for that did not apply fails the exit,
     // named with why (decision 0100): never read as a success.
     let missed: Vec<String> = report
         .changes
@@ -930,7 +841,7 @@ pub(crate) fn ensure_completed(report: &kgraf_orchestrator::RunReport) -> Result
     }
 }
 
-/// `kgraf clean <worktree>`: remove a worktree on the owner's word (see
+/// `kgraf clean <worktree>`: remove a worktree when the user asks (see
 /// `kgraf_host::clean`).
 pub fn clean(root: &Path, name: &str, force: bool) -> Result<PathBuf> {
     Ok(kgraf_host::clean(root, name, force)?)
@@ -1742,10 +1653,8 @@ mod tests {
             "nothing measured, nothing printed"
         );
         report.latency = vec![
-            "latency small_request_dispatch (B2): 120.0 ms = kgraf 120.0 + model 0.0 + tools 0.0"
-                .into(),
-            "latency contract_merged (B10): 900.0 ms = kgraf 300.0 + model 600.0 + tools 0.0"
-                .into(),
+            "latency small_request_dispatch: 120.0 ms = kgraf 120.0 + model 0.0 + tools 0.0".into(),
+            "latency contract_merged: 900.0 ms = kgraf 300.0 + model 600.0 + tools 0.0".into(),
         ];
         let lines: Vec<String> = report_lines(&report)
             .into_iter()
@@ -1754,8 +1663,8 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "latency    small_request_dispatch (B2): 120.0 ms = kgraf 120.0 + model 0.0 + tools 0.0",
-                "latency    contract_merged (B10): 900.0 ms = kgraf 300.0 + model 600.0 + tools 0.0",
+                "latency    small_request_dispatch: 120.0 ms = kgraf 120.0 + model 0.0 + tools 0.0",
+                "latency    contract_merged: 900.0 ms = kgraf 300.0 + model 600.0 + tools 0.0",
             ]
         );
     }
@@ -1976,6 +1885,7 @@ mod tests {
             routes: vec!["ollama:llama3".into()],
             planner: None,
             model_routes: Vec::new(),
+            consult: Vec::new(),
             instruction: None,
             resume: None,
             run: Some("r1".into()),
@@ -2368,6 +2278,15 @@ mod tests {
                 "/p/.kgraf/worker.json"
             ))),
             "config     none (/p/.kgraf/worker.json is absent): no MCP servers"
+        );
+        assert_eq!(
+            notice_line(&Notice::Cleaned(kgraf_sandbox::OrphanRemoval {
+                path: PathBuf::from("/b/.scratch/w"),
+                cause: kgraf_sandbox::OrphanCause::NotRemoved {
+                    reason: "permission denied".into()
+                },
+            })),
+            "not removed /b/.scratch/w: permission denied; remove it by hand"
         );
         assert_eq!(
             notice_line(&Notice::CleanedMcpHome(PathBuf::from("/h/w1"))),

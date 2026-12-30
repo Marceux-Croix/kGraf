@@ -212,6 +212,7 @@ struct Edge<'a> {
 
 /// Rank the indexed repository's definitions (see the module documentation).
 pub fn rank_repository(store: &GraphStore, request: &RankRequest) -> Result<RepoRank> {
+    store.count_read("rank_repository");
     // defines[ident] = files defining it; references[ident] = referencing files, one
     // entry per reference (aider's list, counted with `Counter`).
     let mut defines: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();

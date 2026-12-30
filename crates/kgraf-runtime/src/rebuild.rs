@@ -526,6 +526,7 @@ impl TranscriptBuilder {
                 if reason == crate::worker::STEER_ABANDON_BEFORE_SEND_REASON
                     || reason == crate::worker::DEADLINE_ABANDON_BEFORE_SEND_REASON
                     || reason == crate::worker::CANCEL_BEFORE_SEND_REASON
+                    || reason == crate::worker::HARD_CUT_BEFORE_SEND_REASON
                 {
                     self.rounds = self.rounds.saturating_sub(1);
                 }
@@ -1502,7 +1503,7 @@ mod tests {
     /// the first segment's dangling open tool call leaked into the second
     /// segment's `Stop`, which found `open` non-empty and refused with
     /// `EndedWithOpenCalls`; a resume then saw an out-of-order transcript
-    /// instead of a completed one. With the fix, the second segment's own
+    /// instead of a completed one. The second segment's own
     /// `Context` clears that state first, and the whole history reads as
     /// `AlreadyCompleted`, which is the truth: there is nothing to resume.
     #[test]

@@ -361,8 +361,7 @@ impl Provider for WorkerFake {
         // at the boundary after that. `STUBBORN` writes the same content
         // (no measured progress); `PERSISTENT` writes new content and is big
         // again only after its first compaction, so the runtime compacts it a
-        // second time and it then finishes small (decision 0095, amendment
-        // of 2026-10-06).
+        // second time and it then finishes small (decision 0095).
         let compacted = request.messages.first().is_some_and(|m| {
             m.content.iter().any(|c| {
                 c.as_text()

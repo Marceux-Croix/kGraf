@@ -1,7 +1,8 @@
 //! The acceptance check of one attempt. The order of its steps matters (see
 //! [`CommandVerifier`]).
 
-use crate::gates::run_confined;
+use crate::gate_folder::GateFolder;
+use crate::gates::{run_confined, run_confined_with};
 use crate::workspaces::GitWorkspaces;
 use kgraf_orchestrator::{
     OpenContract, Verdict, VerifiedCommit, Verifier, placeholder_left_in_place_reason,
@@ -56,10 +57,9 @@ use std::time::Duration;
 /// check's leftovers (step 6) are judged against the worker's tree. What the
 /// worker's run left is kept out of the check instead (below).
 ///
-/// **Nothing the worker's run left is a check input** (decision 0084, amended
-/// 2026-10-06). The check's temporary folder, tool homes and cargo target
-/// folder are a new folder of its own outside the worker's writable roots
-/// (`crate::gates::run_confined`), its target folder's `debug` profile a
+/// **Nothing the worker's run left is a check input** (decision 0084). The check's temporary
+/// folder, tool homes and cargo target folder are a new folder of its own outside the worker's
+/// writable roots (`crate::gates::run_confined`), its target folder's `debug` profile a
 /// copy-on-write clone of the checkout's ([`warm_build_folder`]), never the worker's
 /// `<scratch>/target`; and ignored files in the tree are removed before it
 /// runs. A forged test binary or forged build records in the worker's build
@@ -586,7 +586,7 @@ fn on_tip_notice(contract: &str, command: &str, tip: &str) -> String {
 const DEPENDENT_OUTPUT_CAP: usize = 4_000;
 
 /// What the checks of an attempt's dependent packages said
-/// ([`check_dependents`]; decision 0018, amended 2026-10-12).
+/// ([`check_dependents`]; decision 0018).
 #[derive(Debug, Default)]
 struct DependentsOutcome {
     /// A failure that is this attempt's: the attempt fails with it.
@@ -683,15 +683,17 @@ fn check_dependents(
         // base can add a dependent or an edge.
         let chosen = dependents(whole, ws.root(), writes, open, DEPENDENTS_CAP);
         out.over_cap = chosen.over_cap;
+        // One worktree, run in sequence: one build folder for all of them.
+        let mut folder = GateFolder::new(warm);
         for d in chosen.run {
-            match run_confined(
+            match run_confined_with(
+                &mut folder,
                 ws,
                 manager.repo(),
                 denies,
                 &d.command,
                 timeout,
                 DEPENDENT_OUTPUT_CAP,
-                warm,
             ) {
                 Ok((true, _)) => out.passed.push(d.command),
                 Ok((false, output)) => failed.push((d.command, output, ws.root().to_path_buf())),
@@ -711,19 +713,20 @@ fn check_dependents(
     let short: String = tip.chars().take(12).collect();
     let failing: Vec<String> = failed.iter().map(|(c, _, _)| clean(c)).collect();
     let ran = with_worktree(manager, &tip, |ws| {
+        let mut folder = GateFolder::new(warm);
         for (command, output, root) in failed {
             // One failure tied to the attempt fails it; the rest need not run.
             if out.against.is_some() {
                 break;
             }
-            let tip_run = run_confined(
+            let tip_run = run_confined_with(
+                &mut folder,
                 ws,
                 manager.repo(),
                 denies,
                 &command,
                 timeout,
                 DEPENDENT_OUTPUT_CAP,
-                warm,
             )
             .map(|(ok, o)| (ok, o, ws.root().to_path_buf()));
             judge_dependent(
@@ -862,7 +865,7 @@ pub(crate) const DEFERRED_BRIEF: &str = "If that command can only pass once othe
 const DEFERRED_OUTPUT_CHARS: usize = 300;
 
 /// The notice of an attempt whose check was deferred to the root gate
-/// (decision 0018, amended 2026-10-02 and 2026-10-10). Named per contract:
+/// (decision 0018). Named per contract:
 /// the run's notices are a set.
 fn deferred_notice(contract: &str, command: &str, waits: &Waits, failed: &str) -> String {
     let failed: String = failed.trim().chars().take(DEFERRED_OUTPUT_CHARS).collect();
@@ -1583,8 +1586,8 @@ impl Verifier for CommandVerifier {
             }
             // Nor anything git ignores that the worker's run left: a build
             // tool's records of what it built would let the check skip the
-            // build or the test of the committed sources (decision 0084,
-            // amended 2026-10-06). The dependency links are made again.
+            // build or the test of the committed sources (decision 0084).
+            // The dependency links are made again.
             if let Err(e) = merge_back.remove_ignored(&attempt) {
                 return fail(
                     attempt,
@@ -1593,32 +1596,35 @@ impl Verifier for CommandVerifier {
             }
             // 4. The acceptance command, confined, in the worker's tree; its
             // process group is killed when its shell exits. Narrowed to the
-            // tests of the contract's files (decision 0018 amendment): the
+            // tests of the contract's files (decision 0018): the
             // whole command runs as the root gate on the merged result.
             let scope = check_scope(&whole, &contract, ws.root());
             let command = scope.command(&whole);
-            let (mut passed, mut output) = run_confined(
+            // The checks below run in sequence in this one tree and share one
+            // build folder, cloned from the warm one once.
+            let mut folder = GateFolder::new(warm.as_deref());
+            let (mut passed, mut output) = run_confined_with(
+                &mut folder,
                 &ws,
                 manager.repo(),
                 &denies,
                 &command,
                 timeout,
                 CHECK_OUTPUT_CAP,
-                warm.as_deref(),
             )?;
             // A gate remediation must also pass the failing gate's own
             // commands: the run's check alone can pass on the code the gate
             // failed on, which would accept a remediation that fixed nothing.
             let mut failing = command.clone();
             for gate_command in contract.gate_commands.iter().filter(|_| passed) {
-                let (ok, out) = run_confined(
+                let (ok, out) = run_confined_with(
+                    &mut folder,
                     &ws,
                     manager.repo(),
                     &denies,
                     gate_command,
                     timeout,
                     CHECK_OUTPUT_CAP,
-                    warm.as_deref(),
                 )?;
                 if !ok {
                     (passed, output, failing) = (false, out, gate_command.clone());
@@ -1643,14 +1649,14 @@ impl Verifier for CommandVerifier {
                         .is_some();
                 if kgraf_orchestrator::vacuous_check(&command) || zero_test {
                     for check in &contract.contract_checks {
-                        let (ok, out) = run_confined(
+                        let (ok, out) = run_confined_with(
+                            &mut folder,
                             &ws,
                             manager.repo(),
                             &denies,
                             check,
                             timeout,
                             CHECK_OUTPUT_CAP,
-                            warm.as_deref(),
                         )?;
                         if !ok {
                             (passed, output, failing) = (false, out, check.clone());
@@ -1669,14 +1675,14 @@ impl Verifier for CommandVerifier {
             let mut contract_test_failed = false;
             for t in contract.interface_tests.iter().filter(|_| passed) {
                 let line = t.shell_line();
-                let (ok, out) = run_confined(
+                let (ok, out) = run_confined_with(
+                    &mut folder,
                     &ws,
                     manager.repo(),
                     &denies,
                     &line,
                     timeout,
                     CHECK_OUTPUT_CAP,
-                    warm.as_deref(),
                 )?;
                 if !ok {
                     output = format!(
@@ -1689,7 +1695,8 @@ impl Verifier for CommandVerifier {
                     break;
                 }
             }
-            // Decision 0018, amended 2026-10-02: the whole command judges the
+            drop(folder);
+            // Decision 0018: the whole command judges the
             // whole instruction. On an attempt whose tree lacks other open
             // contracts of the plan, it can fail on their missing work, and
             // no attempt of a contract they depend on could ever pass. The
@@ -1708,13 +1715,11 @@ impl Verifier for CommandVerifier {
             // verdict stays a failure; its reason says which
             // (`base_attribution`).
             //
-            // Amended 2026-10-10: a narrowed check is treated the same way
-            // when it needs files open contracts write that the tree lacks
-            // (`Waits`). A contract that writes only a new workspace's
-            // manifests has its check narrowed to the new packages, which
-            // cannot build before their sources merge; it was failed for
-            // their absence on every attempt. A narrowed check that needs
-            // no such file runs at the base only as before: never.
+            // A narrowed check is treated the same way when it needs files open contracts write
+            // that the tree lacks (`Waits`). A contract that writes only a new workspace's
+            // manifests has its check narrowed to the new packages, which cannot build before their
+            // sources merge; it was failed for their absence on every attempt. A narrowed check
+            // that needs no such file runs at the base only as before: never.
             let mut deferred: Option<String> = None;
             let waits = Waits::of(&whole, &scope, ws.root(), &unmerged);
             let at_base = !passed
@@ -1729,10 +1734,9 @@ impl Verifier for CommandVerifier {
                     .flat_map(|o| o.writes.iter().map(|w| w.path.as_str()))
                     .collect();
                 let ran = run_at_rooted(&manager, ws.head(), &denies, &command, timeout);
-                // Amended 2026-10-11: a failure that names a file this
-                // contract wrote, and that the dispatch base did not show,
-                // is this contract's own defect. It is never deferred: the
-                // worker gets the error while it can still fix it.
+                // A failure that names a file this contract wrote, and that the dispatch base did
+                // not show, is this contract's own defect. It is never deferred: the worker gets
+                // the error while it can still fix it.
                 let own = match &ran {
                     Ok((false, base_out, base_root)) if !waits.is_empty() => own_file_failure(
                         &output,
@@ -1867,11 +1871,10 @@ impl Verifier for CommandVerifier {
             if !left.changed.is_empty() {
                 return fail(attempt, changed_reason(&command, &left.changed));
             }
-            // Decision 0018, amended 2026-10-12: the earlier behavior
-            // signal. A narrowed check runs only the contract's own package,
-            // which often has no tests, so a semantic defect surfaced only at
-            // the root gate. The packages that depend on this one and can
-            // build now run too; only a failure tied to this attempt fails it.
+            // Decision 0018, the behavior signal. A narrowed check runs only the contract's own
+            // package, which often has no tests, so a semantic defect would surface only at the
+            // root gate. The packages that depend on this one and can build run too; only a failure
+            // tied to this attempt fails it.
             let dependents = match (&commit, &scope) {
                 (Some(sha), crate::scoped_check::Scope::Narrowed { .. })
                     if deferred.is_none() && contract.gate_commands.is_empty() =>
@@ -2107,7 +2110,7 @@ impl Verifier for CommandVerifier {
         }
         let scope = check_scope(&self.command, contract, workspace);
         let text = crate::scoped_check::brief(&scope, &self.command)?;
-        // Decision 0018, amended 2026-10-02: the worker is told when the whole
+        // Decision 0018: the worker is told when the whole
         // check may be deferred, so it does not chase files of other
         // contracts that the check needs.
         if self.root_gate && matches!(scope, crate::scoped_check::Scope::Whole { .. }) {

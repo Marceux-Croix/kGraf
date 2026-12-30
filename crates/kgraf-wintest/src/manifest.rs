@@ -4,7 +4,7 @@
 //! and calls `kgraf-wintest pack` (built for the build machine), which reads
 //! cargo's JSON messages through [`plan_from_messages`] and writes the
 //! manifest. The runner on Windows reads the same manifest. The rules live
-//! here, in one table each, so a reviewer sees in one place what runs, in
+//! here, in one table each, so a reader sees in one place what runs, in
 //! which set, and what is left out and why.
 
 use std::collections::BTreeSet;

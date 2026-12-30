@@ -1,7 +1,7 @@
 //! A run loop that ends on an error still releases what it held. The
 //! admission gate and its `MachineGate` are process-wide: a run that returned
-//! on an error with a worker in flight used to keep that worker's agent slot
-//! and work item for the life of the process, and leave the worker running.
+//! on an error with a worker in flight must not keep that worker's agent slot and work item for the
+//! life of the process, or leave the worker running.
 //!
 //! The failure is real, not mocked: the graph store refuses every write of
 //! the run record (a trigger on its table), so the loop's next record save

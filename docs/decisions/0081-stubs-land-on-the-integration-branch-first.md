@@ -1,55 +1,36 @@
-# Decision 0081: An interface contract's placeholder implementation is committed onto the shared branch before any party is dispatched
+# Decision 0081: Placeholder code for shared interfaces is committed before work starts
 
 **Status:** Accepted
-**Related:** decisions 0018, 0023, 0026, 0027, 0030, 0031, 0076
+**Related:** [decision 0018](0018-continuous-merge-and-gate-nodes.md), [decision 0030](0030-mechanical-classification-and-early-detection.md), [decision 0086](0086-empty-attempts-checked-against-a-placeholder.md)
+
+## In short
+
+Sometimes one task builds code that another will use. kGraf first writes a **stub**: placeholder code that declares each function without implementing it. Once checks on the stub pass, kGraf commits it to the run's branch. Every **worker** (agent doing one task) then starts from code that already compiles against it.
+
+Words used on this page:
+
+- A **worker** is an agent that carries out one task.
+- A **held** task is paused until you act.
+- To **dispatch** a task is to start a worker on it.
+- A **brief** is the written instructions a worker is given.
+- The **run branch** (or integration branch) is the git branch where a run's finished work collects.
 
 ## Context
 
-kGraf already proves an interface is soundly checkable before either its producer or its
-consumer is dispatched: the consumer's expectations and its test are proven to compile against
-a trivial placeholder of the producer's side, and proven to fail against that placeholder and
-pass against a correct reference. That proves the interface itself is sound. It does not
-touch what each worker actually starts from: a worker dispatched after these checks pass still
-branched from whatever the shared integration branch happened to already contain, which had
-never actually seen the placeholder. A consumer's first real look at the producer's interface
-was still the contract's written brief, not code its own tools had already accepted.
+The checks prove the interface is sound. But a worker started afterward had only the written brief, on a branch that had never seen the stubs.
 
 ## Decision
 
-**Once an interface contract's checks pass, and before either party of it is dispatched, its
-placeholder implementation is committed onto the run's own shared integration branch**, one
-commit per version of the interface. Every working copy created after this point, for either
-party, branches from a point that already compiles against the interface, not from a brief
-describing one.
+- One commit per interface version, before either party is dispatched.
+- It goes through the normal merge path, so it gets the same safety checks. Only trusted git attributes apply, no git hooks or filesystem watchers run, and protected paths are refused.
+- A failure to commit holds the run, like any check failure.
+- A producer that leaves a stub unchanged is caught by byte comparison and the file is named.
 
-**The placeholder lands through kGraf's existing merge-back path, never a separate git
-mechanism of its own.** This means a landed placeholder gets every safety property a worker's
-own finished attempt already gets: attributes are read only from the trusted, already-merged
-tree, git hooks and filesystem watchers are disabled for every git process involved, and an
-attempt touching a protected path (git's own configuration, or kGraf's own state) is refused
-loudly, naming the path, rather than merged.
+## Options rejected
 
-**A producer that simply leaves the placeholder in place, rather than replacing it with a real
-implementation, is caught.** kGraf compares the producer's delivered content at each
-placeholder's own path against the placeholder's own committed content, byte for byte; any
-path still identical is named as left unimplemented.
+- Writing the files into git without a checkout: it would repeat every safety check.
+- Marker comments instead of byte comparison: they need comment rules per language and would change the file after it was checked.
 
-## Consequences
+## Consequences and limits
 
-- Every party of a checked interface contract dispatches into a working copy that already
-  compiles against the interface, not a brief describing one.
-- A placeholder commit is a real, ordinary commit in the run's own history, one per interface
-  version, and reads no differently from a worker's own attempt in that history.
-- A failure to land a placeholder (a refusal, a conflict, an error) is surfaced and holds the
-  run, exactly like any other interface check failure, never silently skipped.
-
-## Alternatives considered
-
-- **Write the placeholder's tree directly, without a full working copy checkout.** Faster, but
-  rejected: every one of merge-back's existing safety checks would need reimplementing and
-  reverifying in a second place, and a future improvement to those checks would not
-  automatically cover this second path.
-- **Detect an unimplemented placeholder with a marker comment instead of byte comparison.**
-  Rejected: a marker cannot be language-agnostic without a comment syntax table for every
-  supported language, and adding it after the placeholder was already proven to compile would
-  make the committed file differ from the one actually checked.
+Stub commits are ordinary commits in the run's history.

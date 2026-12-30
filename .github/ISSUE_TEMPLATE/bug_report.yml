@@ -61,5 +61,6 @@ body:
   - type: input
     id: provider
     attributes:
-      label: Provider route, if any
+      label: Model route, if any
+      description: The `--route` value you used, as route id and model name.
       placeholder: kimi:<model-id>

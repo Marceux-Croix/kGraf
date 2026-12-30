@@ -41,7 +41,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::ScheduleError;
@@ -91,18 +91,17 @@ CREATE TABLE IF NOT EXISTS manual_locks (
 );
 ";
 
-fn to_millis(t: DateTime<Utc>) -> i64 {
-    t.timestamp_millis()
+fn to_millis(t: Timestamp) -> i64 {
+    crate::instant::to_millis(t)
 }
 
 /// The inverse of [`to_millis`]. Every value this store ever writes came from
-/// `to_millis` applied to a real `DateTime<Utc>`, so this should never fail in
+/// `to_millis` applied to a real instant, so this should never fail in
 /// practice; it returns a typed error rather than panicking (no `unwrap`/`expect`
 /// outside tests) because a hand-edited or corrupted database
 /// file is exactly the case a panic would hide the cause of.
-fn from_millis(millis: i64, column: &'static str) -> Result<DateTime<Utc>, ScheduleError> {
-    DateTime::from_timestamp_millis(millis)
-        .ok_or(ScheduleError::CorruptTimestamp { millis, column })
+fn from_millis(millis: i64, column: &'static str) -> Result<Timestamp, ScheduleError> {
+    crate::instant::from_millis(millis).ok_or(ScheduleError::CorruptTimestamp { millis, column })
 }
 
 /// Whether `table` already has a column named `column`, via `PRAGMA table_info`.
@@ -118,14 +117,8 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Sche
     Ok(false)
 }
 
-fn to_chrono_duration(
-    d: Duration,
-    context: &'static str,
-) -> Result<chrono::Duration, ScheduleError> {
-    chrono::Duration::from_std(d).map_err(|_| ScheduleError::DurationOutOfRange {
-        duration: d,
-        context,
-    })
+fn plus(t: Timestamp, d: Duration, context: &'static str) -> Result<Timestamp, ScheduleError> {
+    crate::instant::add_std(t, d, context)
 }
 
 /// One row [`ScheduleStore::expired_claims`] found: a claimed occurrence whose lease
@@ -134,7 +127,7 @@ fn to_chrono_duration(
 /// `record_deferral` is retrying.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExpiredClaim {
-    pub due_at: DateTime<Utc>,
+    pub due_at: Timestamp,
     pub deferred_count: u32,
     /// The occurrence was set aside because a manual run held the schedule
     /// ([`HELD_FOR_MANUAL_RUN`]), not because a claimant crashed. It has had no
@@ -152,7 +145,7 @@ pub enum ClaimOutcome {
     /// `generation` is the fencing token: pass it back to `record_outcome` or
     /// `renew_lease` to prove this claim is still the current one.
     Claimed {
-        lease_expires_at: DateTime<Utc>,
+        lease_expires_at: Timestamp,
         generation: i64,
     },
     /// Someone else already holds an unexpired claim, the schedule is disabled, or
@@ -164,7 +157,7 @@ pub enum ClaimOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManualClaim {
     /// This caller holds the schedule's manual lock until `lease_expires_at`.
-    Claimed { lease_expires_at: DateTime<Utc> },
+    Claimed { lease_expires_at: Timestamp },
     /// The schedule is disabled (by the user or by repeated failures) and the
     /// caller did not force the run.
     Disabled { reason: String },
@@ -184,14 +177,11 @@ pub enum TickDecision {
     /// `last_seen` still advances to `due`, in the same transaction, so a dropped
     /// occurrence is never re-proposed on the next tick - only a *newer* occurrence
     /// (one later than `due`) will be found from here on.
-    Dropped { due: DateTime<Utc> },
+    Dropped { due: Timestamp },
     /// The closure named `due` to attempt claiming; `last_seen` now names `due`, and
     /// `claim` is the result (which may still be `NotClaimed`, if another instance's
     /// claim on it is still live).
-    Evaluated {
-        due: DateTime<Utc>,
-        claim: ClaimOutcome,
-    },
+    Evaluated { due: Timestamp, claim: ClaimOutcome },
 }
 
 /// A schedule's failure bookkeeping.
@@ -328,9 +318,9 @@ impl ScheduleStore {
     pub fn claim_occurrence(
         &self,
         schedule_id: &str,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
         claimant: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
         lease: Duration,
     ) -> Result<ClaimOutcome, ScheduleError> {
         self.register_schedule(schedule_id)?;
@@ -341,10 +331,9 @@ impl ScheduleStore {
             params![schedule_id, to_millis(due_at)],
         )?;
 
-        let lease_duration = to_chrono_duration(lease, "claim lease")?;
         let now_millis = to_millis(now);
         let due_millis = to_millis(due_at);
-        let lease_expires_at = now + lease_duration;
+        let lease_expires_at = plus(now, lease, "claim lease")?;
         let lease_expires_millis = to_millis(lease_expires_at);
 
         // A manual run holds this schedule: the occurrence must not start beside
@@ -433,11 +422,11 @@ impl ScheduleStore {
         &self,
         schedule_id: &str,
         holder: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
         lease: Duration,
         force: bool,
     ) -> Result<ManualClaim, ScheduleError> {
-        let lease_expires_at = now + to_chrono_duration(lease, "manual run lease")?;
+        let lease_expires_at = plus(now, lease, "manual run lease")?;
         self.register_schedule(schedule_id)?;
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         let outcome = (|| -> Result<ManualClaim, ScheduleError> {
@@ -498,10 +487,10 @@ impl ScheduleStore {
         &self,
         schedule_id: &str,
         holder: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
         lease: Duration,
     ) -> Result<bool, ScheduleError> {
-        let expires = now + to_chrono_duration(lease, "manual run lease")?;
+        let expires = plus(now, lease, "manual run lease")?;
         let now_millis = to_millis(now);
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         let outcome = (|| -> Result<bool, ScheduleError> {
@@ -551,15 +540,14 @@ impl ScheduleStore {
     pub fn renew_lease(
         &self,
         schedule_id: &str,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
         claimant: &str,
         generation: i64,
-        now: DateTime<Utc>,
+        now: Timestamp,
         lease: Duration,
-    ) -> Result<DateTime<Utc>, ScheduleError> {
-        let lease_duration = to_chrono_duration(lease, "renewed lease")?;
+    ) -> Result<Timestamp, ScheduleError> {
         let now_millis = to_millis(now);
-        let new_expiry = now + lease_duration;
+        let new_expiry = plus(now, lease, "renewed lease")?;
         let new_expiry_millis = to_millis(new_expiry);
 
         let updated = self.conn.execute(
@@ -612,10 +600,10 @@ impl ScheduleStore {
     pub fn release_claim(
         &self,
         schedule_id: &str,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
         claimant: &str,
         generation: i64,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<bool, ScheduleError> {
         let updated = self.conn.execute(
             "UPDATE occurrences
@@ -643,7 +631,7 @@ impl ScheduleStore {
     pub fn record_outcome(
         &self,
         schedule_id: &str,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
         claimant: &str,
         generation: i64,
         outcome: &RunOutcome,
@@ -803,7 +791,7 @@ impl ScheduleStore {
     /// every firing after it too. [`advance_last_seen`](Self::advance_last_seen)
     /// exists precisely to record "evaluated as of `now`" on *every* tick, whether
     /// or not anything was due.
-    pub fn last_seen(&self, schedule_id: &str) -> Result<Option<DateTime<Utc>>, ScheduleError> {
+    pub fn last_seen(&self, schedule_id: &str) -> Result<Option<Timestamp>, ScheduleError> {
         self.register_schedule(schedule_id)?;
         let millis: Option<i64> = self.conn.query_row(
             "SELECT last_seen_millis FROM schedules WHERE schedule_id = ?1",
@@ -822,7 +810,7 @@ impl ScheduleStore {
     pub fn advance_last_seen(
         &self,
         schedule_id: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<(), ScheduleError> {
         self.register_schedule(schedule_id)?;
         self.conn.execute(
@@ -839,18 +827,16 @@ impl ScheduleStore {
     /// advances `last_seen` to exactly that occurrence and claims it, all inside one
     /// `BEGIN IMMEDIATE` transaction.
     ///
-    /// This closes a crash window: the previous
-    /// design read `last_seen`, unconditionally advanced it to `now` (not to any
-    /// particular occurrence), and only afterward attempted the claim, as three
-    /// separate statements. A crash between the advance and the claim left `last_seen`
-    /// already past the occurrence nobody had actually claimed - it was never
-    /// attempted again, and `claim_occurrence`'s own lease-expiry reclaim path (built
-    /// for exactly this kind of crash) never ran, because nothing ever asked to claim
-    /// that occurrence a second time. Advancing only to the occurrence this same
-    /// transaction is about to claim, atomically with the claim itself, means either
-    /// both happen (committed together) or neither does (rolled back together) - a
-    /// crash before commit leaves `last_seen` exactly where it was, and the next tick
-    /// makes the identical decision and tries again.
+    /// This closes a crash window: reading `last_seen`, advancing it to `now` (not to any
+    /// particular occurrence) and only then claiming, as three separate statements, could strand an
+    /// occurrence. A crash between the advance and the claim left `last_seen` already past the
+    /// occurrence nobody had actually claimed - it was never attempted again, and
+    /// `claim_occurrence`'s own lease-expiry reclaim path (built for exactly this kind of crash)
+    /// never ran, because nothing ever asked to claim that occurrence a second time. Advancing only
+    /// to the occurrence this same transaction is about to claim, atomically with the claim itself,
+    /// means either both happen (committed together) or neither does (rolled back together) - a
+    /// crash before commit leaves `last_seen` exactly where it was, and the next tick makes the
+    /// identical decision and tries again.
     ///
     /// `BEGIN IMMEDIATE` (not a plain `BEGIN`) takes the write lock up front, which is
     /// what closes a boundary race: two connections evaluating
@@ -867,12 +853,10 @@ impl ScheduleStore {
     pub fn tick_schedule(
         &self,
         schedule_id: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
         claimant: &str,
         lease: Duration,
-        decide: impl FnOnce(
-            Option<DateTime<Utc>>,
-        ) -> Result<Option<(DateTime<Utc>, bool)>, ScheduleError>,
+        decide: impl FnOnce(Option<Timestamp>) -> Result<Option<(Timestamp, bool)>, ScheduleError>,
     ) -> Result<TickDecision, ScheduleError> {
         self.register_schedule(schedule_id)?;
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
@@ -946,7 +930,7 @@ impl ScheduleStore {
     pub fn clamp_last_seen(
         &self,
         schedule_id: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<bool, ScheduleError> {
         self.register_schedule(schedule_id)?;
         let updated = self.conn.execute(
@@ -975,7 +959,7 @@ impl ScheduleStore {
     pub fn expired_claims(
         &self,
         schedule_id: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<Vec<ExpiredClaim>, ScheduleError> {
         let mut stmt = self.conn.prepare(
             "SELECT due_at_millis, deferred_count, COALESCE(claimant, '') = ?3 FROM occurrences
@@ -1016,8 +1000,8 @@ impl ScheduleStore {
     pub fn drop_held_for_manual_run(
         &self,
         schedule_id: &str,
-        due_at: DateTime<Utc>,
-        now: DateTime<Utc>,
+        due_at: Timestamp,
+        now: Timestamp,
     ) -> Result<bool, ScheduleError> {
         let updated = self.conn.execute(
             "UPDATE occurrences SET status = 'dropped'
@@ -1045,7 +1029,7 @@ impl ScheduleStore {
     pub fn set_run_id(
         &self,
         schedule_id: &str,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
         claimant: &str,
         generation: i64,
         run_id: &str,
@@ -1146,10 +1130,10 @@ impl ScheduleStore {
     pub fn record_deferral(
         &self,
         schedule_id: &str,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
         claimant: &str,
         generation: i64,
-        now: DateTime<Utc>,
+        now: Timestamp,
         give_up: bool,
     ) -> Result<DeferralOutcome, ScheduleError> {
         let due_millis = to_millis(due_at);
@@ -1220,7 +1204,7 @@ impl ScheduleStore {
     pub fn drop_deferred(
         &self,
         schedule_id: &str,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
         claimant: &str,
         generation: i64,
     ) -> Result<(), ScheduleError> {
@@ -1280,7 +1264,7 @@ impl ScheduleStore {
     pub fn occurrences_since(
         &self,
         schedule_id: &str,
-        after: Option<DateTime<Utc>>,
+        after: Option<Timestamp>,
     ) -> Result<Vec<OccurrenceRecord>, ScheduleError> {
         let mut stmt = self.conn.prepare(
             "SELECT due_at_millis, status, run_id, claimed_at_millis FROM occurrences
@@ -1321,7 +1305,7 @@ impl ScheduleStore {
     pub fn occurrence_status(
         &self,
         schedule_id: &str,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
     ) -> Result<Option<String>, ScheduleError> {
         self.conn
             .query_row(
@@ -1346,7 +1330,7 @@ pub struct RunCounts {
 /// One occurrence, from [`ScheduleStore::occurrences_since`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OccurrenceRecord {
-    pub due_at: DateTime<Utc>,
+    pub due_at: Timestamp,
     /// `Some(true)` done, `Some(false)` failed or dropped, `None` not settled yet
     /// (pending or claimed).
     pub settled: Option<bool>,
@@ -1355,7 +1339,7 @@ pub struct OccurrenceRecord {
     /// The run it started under, once it started.
     pub run_id: Option<String>,
     /// When the latest claim was taken.
-    pub claimed_at: Option<DateTime<Utc>>,
+    pub claimed_at: Option<Timestamp>,
 }
 
 /// What happened when a claimed occurrence ran, for [`ScheduleStore::record_outcome`].
@@ -1380,12 +1364,12 @@ pub enum DeferralOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::instant::utc;
     use std::sync::{Arc, Barrier};
     use std::thread;
 
-    fn t(h: u32, m: u32, s: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 1, 1, h, m, s).unwrap()
+    fn t(h: i8, m: i8, s: i8) -> Timestamp {
+        utc(2026, 1, 1, h, m, s).unwrap()
     }
 
     /// On-time is judged from an occurrence's own due time, so the schema keeps no
@@ -1400,7 +1384,7 @@ mod tests {
     fn occurrence_claimant(
         store: &ScheduleStore,
         schedule_id: &str,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
     ) -> Option<String> {
         store
             .conn
@@ -1418,9 +1402,9 @@ mod tests {
     fn claim(
         store: &ScheduleStore,
         schedule_id: &str,
-        due: DateTime<Utc>,
+        due: Timestamp,
         claimant: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
         lease: Duration,
     ) -> i64 {
         match store
@@ -1553,7 +1537,7 @@ mod tests {
 
     #[test]
     fn a_claim_before_the_occurrence_is_due_is_refused() {
-        // The defect: a claim nine hours before its own due time used to succeed.
+        // The defect: a claim nine hours before its own due time must not succeed.
         let store = ScheduleStore::open_in_memory().unwrap();
         let due = t(18, 0, 0);
         let nine_hours_early = t(9, 0, 0);
@@ -1581,7 +1565,7 @@ mod tests {
 
     #[test]
     fn an_oversized_lease_is_refused_not_silently_zeroed() {
-        // The defect: `chrono::Duration::from_std(lease).unwrap_or(zero)` turned an
+        // The defect: `from_std(lease).unwrap_or(zero)` turned an
         // out-of-range lease into "expires immediately" with no error at all.
         let store = ScheduleStore::open_in_memory().unwrap();
         let absurd_lease = Duration::from_secs(u64::MAX);
@@ -1664,11 +1648,11 @@ mod tests {
 
     #[test]
     fn release_claim_lets_the_next_tick_reclaim_it_via_the_expired_claim_scan() {
-        // the previous version set status back
-        // to `pending`, which `expired_claims` never selects (it only ever looks at
-        // `claimed` rows) - a released occurrence was findable by no future scan at
-        // all. Expiring the lease instead keeps status `claimed`, so the exact scan a
-        // crashed claimant's occurrence goes through picks up a released one too.
+        // setting status back to `pending` would not work, since `expired_claims` never selects
+        // that (it only ever looks at
+        // `claimed` rows) - a released occurrence would be found by no later scan. Expiring the
+        // lease instead keeps status `claimed`, so the exact scan a crashed claimant's occurrence
+        // goes through picks up a released one too.
         let store = ScheduleStore::open_in_memory().unwrap();
         let due = t(9, 0, 0);
         let generation = claim(&store, "s1", due, "a", due, Duration::from_secs(900));
@@ -1683,7 +1667,7 @@ mod tests {
             Some("claimed".to_owned()),
             "status must stay `claimed`; a `pending` row is invisible to expired_claims"
         );
-        let next_tick = due + chrono::Duration::seconds(1);
+        let next_tick = due + jiff::SignedDuration::from_secs(1);
         assert_eq!(
             store
                 .expired_claims("s1", next_tick)
@@ -1706,7 +1690,7 @@ mod tests {
         let due = t(9, 0, 0);
         let gen_a = claim(&store, "s1", due, "a", due, Duration::from_secs(30));
         // a's lease expires; b reclaims.
-        let claimed_at_b = due + chrono::Duration::seconds(40);
+        let claimed_at_b = due + jiff::SignedDuration::from_secs(40);
         claim(
             &store,
             "s1",
@@ -2094,12 +2078,12 @@ mod tests {
         claim(&store, "s1", due, "a", due, Duration::from_secs(30));
         assert_eq!(
             store
-                .expired_claims("s1", due + chrono::Duration::seconds(10))
+                .expired_claims("s1", due + jiff::SignedDuration::from_secs(10))
                 .unwrap(),
             Vec::<ExpiredClaim>::new(),
             "a claim within its lease is not expired"
         );
-        let later = due + chrono::Duration::minutes(5);
+        let later = due + jiff::SignedDuration::from_mins(5);
         assert_eq!(
             store.expired_claims("s1", later).unwrap(),
             vec![ExpiredClaim {
@@ -2132,7 +2116,7 @@ mod tests {
     /// C3txn: proves the `BEGIN IMMEDIATE ... COMMIT` wrapping itself is load-bearing,
     /// not just decorative - `decide` succeeds and `advance_last_seen` runs, but the
     /// *second* statement inside the same closure (`claim_occurrence`, given a lease
-    /// so large it cannot fit in a `chrono::Duration`) then fails. Without a
+    /// so large it cannot be added to an instant) then fails. Without a
     /// surrounding transaction, `advance_last_seen` is its own auto-committed
     /// statement and its effect survives the later error; with one, the whole
     /// closure's effect rolls back together. This needs no concurrency to show: a
@@ -2204,7 +2188,7 @@ mod tests {
         let due = t(1, 0, 0);
         // A first "crashed" claimant takes the occurrence with a short lease and
         // never reports back (exactly what `advance_last_seen` running ahead of a
-        // crash used to strand, per the module's note).
+        // crash can strand, per the module's note).
         let first = store
             .tick_schedule("s1", due, "crashed", Duration::from_secs(30), |_| {
                 Ok(Some((due, true)))
@@ -2223,7 +2207,7 @@ mod tests {
 
         // Fifty minutes later (past the 30s lease), a live loop reevaluates the same
         // occurrence and reclaims it.
-        let later = due + chrono::Duration::minutes(50);
+        let later = due + jiff::SignedDuration::from_mins(50);
         let second = store
             .tick_schedule("s1", later, "b", Duration::from_secs(60), |last_seen| {
                 assert_eq!(
@@ -2338,7 +2322,7 @@ mod tests {
         // the very next tick (a moment later, not a full lease later) - no separate
         // "deferred" scan needed, and it is marked as a deferral retry,
         // not indistinguishable from a genuine crash.
-        let next_tick = due + chrono::Duration::seconds(1);
+        let next_tick = due + jiff::SignedDuration::from_secs(1);
         let expired = store.expired_claims("s1", next_tick).unwrap();
         assert_eq!(
             expired,
@@ -2366,10 +2350,9 @@ mod tests {
 
     #[test]
     fn a_capacity_deferral_the_caller_gives_up_on_finalizes_as_a_counted_failure() {
-        // the store no longer decides when to
-        // give up (that used to be a fixed tick count, `MAX_DEFERRALS`, unrelated to
-        // how long a slot might reasonably take to free); the caller does, and tells
-        // the store via `give_up`. Only the final, given-up-on deferral counts.
+        // the store does not decide when to give up (a fixed tick count would be unrelated to how
+        // long a slot might reasonably take to free); the caller does, and tells the store via
+        // `give_up`. Only the final, given-up-on deferral counts.
         let store = ScheduleStore::open_in_memory().unwrap();
         let due = t(9, 0, 0);
         let mut now = due;
@@ -2380,7 +2363,7 @@ mod tests {
                 .record_deferral("s1", due, "worker-a", generation, now, false)
                 .unwrap();
             assert_eq!(outcome, DeferralOutcome::Deferred { deferred_count: i });
-            now += chrono::Duration::seconds(1);
+            now += jiff::SignedDuration::from_secs(1);
             generation = claim(&store, "s1", due, "worker-a", now, Duration::from_secs(900));
         }
 
@@ -2421,7 +2404,7 @@ mod tests {
         );
         // Terminal: no future scan (the expired-claim scan included) ever selects it
         // again, since it is no longer `claimed`.
-        let later = due + chrono::Duration::hours(1);
+        let later = due + jiff::SignedDuration::from_hours(1);
         assert!(store.expired_claims("s1", later).unwrap().is_empty());
         assert!(matches!(
             store
@@ -2457,7 +2440,7 @@ mod tests {
         store
             .record_deferral("s1", due, "worker-a", generation, due, false)
             .unwrap();
-        let next_tick = due + chrono::Duration::seconds(1);
+        let next_tick = due + jiff::SignedDuration::from_secs(1);
         let generation2 = claim(
             &store,
             "s1",
@@ -2581,7 +2564,7 @@ mod tests {
         assert_eq!(store.run_counts("s1").unwrap().failed, 1);
     }
 
-    /// Verifier item 9: the read-only open runs no schema batch and writes
+    /// The read-only open runs no schema batch and writes
     /// nothing; reading the status works, a write is refused, and a schedule the
     /// table never saw is not registered by the read.
     #[test]
@@ -2655,7 +2638,7 @@ mod tests {
         }
         // Once the occurrence's lease has passed, the manual run may proceed, and
         // then a second one is refused.
-        let later = now + chrono::Duration::seconds(120);
+        let later = now + jiff::SignedDuration::from_secs(120);
         assert!(matches!(
             store
                 .claim_manual_run("s", "run-now:1", later, LEASE, false)
@@ -2695,7 +2678,7 @@ mod tests {
             ClaimOutcome::NotClaimed
         );
         // Still held on the next tick, still not lost.
-        let next = now + chrono::Duration::seconds(20);
+        let next = now + jiff::SignedDuration::from_secs(20);
         assert!(
             store
                 .renew_manual_run("s", "run-now:1", next, LEASE)
@@ -2711,7 +2694,7 @@ mod tests {
         );
 
         store.release_manual_run("s", "run-now:1").expect("release");
-        let after = next + chrono::Duration::seconds(1);
+        let after = next + jiff::SignedDuration::from_secs(1);
         assert!(matches!(
             store
                 .claim_occurrence("s", waiting[0].due_at, "loop-a", after, LEASE)
@@ -2727,7 +2710,7 @@ mod tests {
         store
             .claim_manual_run("s", "run-now:1", now, LEASE, false)
             .expect("manual");
-        let later = now + chrono::Duration::seconds(61);
+        let later = now + jiff::SignedDuration::from_secs(61);
         assert!(matches!(
             store
                 .claim_occurrence("s", t(9, 0, 30), "loop-a", later, LEASE)
@@ -2750,7 +2733,7 @@ mod tests {
         store
             .claim_manual_run("s", "run-now:1", now, LEASE, false)
             .expect("manual");
-        let woke = now + chrono::Duration::seconds(LEASE.as_secs() as i64 * 5);
+        let woke = now + jiff::SignedDuration::from_secs(LEASE.as_secs() as i64 * 5);
         assert!(
             store
                 .renew_manual_run("s", "run-now:1", woke, LEASE)
@@ -2775,7 +2758,7 @@ mod tests {
         store
             .claim_manual_run("s", "run-now:1", now, LEASE, false)
             .expect("manual");
-        let later = now + chrono::Duration::seconds(LEASE.as_secs() as i64 + 1);
+        let later = now + jiff::SignedDuration::from_secs(LEASE.as_secs() as i64 + 1);
         assert!(matches!(
             store
                 .claim_manual_run("s", "run-now:2", later, LEASE, false)
@@ -2799,13 +2782,13 @@ mod tests {
         store
             .claim_manual_run("s", "run-now:1", now, LEASE, false)
             .expect("manual");
-        let live = now + chrono::Duration::seconds(30);
+        let live = now + jiff::SignedDuration::from_secs(30);
         assert!(
             store
                 .renew_manual_run("s", "run-now:1", live, LEASE)
                 .expect("renew")
         );
-        let lapsed = live + chrono::Duration::seconds(LEASE.as_secs() as i64 + 1);
+        let lapsed = live + jiff::SignedDuration::from_secs(LEASE.as_secs() as i64 + 1);
         assert!(matches!(
             store
                 .claim_occurrence("s", t(9, 0, 30), "loop-a", lapsed, LEASE)

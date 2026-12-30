@@ -958,9 +958,8 @@ impl Workspaces for RefuseWorker {
     async fn release(&self, _workspace: &Path, _keep: bool) {}
 }
 
-/// A reopen refused every time used to repeat the same
-/// worker id until the contract was held. The retry is now a fresh worker in
-/// a fresh worktree, which verifies; max_retries is not charged.
+/// A reopen refused every time must not repeat the same worker id until the contract is held. The
+/// retry is now a fresh worker in a fresh worktree, which verifies; max_retries is not charged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_permanently_refused_reopen_is_retried_with_a_fresh_worker_that_verifies() {
     let dir = tempfile::tempdir().expect("dir");

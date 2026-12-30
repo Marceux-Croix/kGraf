@@ -161,7 +161,7 @@ pub trait BoxBackend {
     /// With no run here: where the newest stored run stands, from its record.
     fn status_from_record(&self) -> Option<String>;
 
-    /// Worker questions pending an answer (design 0067, point 4:
+    /// Worker questions pending an answer (decision 0067, point 4:
     /// `ask_user_question`). Empty by default; `OrchestratorHost` reads real
     /// ones from `InteractiveRun::pending_questions` while a run is hosted.
     fn pending_questions(&self) -> Vec<PendingQuestion> {
@@ -175,7 +175,7 @@ pub trait BoxBackend {
     }
 
     /// Sends a note, a redirect, or a plain message to one session directly
-    /// (design 0067, point 2), through `InteractiveRun::send_to_session`
+    /// (decision 0067, point 2), through `InteractiveRun::send_to_session`
     /// (fire and forget: the real result arrives later as a `BackendEvent`).
     /// Refused by default when no backend is reachable.
     fn send_to_session(
@@ -328,12 +328,11 @@ pub struct QuestionOffer {
     pub question: String,
     /// The offer's own item id on the graph (`record_offer_made`), when the
     /// write succeeded: carried onward so accepting it can record the
-    /// resolution on the same item once the new project's name is known
-    /// (fix, 2026-09-28).
+    /// resolution on the same item once the new project's name is known.
     pub graph_id: Option<String>,
 }
 
-/// One worker question pending an answer (design 0067, point 4), as a pinned
+/// One worker question pending an answer (decision 0067, point 4), as a pinned
 /// card in the orchestrator box.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingQuestion {
@@ -361,6 +360,9 @@ pub const MAX_LINES: usize = 200;
 pub struct BoxModel {
     pub input: String,
     lines: Vec<Line>,
+    /// Error lines said since the last [`Self::take_errors`], for the
+    /// diagnostics file (`error_feed`). Bounded like `lines`.
+    error_outbox: Vec<String>,
     /// Message ids sent and not yet answered.
     awaiting: Vec<String>,
     /// The user tried to send an empty line; the field shows the error cue until
@@ -373,8 +375,7 @@ pub struct BoxModel {
     /// run instruction actually sent (`compose_with_attachments`), never
     /// resent on the message after.
     attachments: Vec<AttachmentChip>,
-    /// A question card's in-progress answer text, by question id (design
-    /// 0067, point 4).
+    /// A question card's in-progress answer text, by question id (decision 0067, point 4).
     question_answers: std::collections::BTreeMap<u64, String>,
     /// An accepted "start a new project" offer's question and its graph item
     /// id, waiting for `Workspace::tick` to pick it
@@ -410,6 +411,11 @@ impl BoxModel {
     /// Messages sent and not yet answered.
     pub fn awaiting(&self) -> usize {
         self.awaiting.len()
+    }
+
+    /// The error lines said since the last call, oldest first.
+    pub fn take_errors(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.error_outbox)
     }
 
     /// Add a line from outside the input (play, the user's order).
@@ -463,6 +469,12 @@ impl BoxModel {
     }
 
     fn push(&mut self, line: Line) {
+        if let Line::Error(text) = &line {
+            if self.error_outbox.len() >= MAX_LINES {
+                self.error_outbox.remove(0);
+            }
+            self.error_outbox.push(text.clone());
+        }
         self.lines.push(line);
         if self.lines.len() > MAX_LINES {
             let over = self.lines.len() - MAX_LINES;
@@ -936,7 +948,7 @@ fn approval_card(
         .rect
 }
 
-/// A pinned card (CMP-CARD-1) for one worker question (design 0067, point 4:
+/// A pinned card (CMP-CARD-1) for one worker question (decision 0067, point 4:
 /// `ask_user_question`). Shaped like `approval_card`'s header and frame, but
 /// the answer is free text, not one of a fixed set of choices, so it has no
 /// CMP-CARD-3 confirm step: an answer is not the kind of action that step's
@@ -1165,7 +1177,7 @@ pub fn show_styled(
     land_card::show(ui, model, backend, &p, land_card::now_ms());
     crate::edit_card::show_change(ui, model, backend, &p);
 
-    // Pinned question cards (design 0067, point 4). A hosted run's backend
+    // Pinned question cards (decision 0067, point 4). A hosted run's backend
     // reads them from the snapshot its loop publishes (decision 0100), so
     // drawing a frame never waits for the loop; tested against a fake backend
     // that returns one (`orchestrator_box::tests`).

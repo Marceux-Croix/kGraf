@@ -1,7 +1,7 @@
 //! Partition acceptance, measured separately.
 //!
 //! Against a task set whose true write sets are known, a predicted partition is
-//! scored on four things the roadmap names, each reported, none thresholded here:
+//! scored on four things, each reported, none thresholded here:
 //!
 //! - **Write-set precision and recall**: per predicted file, is it written
 //!   (precision); per written file, was it predicted (recall). Micro-averaged over
@@ -26,8 +26,8 @@
 //! sees the true write sets. The agents' own guesses (the decomposer's declared
 //! writes) need a live model and are not measured here.
 //!
-//! Written new: the scoring follows the definitions of an earlier probe, whose
-//! Python harness is not in this repository.
+//! Written new: the scoring follows definitions from a separate Python probe that is not in this
+//! repository.
 
 use kgraf_graph::{EdgeKind, GraphError, GraphStore};
 use serde::{Deserialize, Serialize};

@@ -26,7 +26,7 @@ import sys
 # characters); a short value ("true", "1", "8080") would match constantly
 # against arbitrary binary data and turn "0 matches" into noise nobody could
 # trust. This floor is a deliberate trade-off, not an oversight: it is
-# stated here, in scripts/release-local.md, and covered by
+# stated here and covered by
 # scripts/test-check-no-dev-keys.sh so a future edit cannot silently change
 # it without a test noticing.
 MIN_VALUE_LENGTH = 8

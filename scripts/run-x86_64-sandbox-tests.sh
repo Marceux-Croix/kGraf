@@ -12,10 +12,9 @@
 # resolving the right syscall-number table. An aarch64 kernel always reports
 # AUDIT_ARCH_AARCH64, no matter what instruction-translation layer sits above
 # it, so a seccomp filter built for TargetArch::x86_64 cannot be validated
-# against instruction-level translation: this repository measured Rosetta
-# returning EINVAL from SECCOMP_SET_MODE_FILTER outright, and separately
-# measured the `landlock` crate reporting a bogus ABI (0) and a "fully
-# incompatible access-rights" error under the same translation.
+# against instruction-level translation: Rosetta returns EINVAL from SECCOMP_SET_MODE_FILTER
+# outright, and the `landlock` crate reports a bogus ABI (0) and a "fully incompatible
+# access-rights" error under the same translation.
 #
 # The only way to get real x86_64 syscall semantics on Apple Silicon is a
 # full-system emulation of an x86_64 machine (QEMU TCG, not qemu-user): a

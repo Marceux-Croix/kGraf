@@ -1,8 +1,7 @@
 //! The per-machine capacity re-measure thread (decision 0067). The slider maximum comes from the
 //! loaded models and their rate limits, as well as this machine.
 //!
-//! Measures this machine every [`RE_MEASURE_INTERVAL`] (design, "Measured
-//! again": "Every 60 seconds for memory and disk"), reads every open
+//! Measures this machine every [`RE_MEASURE_INTERVAL`] (decision 0067), reads every open
 //! project's configured routes (`kgraf_host::Host::route_capacity_inputs`,
 //! reached through [`crate::orchestrator_host::RunHousekeeping`] so this
 //! module does not need to know which concrete factory type a project
@@ -40,7 +39,7 @@
 //! `Host::route_capacity_inputs`) group by the wire adapter, not by this
 //! catalog route id, since the ledger schema has no route column; see that
 //! method's own doc comment. The learned-rate overlay here estimates "the
-//! rate observed over the last minute" (design's own phrase) as the
+//! rate observed over the last minute" (decision 0067's own phrase) as the
 //! route's current known limit (header or configured), not a true
 //! measured recent call rate, since that would need the same route/adapter
 //! reconciliation; a 429 still halves a real number and still recovers, so
@@ -55,7 +54,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// How often the machine is re-measured (design: "Every 60 seconds").
+/// How often the machine is re-measured (decision 0067: "Every 60 seconds").
 pub const RE_MEASURE_INTERVAL: Duration = Duration::from_secs(60);
 /// How long [`Drop`] waits for the thread before abandoning it (same
 /// reasoning as `scheduler_bg::SHUTDOWN_JOIN_TIMEOUT`: shutdown must never
@@ -68,7 +67,7 @@ const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 /// The volumes the writer bound measures free disk on: every open project's
-/// root, updated as projects open and close (design: "Measured again ...
+/// root, updated as projects open and close (decision 0067: "Measured again ...
 /// When a project opens or closes").
 #[derive(Clone, Default)]
 pub struct Volumes(Arc<Mutex<Vec<PathBuf>>>);

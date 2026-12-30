@@ -358,9 +358,9 @@ async fn a_gone_roadmap_node_is_not_adopted() {
 }
 
 /// End to end: a 20,000-row roadmap with a detail heading per row is
-/// read, synced and derived, and a re-read writes nothing. Before the fix the parse
-/// alone took 202 s in a debug build, so a quadratic regression shows as a test that
-/// does not finish. The elapsed time is checked only under `KGRAF_TIME_BUDGET`.
+/// read, synced and derived, and a re-read writes nothing. A quadratic parse takes about 200 s in a
+/// debug build, so a quadratic regression shows as a test that does not finish. The elapsed time is
+/// checked only under `KGRAF_TIME_BUDGET`.
 #[test]
 fn a_large_roadmap_is_presumed_and_a_re_read_writes_nothing() {
     let dir = tempfile::tempdir().expect("dir");

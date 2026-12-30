@@ -1,4 +1,4 @@
-//! Cross-process rate limit latency (decision 0072, requirement 4): what
+//! Cross-process rate limit latency (decision 0072): what
 //! [`RouteLimiter::acquire`] pays extra when its backend is
 //! [`kgraf_provider::SharedLimiterStore`] instead of the in-process
 //! `governor` limiter, at 1, 4 and 16 concurrent processes contending for the
@@ -6,17 +6,13 @@
 //!
 //! Real OS processes, not threads: threads in this bench's own process would
 //! share SQLite's connection-level page cache and lock state in ways a truly
-//! separate `kgraf-host` process would not, understating contention (the real-speaker rule's
-//! "verified against a real speaker" reasoning applies equally to "real
-//! contention"). Each background process is `crosslimit-hammer admit`
-//! (`kgraf-crosslimit-hammer`, dev-dependency-only, built with `escargot` as
-//! `kgraf-mcp`'s live tests build `mcp-echo-server`), checking its own key on
-//! the same route so it contends for the file lock without also competing
-//! with the foreground thread's own admissions. Background processes are
-//! spawned for the entire measured window (warm-up plus every sample), not a
-//! fixed guess at how long the foreground loop will take: a
-//! background process that exits partway through would understate
-//! contention for whatever samples come after it dies.
+//! separate `kgraf-host` process would not, understating contention. Each background process is
+//! `crosslimit-hammer admit` (`kgraf-crosslimit-hammer`, dev-dependency-only, built with `escargot`
+//! as `kgraf-mcp`'s live tests build `mcp-echo-server`), checking its own key on the same route so
+//! it contends for the file lock without also competing with the foreground thread's own
+//! admissions. Background processes are spawned for the entire measured window (warm-up plus every
+//! sample), not a fixed guess at how long the foreground loop will take: a background process that
+//! exits partway through would understate contention for whatever samples come after it dies.
 //!
 //! Run: `cargo bench -p kgraf-provider --bench crosslimit`.
 //!

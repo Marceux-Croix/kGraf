@@ -76,6 +76,7 @@ pub fn samples_from_trace(events: &[TraceEvent]) -> Vec<WorkerSample> {
         .iter()
         .filter_map(|e| match e {
             TraceEvent::WorkerFinished {
+                transcript: None,
                 worker,
                 model,
                 outcome,
@@ -293,6 +294,7 @@ mod tests {
                 .expect("open");
             for i in 0..30u64 {
                 log.record(TraceEvent::WorkerFinished {
+                    transcript: None,
                     last_stop: None,
                     tool_calls: 0,
                     at_ms: 0,
@@ -349,6 +351,7 @@ mod tests {
             for i in 0..30u64 {
                 let held = i < 25;
                 log.record(TraceEvent::WorkerFinished {
+                    transcript: None,
                     last_stop: None,
                     tool_calls: 0,
                     at_ms: 0,
@@ -406,6 +409,7 @@ mod tests {
     #[test]
     fn a_hand_back_and_a_cancel_are_not_samples() {
         let finished = |outcome: &str| TraceEvent::WorkerFinished {
+            transcript: None,
             last_stop: None,
             tool_calls: 0,
             at_ms: 0,
@@ -438,6 +442,7 @@ mod tests {
     #[test]
     fn a_worker_the_runtime_compacted_is_not_a_sample() {
         let finished = |worker: &str| TraceEvent::WorkerFinished {
+            transcript: None,
             last_stop: None,
             tool_calls: 0,
             at_ms: 0,

@@ -2485,10 +2485,8 @@ async fn a_subagent_takes_notes_and_is_stopped_and_resumed_like_a_worker() {
 /// deliver it.
 ///
 /// This test forces the race deterministically, without CPU load or a sleep
-/// (confirmed: 20/20 failures on the pre-fix code, 20/20 passes on the fix,
-/// both under `current_thread`; on a multi-thread runtime the same sequence
-/// only sometimes lands in the buggy order, matching the original flaky
-/// report). Two things make it deterministic here:
+/// (under `current_thread`; on a multi-thread runtime the same sequence only sometimes lands in the
+/// buggy order). Two things make it deterministic here:
 /// - Unlike the test above, it never waits for the child's paused fact
 ///   (which is written eagerly, before the real cancellation is confirmed):
 ///   it calls `resume_session` at once, right after `stop_session` returns.
@@ -3546,8 +3544,7 @@ async fn a_subagent_report_its_parent_never_reached_is_traced_undelivered_and_re
     let o = rig.orchestrator();
     let run = tokio::spawn(o.start(RunId::new(RUN), "do the work".into()));
     // Synchronized on the event written when the report is handed to the
-    // parent's injector (`report_queued`; before this fix it was named
-    // `report_delivered`), so the parent answers only after the hand-off.
+    // parent's injector (`report_queued`), so the parent answers only after the hand-off.
     let trace = rig.parts.dir.join("runs").join(RUN).join("trace.jsonl");
     let deadline = Instant::now() + Duration::from_secs(60);
     while !read(&trace).lines().any(|l| {

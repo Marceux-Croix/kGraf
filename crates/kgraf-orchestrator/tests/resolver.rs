@@ -44,7 +44,7 @@ async fn trace_of(p: &Parts) -> Vec<TraceEvent> {
         .expect("load")
 }
 
-/// **Mutation target**: a conflict must dispatch a resolver, not a bare
+/// A conflict must dispatch a resolver, not a bare
 /// re-run of the same contract. A mutant that deletes the resolver branch (or
 /// that re-dispatches `a` directly, as 0018 did) still passes the run to
 /// completion -- the fakes always merge on a second try -- so this asserts
@@ -353,13 +353,13 @@ async fn a_failing_resolver_falls_back_to_a_plain_re_dispatch() {
     assert!(waits_saw_resolver, "{trace:?}");
 }
 
-/// **Mutation target**: while a resolver is open, `on_resume` must not flip
-/// the contract it resolves back to `Planned` . Before the fix, `on_resume` flipped every
-/// `Dispatched` contract unconditionally; a stop-and-resume mid-resolver then re-dispatched `a`
-/// under the same lease holder its own resolver was still using (`eligible()` has no shared-holder
-/// check, and lease acquire treats the same holder as a renewal, so nothing refused the second
-/// worker): two live workers writing `src/a.rs` at once, a disjoint-writes violation. This test
-/// parks the resolver mid-round (the same `HANG` technique as
+/// While a resolver is open, `on_resume` must not flip
+/// the contract it resolves back to `Planned` . If `on_resume` flipped every `Dispatched` contract
+/// unconditionally, a stop-and-resume mid-resolver would re-dispatch `a` under the same lease
+/// holder its own resolver was still using (`eligible()` has no shared-holder check, and lease
+/// acquire treats the same holder as a renewal, so nothing refuses the second worker): two live
+/// workers writing `src/a.rs` at once, a disjoint-writes violation. This test parks the resolver
+/// mid-round (the same `HANG` technique as
 /// `a_note_to_a_resolver_is_refused_while_it_runs`), stops the run, resumes it in a fresh process's
 /// `Orchestrator`, and asserts `a` is still not dispatched while the (now doubly-resumed) resolver
 /// is still the only worker running for that holder.

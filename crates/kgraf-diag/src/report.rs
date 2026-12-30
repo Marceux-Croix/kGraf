@@ -128,11 +128,10 @@ fn format_ts(ts_ms: i64) -> String {
     format!("t+{}s", ts_ms / 1000)
 }
 
-/// Read `path`, scrub every field again (covering anything that reached the file before a scrub bug was
-/// fixed, or was recorded by a component that used its own `project_root`),
-/// and write the result to `out` (or, when `out` is `None`, a
-/// `kgraf-diag-export-<ts_ms>.jsonl` file in `path`'s own directory, not the
-/// current directory: a caller running from an arbitrary working directory
+/// Read `path`, scrub every field again (covering anything that reached the file under weaker
+/// scrubbing rules, or was recorded by a component that used its own `project_root`), and write the
+/// result to `out` (or, when `out` is `None`, a `kgraf-diag-export-<ts_ms>.jsonl` file in `path`'s
+/// own directory, not the current directory: a caller running from an arbitrary working directory
 /// must not litter it). Returns the path written to.
 pub fn export(
     path: &Path,

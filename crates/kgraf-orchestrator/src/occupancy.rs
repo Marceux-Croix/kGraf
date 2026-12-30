@@ -16,11 +16,12 @@
 //!
 //! **Consumers.** The status answer (its structured field and its reply text)
 //! lists every live worker's occupancy, and [`OccupancyBoard::near_stop`] flags in
-//! that text the workers about to hand back. A dispatch decision does not consume
-//! it: a kGraf worker is never given a second contract (each attempt is a new
-//! worker), so Munder Difflin's "treat a full agent as busy" has no direct
-//! counterpart. Steering and peer-message delivery to a worker near its stop point
-//! are the candidate consumers, not built.
+//! that text the workers about to hand back. The dispatch loop also reads it
+//! (`occupancy_gate.rs`): a dispatch waits, for a bounded time, while every live
+//! worker is near its stop point. A worker is never given a second contract (each
+//! attempt is a new worker), so there is no per-worker "busy" choice and no
+//! route-level figure. Steering and peer-message delivery to a worker near its
+//! stop point are the candidate consumers, not built.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

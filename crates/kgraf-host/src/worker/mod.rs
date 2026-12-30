@@ -16,3 +16,5 @@ pub mod config;
 pub mod run;
 pub mod segment;
 pub mod workspace;
+#[cfg(test)]
+mod workspace_pool_tests;

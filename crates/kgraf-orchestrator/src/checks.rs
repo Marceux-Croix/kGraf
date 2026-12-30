@@ -3703,7 +3703,7 @@ mod tests {
         );
     }
 
-    /// Probe P3: two empty statements compared nothing and passed.
+    /// Two empty statements compared nothing and passed.
     #[test]
     fn empty_statements_fail_the_handshake() {
         let f = compare_handshake(
@@ -3729,7 +3729,7 @@ mod tests {
         }
     }
 
-    /// Probe P4: the same anchors with opposite meaning passed.
+    /// The same anchors with opposite meaning passed.
     #[test]
     fn opposite_behavior_with_the_same_anchors_is_a_contradiction() {
         let provide = &[
@@ -3919,7 +3919,7 @@ mod tests {
     }
 }
 
-/// The first live handshake (2026-09-27, `0cbd67f`) replayed from its trace,
+/// A recorded live handshake replayed from its trace,
 /// each of its seven findings classified (decision 0078).
 #[cfg(test)]
 #[path = "handshake_diagnosis_tests.rs"]

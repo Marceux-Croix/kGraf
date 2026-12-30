@@ -1,6 +1,5 @@
 //! Which tools a permission rule or an allow-set entry may name (decision
-//! 0094, amended 2026-10-02: a rule that names no tool is refused; amended
-//! 2026-10-05: a Claude Code tool kGraf lacks is a notice).
+//! 0094: a rule that names no tool is refused; a Claude Code tool kGraf lacks is a notice).
 //!
 //! A rule that names a tool no worker has matches nothing, so a deny rule
 //! written that way protects nothing while the user believes it does. Every

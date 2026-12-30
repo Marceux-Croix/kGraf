@@ -61,6 +61,43 @@ const ASSETS: &[Asset] = &[
     },
 ];
 
+/// The icon on the macOS icon grid (a margin around the tile), so the Dock shows it at
+/// the size of its neighbors.
+#[cfg(target_os = "macos")]
+const MACOS_WINDOW: Asset = Asset {
+    size: 512,
+    bytes: include_bytes!("../assets/app-icon/macos/icon-512.png"),
+};
+
+/// The mark alone, black on transparent: macOS tints a menu bar image to fit the bar.
+#[cfg(target_os = "macos")]
+const MACOS_TRAY: Asset = Asset {
+    size: 44,
+    bytes: include_bytes!("../assets/app-icon/tray-template-44.png"),
+};
+
+/// The window's icon: the macOS one on macOS, else the asset closest to `size`.
+pub fn window(size: u32) -> IconImage {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = size;
+        decode(&MACOS_WINDOW)
+    }
+    #[cfg(not(target_os = "macos"))]
+    asset(size)
+}
+
+/// The tray's icon: the menu bar mark on macOS, else the asset closest to `size`.
+pub fn tray(size: u32) -> IconImage {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = size;
+        decode(&MACOS_TRAY)
+    }
+    #[cfg(not(target_os = "macos"))]
+    asset(size)
+}
+
 /// Decodes the embedded icon asset closest to `size` pixels square.
 ///
 /// No runtime resampling: this returns whichever embedded PNG's own size is nearest to
@@ -147,6 +184,20 @@ mod tests {
         let c = (img.size / 2) as usize;
         let mid = (c * img.size as usize + c) * 4;
         assert_eq!(img.rgba[mid + 3], 255, "center is opaque");
+    }
+
+    /// macOS tints a template image by its alpha alone, so it must be the mark on
+    /// nothing, not the tile.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_menu_bar_icon_is_a_black_mark_on_transparent() {
+        let img = tray(32);
+        assert_eq!(img.size, 44);
+        let opaque = img.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] == 255);
+        assert!(opaque.clone().all(|p| p[..3] == [0, 0, 0]));
+        let share = opaque.count() as f32 / (44.0 * 44.0);
+        assert!((0.1..0.5).contains(&share), "{share}");
+        assert_eq!(window(512).size, 512);
     }
 
     #[test]

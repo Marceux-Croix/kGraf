@@ -1,14 +1,13 @@
 //! Installed dependencies reach the acceptance check through the real
-//! verifier path (decision 0084, amended 2026-10-06), with real tools: Node's
+//! verifier path (decision 0084), with real tools: Node's
 //! own test runner with a package from the checkout's `node_modules`, and a
 //! Python test importing a module from the checkout's `.venv`.
 //!
 //! Layout as the host makes it: the checkout in a path with spaces, its
 //! worktrees under `<checkout>/.kgraf/worktrees`, `.kgraf` read-denied, and
-//! the dependency trees ignored by git, so no worktree has them. Before the
-//! fix each check failed: the checkout is unreadable in the sandbox (macOS
-//! denies it as a whole), so `require('dep')` and `import fixturedep` found
-//! nothing.
+//! the dependency trees ignored by git, so no worktree has them. Without the links each check
+//! fails: the checkout is unreadable in the sandbox (macOS denies it as a whole), so
+//! `require('dep')` and `import fixturedep` find nothing.
 //!
 //! How to run: `cargo test -p kgraf-host dependency_links` on macOS, with
 //! `node` and `python3` on `PATH` (the developer machine's tools; no network,

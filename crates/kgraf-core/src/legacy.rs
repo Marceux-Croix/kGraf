@@ -1,7 +1,7 @@
 //! kGraf's former name, Haustoria (decision 0062), and the one place that
 //! knows it.
 //!
-//! The product was renamed on 2026-09-27. What a user of the former name
+//! The product was renamed. What a user of the former name
 //! already has on disk or in the environment keeps working:
 //!
 //! - **State directory.** A project's state lives in [`STATE_DIR`]. A project

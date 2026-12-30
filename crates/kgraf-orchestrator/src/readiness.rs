@@ -16,7 +16,7 @@
 use kgraf_schedule::{DisableReason, FailureClass};
 use std::sync::Arc;
 
-/// Why a route is not ready. The four classes the roadmap names.
+/// Why a route is not ready. The four classes.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ReadinessFailure {
     #[error("missing credential: {0}")]

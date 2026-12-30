@@ -229,7 +229,7 @@ fn first_compaction() -> u32 {
 }
 
 /// Why a worker that cannot hand back was not compacted again at its stop
-/// point and handed back instead (decision 0095, amendment of 2026-10-06).
+/// point and handed back instead (decision 0095).
 /// Carried on the handoff, so the orchestrator's held reason says which.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "stop", rename_all = "snake_case")]

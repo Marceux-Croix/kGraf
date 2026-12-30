@@ -1,5 +1,5 @@
 //! Straight chains of a fresh plan become one contract, before interfaces are
-//! derived (decision 0014, amendment of 2026-10-14; the rule is
+//! derived (decision 0014; the rule is
 //! [`crate::plan_chain`]).
 //!
 //! ```text
@@ -17,7 +17,9 @@
 //!   merged block over the plan target, and a split could fit one? --yes--> kept, noticed
 //!        |yes
 //!        v
-//!   merged: `chain_collapsed` record and a run notice
+//!   merged: `chain_collapsed` record and a run notice (once: a merge an
+//!   attempt cut off before its save already recorded keeps that record,
+//!   see `crate::chain_record`)
 //! ```
 //!
 //! The route is known before dispatch only when the roster has one route
@@ -36,7 +38,7 @@
 //! interfaces and handshakes.
 //!
 //! A link `A -> B` is kept split when a merge would give up a parallel start
-//! worth more than it costs (0014 note of 2026-10-14; the parallel start is
+//! worth more than it costs (0014; the parallel start is
 //! 0081: `A`'s interface stub lands before either party is dispatched, so `A`
 //! and `B` run at once):
 //!
@@ -87,30 +89,61 @@ impl RunLoop {
         specs: Vec<ContractSpec>,
         outer: &BTreeSet<String>,
     ) -> Result<Vec<ContractSpec>, OrchestratorError> {
-        self.collapse_chains_with(specs, outer, &BTreeSet::new())
+        self.collapse_plan_chains_with(specs, outer, &BTreeSet::new())
             .await
     }
 
-    /// [`Self::collapse_chains`] for contracts that may depend on others
-    /// outside them (`external`): a change's added contracts depend on the
-    /// plan's open and verified ones, which the merged result's validation
-    /// takes as given.
-    pub(super) async fn collapse_chains_with(
+    /// [`Self::collapse_chains_with`] for a plan's answer, which a re-plan
+    /// renames after this (`renamed_for_replan`): the records and notices
+    /// name the renamed ids, as the revision's `plan_accepted` does.
+    pub(super) async fn collapse_plan_chains_with(
         &mut self,
         specs: Vec<ContractSpec>,
         outer: &BTreeSet<String>,
         external: &BTreeSet<String>,
     ) -> Result<Vec<ContractSpec>, OrchestratorError> {
+        let prefix = match self.record.replans {
+            0 => String::new(),
+            n => crate::chain_record::replan_id(n, ""),
+        };
+        self.collapse_named(specs, outer, external, &prefix).await
+    }
+
+    /// [`Self::collapse_chains`] for a change's added contracts, which may
+    /// depend on others outside them (`external`): the plan's open and
+    /// verified ones, which the merged result's validation takes as given.
+    /// `prefix` is the change's id prefix (`d<n>.`, given to the adds after
+    /// this by `delta::prepare`), which the records and notices name.
+    pub(super) async fn collapse_chains_with(
+        &mut self,
+        specs: Vec<ContractSpec>,
+        external: &BTreeSet<String>,
+        prefix: &str,
+    ) -> Result<Vec<ContractSpec>, OrchestratorError> {
+        self.collapse_named(specs, &BTreeSet::new(), external, prefix)
+            .await
+    }
+
+    /// The collapse. The records and notices name each id with `prefix`
+    /// before it: the id the contract has once its plan or change is taken.
+    async fn collapse_named(
+        &mut self,
+        specs: Vec<ContractSpec>,
+        outer: &BTreeSet<String>,
+        external: &BTreeSet<String>,
+        prefix: &str,
+    ) -> Result<Vec<ContractSpec>, OrchestratorError> {
         if !outer.is_empty() || !self.config.collapse_chains || specs.len() < 2 {
             return Ok(specs);
         }
+        let name = |id: &str| format!("{prefix}{id}");
         let chains = plan_chain::straight_chains(&specs);
         let Some(first) = chains.first() else {
             return Ok(specs);
         };
         if let Some(why) = self.plan_as_written() {
             let at = self.now();
-            let head = specs[first[0]].id.clone();
+            let head = name(&specs[first[0]].id);
             self.trace(TraceEvent::Notice {
                 at_ms: at,
                 contract: head,
@@ -143,7 +176,7 @@ impl RunLoop {
             let at = self.now();
             self.trace(TraceEvent::Notice {
                 at_ms: at,
-                contract: specs[first[0]].id.clone(),
+                contract: name(&specs[first[0]].id),
                 worker: String::new(),
                 detail: format!(
                     "straight chains kept as planned: the merged plan was refused ({e})"
@@ -152,9 +185,13 @@ impl RunLoop {
             .await?;
             return Ok(specs);
         }
+        // Records an attempt cut off before its save already wrote (see
+        // `chain_record`). Read only when a chain merged: one pass over the
+        // trace per plan or change that merges one, not per event.
+        let mut recorded: Option<BTreeSet<crate::chain_record::ChainKey>> = None;
         for outcome in outcomes {
             let at = self.now();
-            match outcome {
+            match crate::chain_record::renamed(outcome, name) {
                 Outcome::Collapsed {
                     ids,
                     route,
@@ -168,6 +205,32 @@ impl RunLoop {
                         ids.join(" -> "),
                         ids[0]
                     )));
+                    if recorded.is_none() {
+                        let events = self
+                            .trace
+                            .load()
+                            .await
+                            .map_err(|e| OrchestratorError::Trace(e.to_string()))?;
+                        recorded = Some(crate::chain_record::untaken_collapses(&events));
+                    }
+                    if recorded
+                        .as_ref()
+                        .is_some_and(|r| r.contains(&(ids.clone(), route.clone())))
+                    {
+                        self.trace(TraceEvent::Notice {
+                            at_ms: at,
+                            contract: ids[0].clone(),
+                            worker: String::new(),
+                            detail: kgraf_secrets::scrub_persist_owned(format!(
+                                "straight chain {} merged again by an attempt repeated \
+                                 before its plan or change was taken; the earlier \
+                                 attempt's chain_collapsed record stands",
+                                ids.join(" -> ")
+                            )),
+                        })
+                        .await?;
+                        continue;
+                    }
                     self.trace(TraceEvent::ChainCollapsed {
                         at_ms: at,
                         contract: ids[0].clone(),

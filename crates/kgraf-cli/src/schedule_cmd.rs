@@ -98,7 +98,7 @@ pub struct RunNowArgs {
 /// silent). A schedule that cannot move keeps its old row and is named.
 fn open(root: &Path) -> Result<GraphStore> {
     let graph = crate::open_graph_facts(root)?;
-    for m in node_store::migrate_legacy(&graph, chrono::Utc::now())
+    for m in node_store::migrate_legacy(&graph, jiff::Timestamp::now())
         .context("cannot move old schedules onto work nodes")?
     {
         eprintln!("notice: {m}");
@@ -114,7 +114,7 @@ fn open_claims(root: &Path) -> Result<ScheduleStore> {
 /// Records one event on the schedule's node. A failure is printed, not fatal: the
 /// action the user asked for already happened, and hiding the gap would be worse.
 fn record_or_warn(graph: &GraphStore, rec: &RunRecord<'_>) {
-    if let Err(e) = node_store::record(graph, rec, chrono::Utc::now()) {
+    if let Err(e) = node_store::record(graph, rec, jiff::Timestamp::now()) {
         eprintln!(
             "warning: could not record `{}` on schedule `{}`'s work node: {e}",
             rec.kind.as_str(),
@@ -163,11 +163,11 @@ pub fn add(root: &Path, args: AddArgs) -> Result<()> {
                 .context("the recurrence rule or time zone was refused")?
         }
         (None, Some(at)) => {
-            let instant = chrono::DateTime::parse_from_rfc3339(at)
+            let instant = kgraf_schedule::instant::parse_rfc3339(at)
+                .map_err(anyhow::Error::msg)
                 .with_context(|| {
                     format!("`--at {at}` is not RFC 3339 (example: 2026-09-27T03:00:00Z)")
-                })?
-                .with_timezone(&chrono::Utc);
+                })?;
             ScheduleDefinition::one_shot(args.id.clone(), instruction, instant, &args.zone)
                 .context("the time zone was refused")?
         }
@@ -182,7 +182,7 @@ pub fn add(root: &Path, args: AddArgs) -> Result<()> {
         Some(node) => NodeChoice::Existing(node),
         None => NodeChoice::FromInstruction,
     };
-    let node = node_store::add(&graph, &def, choice, chrono::Utc::now())
+    let node = node_store::add(&graph, &def, choice, jiff::Timestamp::now())
         .context("the schedule was not added")?;
     match &args.node {
         Some(_) => println!("schedule `{}` added on work node `{node}`", args.id),
@@ -316,12 +316,12 @@ pub fn list(root: &Path, prices: Option<&Path>) -> Result<()> {
 /// [`Ledger::calls_under_task`]'s exact-or-hierarchical match, never a hand-rolled
 /// prefix guess against `schedule_id` itself.
 ///
-/// **Fixes the `foo` / `foo-bar` collision.** The previous version matched
-/// `task_id.starts_with("sched-{schedule_id}-")`, so schedule `foo`'s prefix
-/// (`sched-foo-`) was itself a prefix of schedule `foo-bar`'s run ids
-/// (`sched-foo-bar-...`) - `foo`'s spend silently included every run `foo-bar` ever
-/// made. Looking a stored run id up by exact match rules that out structurally: no
-/// string comparison between two different schedules' ids ever happens here at all.
+/// **Avoids the `foo` / `foo-bar` collision.** Matching
+/// `task_id.starts_with("sched-{schedule_id}-")` would be wrong: schedule `foo`'s prefix
+/// (`sched-foo-`) was itself a prefix of schedule `foo-bar`'s run ids (`sched-foo-bar-...`) -
+/// `foo`'s spend would silently include every run `foo-bar` ever made. Looking a stored run id up
+/// by exact match rules that out structurally: no string comparison between two different
+/// schedules' ids ever happens here at all.
 ///
 /// With a price table, spend is reported in dollars, settled calls only
 /// ([`Ledger::spend_of`]), with unreconciled or unpriced calls counted apart rather
@@ -399,8 +399,8 @@ fn spend_of_runs(
 
 pub fn remove(root: &Path, id: &str) -> Result<()> {
     let graph = open(root)?;
-    let Some(node) =
-        node_store::remove(&graph, id, chrono::Utc::now()).context("cannot remove the schedule")?
+    let Some(node) = node_store::remove(&graph, id, jiff::Timestamp::now())
+        .context("cannot remove the schedule")?
     else {
         // An old graph-meta row the move refused is deleted here.
         if node_store::remove_legacy(&graph, id).context("cannot remove the old row")? {
@@ -458,7 +458,13 @@ impl ManualRunLock {
         let path = crate::state_dir(root)?.join("schedule.db");
         let claims = ScheduleStore::open(&path).context("cannot open the claim table")?;
         match claims
-            .claim_manual_run(schedule_id, holder, chrono::Utc::now(), MANUAL_LEASE, force)
+            .claim_manual_run(
+                schedule_id,
+                holder,
+                jiff::Timestamp::now(),
+                MANUAL_LEASE,
+                force,
+            )
             .context("cannot take the schedule's run lock")?
         {
             ManualClaim::Claimed { .. } => {}
@@ -502,7 +508,7 @@ impl ManualRunLock {
                 match claims.renew_manual_run(
                     &beat_id,
                     &beat_holder,
-                    chrono::Utc::now(),
+                    jiff::Timestamp::now(),
                     MANUAL_LEASE,
                 ) {
                     Ok(true) => {}
@@ -657,6 +663,9 @@ fn run_now_with(
             routes: args.routes,
             planner: args.planner,
             model_routes: args.model_routes,
+            // A scheduled run consults no decider: `--consult` is an
+            // `orchestrate` flag only.
+            consult: Vec::new(),
             instruction: Some(tmp.path().to_path_buf()),
             resume: None,
             run: Some(run_id.clone()),
@@ -855,7 +864,7 @@ mod tests {
             ScheduleDefinition::one_shot(
                 id,
                 "do it",
-                chrono::Utc::now() + chrono::Duration::hours(1),
+                jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1),
                 "UTC",
             )
             .expect("valid")
@@ -869,7 +878,7 @@ mod tests {
                     &graph,
                     &def,
                     NodeChoice::FromInstruction,
-                    chrono::Utc::now(),
+                    jiff::Timestamp::now(),
                 )
                 .expect("add");
             })
@@ -1018,7 +1027,7 @@ mod tests {
     fn claim_and_name_run(
         claims: &ScheduleStore,
         schedule_id: &str,
-        due: chrono::DateTime<chrono::Utc>,
+        due: jiff::Timestamp,
         run_id: &str,
     ) {
         let generation = match claims
@@ -1051,7 +1060,7 @@ mod tests {
         // schedules' ids happens anywhere in `spend_for_schedule`.
         let claims = ScheduleStore::open_in_memory().expect("claims");
         let ledger = Ledger::open_in_memory().expect("ledger");
-        let due = chrono::Utc::now();
+        let due = jiff::Timestamp::now();
 
         claim_and_name_run(&claims, "foo", due, "sched-foo-1000");
         claim_and_name_run(&claims, "foo-bar", due, "sched-foo-bar-2000");
@@ -1106,10 +1115,12 @@ mod tests {
         // produced is exactly what was stored.
         let claims = ScheduleStore::open_in_memory().expect("claims");
         let ledger = Ledger::open_in_memory().expect("ledger");
-        let due = chrono::Utc::now();
+        let due = jiff::Timestamp::now();
         let schedule_id = "nightly.report";
-        let run_id =
-            kgraf_orchestrator::sanitize_id(&format!("sched-{schedule_id}-{}", due.timestamp()));
+        let run_id = kgraf_orchestrator::sanitize_id(&format!(
+            "sched-{schedule_id}-{}",
+            kgraf_schedule::instant::to_secs(due)
+        ));
         claim_and_name_run(&claims, schedule_id, due, &run_id);
         ledger
             .begin("test", Protocol::Additive, "m", "a", &run_id)
@@ -1128,7 +1139,7 @@ mod tests {
     fn spend_for_schedule_with_a_price_table_reports_dollars_and_separates_unreconciled() {
         let claims = ScheduleStore::open_in_memory().expect("claims");
         let ledger = Ledger::open_in_memory().expect("ledger");
-        let due = chrono::Utc::now();
+        let due = jiff::Timestamp::now();
         claim_and_name_run(&claims, "nightly", due, "sched-nightly-1");
 
         ledger
@@ -1297,7 +1308,7 @@ mod tests {
 
     fn disable(root: &Path) {
         let claims = open_claims(root).expect("claims");
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let generation = match claims
             .claim_occurrence("nightly", now, "loop", now, Duration::from_secs(60))
             .expect("claim")
@@ -1360,11 +1371,11 @@ mod tests {
         run_now_with(root, run_now_args("nightly", false), |_, _| {
             let second = run_now_with(root, run_now_args("nightly", false), |_, _| Ok(()));
             let claims = open_claims(root).expect("claims");
-            let now = chrono::Utc::now();
+            let now = jiff::Timestamp::now();
             let loop_claim = claims
                 .claim_occurrence(
                     "nightly",
-                    now - chrono::Duration::seconds(1),
+                    now - jiff::SignedDuration::from_secs(1),
                     "loop",
                     now,
                     Duration::from_secs(60),

@@ -40,7 +40,7 @@
 //! shell calls do not need outbound network; a capability to allow it for one
 //! call is a future, explicitly approved extension, not a default. The network
 //! comes from [`kgraf_sandbox::CheckNetwork`], the decision checks and gates
-//! use (decision 0011, amended 2026-10-07): denied on macOS and Linux; open on
+//! use (decision 0011): denied on macOS and Linux; open on
 //! Windows, whose sandbox cannot deny it without administrator rights and
 //! would otherwise run no command at all. There the tool says so in its
 //! description, in the first result of each tool (a `[sandbox]` line), and
@@ -72,7 +72,7 @@
 //! by itself (a server, a watcher) in the background and check on it. A cancel
 //! stays [`ToolError::Cancelled`].
 //!
-//! **How long a command may run (decision 0084, amended 2026-10-09).** The
+//! **How long a command may run (decision 0084).** The
 //! tool's timeout ([`ShellTool::with_timeout`], `shell_timeout_secs`) is the
 //! longest any command may run. A command on the build and test allowlist gets
 //! all of it. Any other command gets [`DEFAULT_UNLISTED_TIMEOUT`] (or the
@@ -80,18 +80,17 @@
 //! may ask for up to the longest; a larger value is cut to it, and the result
 //! says so.
 //!
-//! **`Decision::Prompt` requires [`ShellApprovalHook`].** [`Tool::access`] can only allow or refuse a call; it cannot
-//! pause one for a user's answer, so it used to let a `Prompt`-classified
-//! command (the default for anything the policy does not name, including a
-//! trivially different spelling of a forbidden one, such as `/bin/rm -rf /`
-//! next to a `rm -rf /` rule) straight through unapproved. The runtime that
-//! installs [`ShellTool`] must also install [`ShellApprovalHook`] (built on
-//! the same [`crate::execpolicy::ExecPolicy`]) in its [`crate::approval::ApprovalChain`];
-//! the hook turns `Prompt` into [`crate::approval::HookDecision::Ask`], so an
-//! unattended run denies it per its ask policy rather than running it. This
-//! crate cannot force that wiring on its caller; leaving the hook out is a
-//! misconfiguration this module cannot see from here, so it is documented
-//! rather than hidden (fail loud).
+//! **`Decision::Prompt` requires [`ShellApprovalHook`].** [`Tool::access`] can only allow or refuse
+//! a call; it cannot pause one for a user's answer, so on its own it would let a
+//! `Prompt`-classified command (the default for anything the policy does not name, including a
+//! trivially different spelling of a forbidden one, such as `/bin/rm -rf /` next to a `rm -rf /`
+//! rule) straight through unapproved. The runtime that installs [`ShellTool`] must also install
+//! [`ShellApprovalHook`] (built on the same [`crate::execpolicy::ExecPolicy`]) in its
+//! [`crate::approval::ApprovalChain`]; the hook turns `Prompt` into
+//! [`crate::approval::HookDecision::Ask`], so an unattended run denies it per its ask policy rather
+//! than running it. This crate cannot force that wiring on its caller; leaving the hook out is a
+//! misconfiguration this module cannot see from here, so it is documented rather than hidden (fail
+//! loud).
 //!
 //! **`permission_subject` gates what a persisted rule can name.** No
 //! production tool implemented [`Tool::permission_subject`] before it, so a
@@ -261,7 +260,7 @@ pub struct ShellTool {
     /// snapshotted before and checked after it runs.
     protected: Option<std::sync::Arc<crate::ProtectedWrites>>,
     /// The network commands run with, and the notice where it is open
-    /// (decision 0011, amended 2026-10-07; see the module docs).
+    /// (decision 0011; see the module docs).
     network: CheckNetwork,
     /// Set once a result carried the open-network notice: it is said in the
     /// first result of this tool, and the description says it always.
@@ -438,9 +437,7 @@ impl ShellTool {
     /// Bind this tool to a shared execution-slot gate (decision 0067): a
     /// command waits for a free slot before it runs, and its wait state
     /// (visible to the caller through the ordinary tool-call lifecycle) is
-    /// "waiting for a machine slot" while it does (design, "The per-machine
-    /// maximum": "A shell call that finds no free slot waits, and its wait
-    /// state says 'waiting for a machine slot'").
+    /// "waiting for a machine slot" while it does (decision 0067).
     pub fn with_exec_gate(mut self, gate: std::sync::Arc<dyn ExecGate>) -> Self {
         self.exec_gate = Some(gate);
         self
@@ -542,7 +539,7 @@ impl ApprovalHook for ShellApprovalHook {
             return HookDecision::Allow;
         };
         let verdict = self.policy.evaluate(&cmd);
-        // Decision 0094, amended 2026-10-06: what this judgment read from the
+        // Decision 0094: what this judgment read from the
         // worktree (a recipe, a script) is noted, so the tool refuses the
         // command if another call of the round rewrites it first.
         if verdict.decision != Decision::Forbidden {
@@ -556,9 +553,8 @@ impl ApprovalHook for ShellApprovalHook {
             },
             // Decision 0084: the question names the allowlist, so an
             // unattended denial (which quotes it) says what would have run.
-            // Decision 0094 (amended 2026-10-02): a script the mode judged
-            // command by command says which command it did not grant, or
-            // why it was not judged.
+            // Decision 0094: a script the mode judged command by command says which command it did
+            // not grant, or why it was not judged.
             Decision::Prompt => HookDecision::Ask {
                 // Each argument quoted and every control character escaped:
                 // the model wrote this argv, and the user must read the call
@@ -1167,7 +1163,7 @@ impl Tool for ShellTool {
                 );
             }
         }
-        // Decision 0011, amended 2026-10-07: said on every turn where the
+        // Decision 0011: said on every turn where the
         // sandbox cannot deny the network.
         if self.network.shell_notice().is_some() {
             description.push_str(
@@ -1178,7 +1174,7 @@ impl Tool for ShellTool {
         // kGraf does not cut off (`CheckNetwork::open`, set by the host).
         if routed && !network_off {
             description.push_str(" kGraf does not cut off the network there");
-            // Decision 0087, amended 2026-10-09: a package download in that
+            // Decision 0087: a package download in that
             // environment is the task's own.
             description.push_str(if self.policy.allows_package_downloads() {
                 ", and a command that installs packages (pip, npm, apt-get) runs like any other."
@@ -1193,7 +1189,7 @@ impl Tool for ShellTool {
                  [\"sh\", \"-c\", \"<line>\"] takes POSIX shell syntax.",
             );
         }
-        // Decision 0084, amended 2026-10-09: the limits are configuration.
+        // Decision 0084: the limits are configuration.
         description.push_str(&time_limit_sentence(
             self.unlisted_timeout.min(self.timeout),
             self.timeout,
@@ -1277,15 +1273,12 @@ impl Tool for ShellTool {
     /// approval chain denies a call whose `access()` returns `Err`; see
     /// `approval::ApprovalChain::run_from`). A `Prompt`-classified command is
     /// refused here too, unless this tool was constructed through
-    /// [`ShellTool::new`], which pairs it with a [`ShellApprovalHook`] (item
-    /// 4): without that pairing there is no possibility the hook that turns
-    /// `Prompt` into an `Ask` is anywhere in the chain, so trusting `Prompt`
-    /// to mean "will be asked about" would be exactly the silent gap this
-    /// fixes. With the pairing, `access()` still does not itself gate
-    /// `Prompt` (refusing it here would make `Prompt` indistinguishable from
-    /// `Forbidden`, when its point is to ask). That remains
-    /// [`ShellApprovalHook`]'s job, earlier in the chain (see this module's
-    /// doc comment).
+    /// [`ShellTool::new`], which pairs it with a [`ShellApprovalHook`]: without that pairing there
+    /// is no possibility the hook that turns `Prompt` into an `Ask` is anywhere in the chain, so
+    /// trusting `Prompt` to mean "will be asked about" would be exactly a silent gap. With the
+    /// pairing, `access()` still does not itself gate `Prompt` (refusing it here would make
+    /// `Prompt` indistinguishable from `Forbidden`, when its point is to ask). That remains
+    /// [`ShellApprovalHook`]'s job, earlier in the chain (see this module's doc comment).
     fn access(&self, input: &Value) -> Result<Access, ToolError> {
         let cmd = argv(input)?;
         let verdict = self.policy.evaluate(&cmd);
@@ -1361,7 +1354,7 @@ impl Tool for ShellTool {
         if verdict.decision == Decision::Forbidden {
             return Err(forbidden(verdict.reason.as_deref()));
         }
-        // Decision 0094, amended 2026-10-06: the user's rules and the grants
+        // Decision 0094: the user's rules and the grants
         // judged the files this command runs as they were at its review.
         if let Some(why) = self.policy.files_changed_since_review(&cmd) {
             return Err(forbidden(Some(&why)));
@@ -1435,7 +1428,7 @@ impl Tool for ShellTool {
             policy = policy.deny_read(dir.clone());
         }
         // `sh -c 'cd svc/api && python -m pytest'` runs with the virtual
-        // environment of `svc/api` (decision 0084, amended 2026-10-06). Unix
+        // environment of `svc/api` (decision 0084). Unix
         // only: Windows links no virtual environment.
         #[cfg(unix)]
         if let [shell, flag, script] = cmd.as_slice()
@@ -1561,7 +1554,7 @@ impl Tool for ShellTool {
                 text: crate::UntrustedText::new(note),
             });
         }
-        // Decision 0011, amended 2026-10-07: where the sandbox cannot deny
+        // Decision 0011: where the sandbox cannot deny
         // the network, the first command that ran says so; the description
         // says it on every turn, so later results do not repeat it.
         if let Some(notice) = self.network.shell_notice()
@@ -1785,7 +1778,7 @@ fn confine_manifest_on_disk(cmd: &[String], ctx: &ToolContext) -> Result<(), Too
     Ok(())
 }
 
-/// Decision 0094, amended again 2026-10-02: a script the policy allowed
+/// Decision 0094: a script the policy allowed
 /// command by command ([`crate::execpolicy::PolicyVerdict::script_checked`])
 /// is checked in the directory each command runs in. Its `cd` target must be
 /// a directory of the worktree, reached without a link out of it. Each
@@ -2051,8 +2044,8 @@ type ExtraEnv = Vec<(&'static str, std::ffi::OsString)>;
 ///
 /// With a checkout, its installed dependency trees (`node_modules/`, a
 /// `.venv/`, `vendor/`) are linked into the worktree and readable, never
-/// writable (`kgraf_sandbox::link_dependency_trees`, decision 0084 amended
-/// 2026-10-06); a tree that could not be linked is a note.
+/// writable (`kgraf_sandbox::link_dependency_trees`, decision 0084); a tree that could not be
+/// linked is a note.
 ///
 /// The network, and whether the backend's partial isolation is accepted,
 /// come from `network` ([`CheckNetwork`]): denied and refused-if-partial on
@@ -2111,15 +2104,13 @@ fn sandbox_policy_on(
                         ShellTool::target_dir(ws).into_os_string(),
                     ),
                     // Decision 0084: the network is denied here (macOS, Linux), so
-                    // cargo is told so. Measured 2026-09-28: without it, a build
-                    // with no lockfile spends about 11 s retrying the index before
-                    // it fails; with it, cargo resolves from the local cache at
-                    // once. Kept where the network is open (Windows): the sandbox
-                    // cannot write the user's cargo home there either (a Low
-                    // integrity process cannot write the user's files), so a fetch
-                    // could only fail after its download; offline fails at once,
-                    // with the hint, and the build uses only what the user fetched,
-                    // as on every other platform.
+                    // cargo is told so. Measured: without it, a build with no lockfile spends about
+                    // 11 s retrying the index before it fails; with it, cargo resolves from the
+                    // local cache at once. Kept where the network is open (Windows): the sandbox
+                    // cannot write the user's cargo home there either (a Low integrity process
+                    // cannot write the user's files), so a fetch could only fail after its
+                    // download; offline fails at once, with the hint, and the build uses only what
+                    // the user fetched, as on every other platform.
                     ("CARGO_NET_OFFLINE", "true".into()),
                 ],
                 links.map(|l| l.notes).unwrap_or_default(),
@@ -2378,10 +2369,9 @@ fn kill_group(pgid: Option<u32>) {
 /// ready in the local cache: its own `error:` line, or a `Caused by:` entry
 /// (indented two spaces), or its offline-mode note. The sandbox has no network
 /// and cannot write `~/.cargo`, so cargo can neither download a crate nor
-/// unpack a cached `.crate` into `~/.cargo/registry/src` (measured 2026-09-28,
-/// cargo 1.95.0: "failed to unpack package ... Operation not permitted";
-/// 2026-09-29: "As a reminder, you're using offline mode" after a missing
-/// package; cargo 1.98.1 words that note "note: offline mode (via
+/// unpack a cached `.crate` into `~/.cargo/registry/src` (measured with cargo 1.95.0: "failed to
+/// unpack package ... Operation not permitted"; "As a reminder, you're using offline mode" after a
+/// missing package; cargo 1.98.1 words that note "note: offline mode (via
 /// `--offline`) can sometimes cause surprising resolution failures").
 ///
 /// Whole line starts, never a substring anywhere: every match costs one of
@@ -3051,8 +3041,8 @@ fn render_output(
 
 /// Labels one stream's captured bytes. Text is prefixed with its stream name
 /// and, if capped, a visible truncation marker; binary is summarized by
-/// [`OutputPart::from_bytes`] and left unlabeled (Wave 0's binary rule already
-/// states its size and type, which the model does not need doubled by stream).
+/// [`OutputPart::from_bytes`] and left unlabeled (the binary rule already states its size and type,
+/// which the model does not need doubled by stream).
 fn stream_part(label: &str, bytes: Vec<u8>, truncated: bool, cap: usize) -> OutputPart {
     match OutputPart::from_bytes(&bytes, None) {
         OutputPart::Text { text } => {
@@ -3288,7 +3278,7 @@ mod tests {
         assert!(!dir.path().join(SCRATCH_DIR_NAME).exists());
     }
 
-    /// Decision 0094, amended 2026-10-06: the hook's judgment of a command
+    /// Decision 0094: the hook's judgment of a command
     /// rests on the files it read (a recipe, a script). Another call of the
     /// same round may rewrite one before the command runs, so the tool
     /// refuses to run it when a file it read changed, appeared or went
@@ -3450,7 +3440,7 @@ mod tests {
         assert!(!text.contains("did not fail on its own"), "{text}");
     }
 
-    /// Decision 0011, amended 2026-10-07: where the backend cannot deny the
+    /// Decision 0011: where the backend cannot deny the
     /// network (stood in for here with the Windows decision), the first
     /// command that runs says so, once per tool; a tool whose network is
     /// denied never says it.
@@ -3928,8 +3918,8 @@ mod tests {
 
     /// Regression: a command the policy classifies `Prompt` (the default
     /// for anything unnamed) must not run in an unattended chain unless a
-    /// hook explicitly allows it. Before this fix, only `Forbidden` was
-    /// gated at all; `Prompt` ran straight through.
+    /// hook explicitly allows it. Gating only `Forbidden` is not enough: `Prompt` ran straight
+    /// through.
     #[tokio::test]
     async fn an_unnamed_command_is_not_run_without_approval() {
         let policy = ExecPolicy::new(Decision::Prompt);
@@ -4417,8 +4407,7 @@ mod tests {
     }
 
     /// With 2 exec slots, three concurrent shell calls run two at once, and
-    /// the third waits (design, "The per-machine maximum": "A shell call
-    /// that finds no free slot waits"): proven by wall time, since a wait
+    /// the third waits (decision 0067): proven by wall time, since a wait
     /// state is otherwise invisible from outside `call`. Three 150 ms
     /// `sleep`s on 2 slots must take two rounds (about 300 ms), not one
     /// (about 150 ms, which unlimited concurrency would give).
@@ -4730,7 +4719,7 @@ mod tests {
                     "{off:?} must still need approval"
                 );
             }
-            // Decision 0087, amended 2026-10-09: a package download is not
+            // Decision 0087: a package download is not
             // asked about; it is refused, with what allows it.
             let Err(e) = tool.access(&call_input(&["cargo", "install", "ripgrep"])) else {
                 panic!("a package download is refused");
@@ -4739,7 +4728,7 @@ mod tests {
                 crate::execpolicy::is_package_fetch_refusal(&e.to_string()),
                 "{e}"
             );
-            // Decision 0094, amended again 2026-10-02: a `sh -c` script of
+            // Decision 0094: a `sh -c` script of
             // allowlisted cargo commands alone is a build, as each command is.
             let script = ["sh", "-c", "cargo build"];
             assert!(
@@ -5033,7 +5022,7 @@ mod tests {
             }
         }
 
-        /// Decision 0084, amended 2026-10-06: a worker on an npm project runs
+        /// Decision 0084: a worker on an npm project runs
         /// `npm test` unasked (the standard list), and the test finds the
         /// package the user installed in the checkout's `node_modules`,
         /// linked into the worktree and readable in the sandbox. Before, the
@@ -5489,10 +5478,10 @@ fn main() {
             assert!(!ShellTool::target_dir(&f.ws).exists(), "nothing ran");
         }
 
-        /// Decision 0094, amended again 2026-10-02: `sh -c "cd DIR && cargo
+        /// Decision 0094: `sh -c "cd DIR && cargo
         /// check"` with DIR a directory of the worktree is a sandboxed build
-        /// the hook allows unasked, and it runs and passes there. Before the
-        /// fix it was asked about whole, and denied unattended.
+        /// the hook allows unasked, and it runs and passes there. Asked about whole, it would be
+        /// denied unattended.
         #[tokio::test]
         async fn a_cd_into_the_worktree_then_an_allowlisted_build_runs() {
             let f = fixture(PLAIN_BUILD_RS);
@@ -5848,7 +5837,7 @@ fn main() {
             )
         }
 
-        /// Decision 0094, amended 2026-10-02: in Auto with `mkdir` and `cp`
+        /// Decision 0094: in Auto with `mkdir` and `cp`
         /// allowed, the script a worker wrote runs as a confined command
         /// through the real sandbox, which a worker with a write scope may
         /// issue, and does what it says.

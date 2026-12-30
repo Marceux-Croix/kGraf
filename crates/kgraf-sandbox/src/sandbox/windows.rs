@@ -68,7 +68,7 @@
 //!   measured in openai/codex issue 46412; the `desktop_access` tests below
 //!   measure the desktop open itself). The desktop SID is
 //!   granted on nothing else, so it adds no write anywhere but on that desktop
-//!   (decision 0011, amendment "Desktop and environment"). codex grants its
+//!   (decision 0011, "Desktop and environment"). codex grants its
 //!   desktop to the logon SID, a restricting SID there; this backend leaves
 //!   the logon SID out (see cross-sandbox isolation above).
 //!
@@ -111,7 +111,7 @@
 //! rules can do that), so [`Network::Deny`] is refused here. Checks, gates and
 //! the worker's shell ask through [`super::CheckNetwork`] instead, which runs
 //! them with the network open, the partial isolation accepted, and a notice
-//! (decision 0011, amended 2026-10-06 and 2026-10-07). [`STRENGTH`] reports
+//! (decision 0011). [`STRENGTH`] reports
 //! all of this, and the runner refuses unless the policy opts in to partial
 //! isolation (fail loud).
 //!
@@ -135,12 +135,11 @@
 //! does not. A program with its own TLS library
 //! (OpenSSL in Git for Windows, Node, Python, Rust with rustls) is not
 //! affected. Removing the restricting SIDs would remove the per-root write
-//! confinement, so it is not done here (decision 0011, amendment
-//! "Schannel"). With the network open, the command's environment steers the
-//! tools that can switch: `CURL_SSL_BACKEND=openssl` for the curl of Git for
-//! Windows, and `http.sslBackend=openssl` through `GIT_CONFIG_COUNT` for git
-//! (see `git_config_pairs`). A tool whose only TLS stack is Schannel
-//! (curl.exe from System32, PowerShell, .NET) still fails.
+//! confinement, so it is not done here (decision 0011, "Schannel"). With the network open, the
+//! command's environment steers the tools that can switch: `CURL_SSL_BACKEND=openssl` for the curl
+//! of Git for Windows, and `http.sslBackend=openssl` through `GIT_CONFIG_COUNT` for git (see
+//! `git_config_pairs`). A tool whose only TLS stack is Schannel (curl.exe from System32,
+//! PowerShell, .NET) still fails.
 //!
 //! **POSIX shells.** A command whose program is `sh` or `bash` runs through
 //! Git Bash, with its argv carried in the environment (see
@@ -266,10 +265,10 @@ pub(super) const USER_STRENGTH: IsolationStrength = IsolationStrength {
            `kgraf sandbox status` shows the filter as FAILED; \
            a program that makes or opens a named object in the session is refused, a \
            `Global\\` name included, because the session's object directory admits its \
-           logon SID, which the command holds deny-only: so cargo and rustc cannot run as \
-           the sandbox user (cargo needs a jobserver, rustc a named mutex to print any \
-           warning or error, and the jobserver kGraf makes for each command cannot be \
-           opened either), and a failed command's output says so; \
+           logon SID, which the command holds deny-only; the launcher service that setup \
+           installs starts each command in session 0, where cargo and rustc can make the \
+           named objects they need (a jobserver, a mutex), and where that service cannot \
+           serve a command they fail and a failed command's output says so; \
            traffic Windows sends on the user's behalf \
            is not proved blocked: a UNC path (\\\\host\\share) makes the kernel's SMB \
            client connect, the WebClient service carries WebDAV, and ICMP \
@@ -306,7 +305,8 @@ pub(super) const USER_STRENGTH: IsolationStrength = IsolationStrength {
            read root is read; a tree the link check cannot finish \
            (more than 2,000,000 entries, or 60 seconds) refuses the grant, so a command \
            on a tree that large does not run; write confinement, the \
-           gitlink deny and the network block are unverified on Windows",
+           gitlink deny and the network block have run only on Windows Server 2025 on \
+           x86_64",
 };
 
 #[cfg(test)]
@@ -334,7 +334,7 @@ mod user_gaps_tests {
             "loopback is not confined on this machine",
             "named object in the session is refused",
             "name included",
-            "cargo and rustc cannot run as the sandbox user",
+            "launcher service",
             "a failed command's output says so",
             "jobserver",
             "UNC path",
@@ -349,7 +349,7 @@ mod user_gaps_tests {
             "an earlier kGraf",
             "the link check allows a link",
             "cannot finish",
-            "unverified on Windows",
+            "only on Windows Server 2025",
         ] {
             assert!(gaps.contains(needle), "{needle:?} is missing: {gaps}");
         }
@@ -918,7 +918,7 @@ pub(super) struct Skipped {
     /// of the object is not available, this function will not propagate
     /// unprotected ACEs to the children", so a file another program holds
     /// open without sharing is skipped by Windows too, and failing here
-    /// would refuse a grant that used to work.
+    /// would refuse a grant that Windows itself accepts.
     pub blocked: usize,
     /// The first [`NOTE_PATHS`] of them, with the reason.
     pub first_blocked: Vec<(std::path::PathBuf, String)>,
@@ -1327,12 +1327,10 @@ mod child_action_tests {
     ///
     /// Why this test exists. The owner-rights restriction keeps a sandbox
     /// user that owns a file it created from rewriting that file's own list
-    /// after a revoke took its entries away. It used to reach the files that
-    /// already existed through the kernel's propagation of the root's
-    /// inheritable entries; that propagation is suppressed now
-    /// ([`imp::open_for_security`]), so the set must be written per child, by
-    /// the pass, or the restriction would hold only for files created after
-    /// the grant.
+    /// after a revoke took its entries away. The kernel's propagation of the root's inheritable
+    /// entries would reach the files that already exist, but that propagation is suppressed
+    /// ([`imp::open_for_security`]), so the set must be written per child, by the pass, or the
+    /// restriction would hold only for files created after the grant.
     #[test]
     fn a_file_that_existed_before_the_grant_carries_the_owner_rights_restriction() {
         use crate::sandbox_user::acl::{
@@ -2862,13 +2860,11 @@ mod imp {
     /// **This entry is explicit, not an inherited copy.** Windows would mark
     /// a propagated entry `INHERITED_ACE` and derive its mask and flags from
     /// the parent's entry; kGraf writes one plain entry instead, which is at
-    /// least as wide as anything that derivation gives. That is the owner's
-    /// choice (2026-10-08): excessive permission inside the tree over a
-    /// failed run. It grants nothing beyond the tree, because the whole tree
-    /// is granted to this user already, and the two rules that hold the tree
-    /// boundary are elsewhere ([`super::child_action`]): a reparse point is
-    /// not entered and not written, and a file with more than one hard link
-    /// is never written.
+    /// least as wide as anything that derivation gives. This is deliberate: excessive permission
+    /// inside the tree is preferred over a failed run. It grants nothing beyond the tree, because
+    /// the whole tree is granted to this user already, and the two rules that hold the tree
+    /// boundary are elsewhere ([`super::child_action`]): a reparse point is not entered and not
+    /// written, and a file with more than one hard link is never written.
     ///
     /// Two consequences to know. `icacls` shows these entries as explicit on
     /// every folder and file of the tree, not as inherited copies, so its
@@ -2907,9 +2903,8 @@ mod imp {
     /// A grant writes several entries on one child, not one: the set is the
     /// one the root carries, mapped onto this child
     /// ([`acl::child_grant`]), so the `OWNER RIGHTS` restriction and kGraf's
-    /// compensating entry reach a file that existed before the grant. The
-    /// kernel used to carry them there and no longer does
-    /// ([`open_for_security`]).
+    /// compensating entry reach a file that existed before the grant. The kernel does not carry
+    /// them there ([`open_for_security`]).
     ///
     /// The access-list lock is held for this one read-modify-write, as it is
     /// for every other ([`lock_acls`]), and not across the pass: a pass over
@@ -3189,13 +3184,11 @@ mod imp {
     /// **One entry set, at the root and on every existing child.** The set is
     /// derived once here from [`acl::tree_grant`], and the pass writes the
     /// same set, mapped onto one child by [`acl::child_grant`], on each child
-    /// it may write. The kernel's own propagation, which used to carry the
-    /// root's inheritable entries to the children that already existed, is
-    /// suppressed ([`open_for_security`]), so a set written at the root alone
-    /// would leave every file already in the worktree without the
-    /// `OWNER RIGHTS` restriction and without kGraf's compensating entry:
-    /// the sandbox user owns the files it creates, and an owner may rewrite
-    /// the list of what it owns whatever that list says.
+    /// it may write. The kernel's own propagation, which would carry the root's inheritable entries
+    /// to the children that already exist, is suppressed ([`open_for_security`]), so a set written
+    /// at the root alone would leave every file already in the worktree without the `OWNER RIGHTS`
+    /// restriction and without kGraf's compensating entry: the sandbox user owns the files it
+    /// creates, and an owner may rewrite the list of what it owns whatever that list says.
     fn grant_writable_root(
         root: &Path,
         sid: &Sid,
@@ -4094,15 +4087,13 @@ mod imp {
     /// path that no longer exists is skipped; a reparse point is refused,
     /// never followed (decision 0083).
     ///
-    /// **A removal propagates nothing and refuses nothing.** Writing a
-    /// folder's list again used to carry the folder's remaining inheritable
-    /// entries onto everything below it, which is the same exposure a grant
-    /// has: the kernel's walk may enter a junction, and it writes the one
-    /// descriptor a hard-linked file shares with every other name of it.
-    /// The folder's own list is now written with that propagation suppressed
-    /// ([`open_for_security`]) and the entries are taken off each child by
-    /// the same pass the grant uses ([`propagate`]), which enters no reparse
-    /// point and writes no hard-linked file.
+    /// **A removal propagates nothing and refuses nothing.** Writing a folder's list again through
+    /// the kernel would carry the folder's remaining inheritable entries onto everything below it,
+    /// which is the same exposure a grant has: the kernel's walk may enter a junction, and it
+    /// writes the one descriptor a hard-linked file shares with every other name of it. The
+    /// folder's own list is now written with that propagation suppressed ([`open_for_security`])
+    /// and the entries are taken off each child by the same pass the grant uses ([`propagate`]),
+    /// which enters no reparse point and writes no hard-linked file.
     ///
     /// No link walk guards it, and none is needed: the pass only ever takes
     /// access away, so nothing of ours can land outside the tree. A removal
@@ -4116,13 +4107,11 @@ mod imp {
     /// that would disappear when the folder's list is rewritten.
     ///
     /// **A folder another program holds does not stop it.** A handle open
-    /// on the folder, or one below it, without `FILE_SHARE_DELETE` used to
-    /// make the folder's open fail with `ERROR_SHARING_VIOLATION`, and the
-    /// whole removal with it. Such a folder is now written through a handle
-    /// no open refuses, with a write that propagates nothing
-    /// ([`open_for_security`]). A folder that still cannot be opened fails
-    /// this call with its path, and `kgraf sandbox remove` names it, goes on
-    /// with the other folders, and fails at the end.
+    /// on the folder, or one below it, without `FILE_SHARE_DELETE` would make the folder's open
+    /// fail with `ERROR_SHARING_VIOLATION`, and the whole removal with it. Such a folder is now
+    /// written through a handle no open refuses, with a write that propagates nothing
+    /// ([`open_for_security`]). A folder that still cannot be opened fails this call with its path,
+    /// and `kgraf sandbox remove` names it, goes on with the other folders, and fails at the end.
     ///
     /// **What a removal leaves.** A hard-linked file is skipped, as it is
     /// during a grant, and recorded. After the grant pass of this version
@@ -7221,7 +7210,7 @@ mod imp {
         /// The only change inside the token that opens it: the user SID as a
         /// restricting SID. The same SID then passes the restricting check on
         /// every object the user can write, which is why it is not done here
-        /// (decision 0011, amendment "Desktop and environment").
+        /// (decision 0011, "Desktop and environment").
         #[test]
         fn only_the_user_sid_as_a_restricting_sid_opens_the_msys_signal_pipe() {
             let user = process_user_sid().unwrap();
@@ -7267,8 +7256,8 @@ mod imp {
         }
 
         /// A command's token, with the desktop's SID, opens the desktop with
-        /// the participant rights; the same token without that SID (the
-        /// backend before the fix) is refused, so the SID is what admits it.
+        /// the participant rights; the same token without that SID is refused, so the SID is what
+        /// admits it.
         #[test]
         fn the_desktop_sid_admits_a_command_and_its_absence_refuses_it() {
             let desktop = desktop_for("desktop-access-test").unwrap();

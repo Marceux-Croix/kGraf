@@ -17,7 +17,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::error::ScheduleError;
 
@@ -39,17 +39,13 @@ pub const DEFAULT_JITTER_WINDOW: Duration = Duration::from_secs(120);
 /// pushing a firing dozens of occurrences past its own due instant). Callers that know
 /// the next occurrence should use [`jittered_due_at`], which bounds the offset below
 /// that gap; this function alone does not.
-pub fn deterministic_jitter(
-    schedule_id: &str,
-    due_at: DateTime<Utc>,
-    window: Duration,
-) -> Duration {
+pub fn deterministic_jitter(schedule_id: &str, due_at: Timestamp, window: Duration) -> Duration {
     if window.is_zero() {
         return Duration::ZERO;
     }
     let mut hasher = blake3::Hasher::new();
     hasher.update(schedule_id.as_bytes());
-    hasher.update(&due_at.timestamp_millis().to_le_bytes());
+    hasher.update(&crate::instant::to_millis(due_at).to_le_bytes());
     let digest = hasher.finalize();
     // `digest.as_bytes()` is always exactly 32 bytes (blake3's fixed output size), so
     // indexing the first 8 is always in bounds; built by hand rather than via
@@ -72,45 +68,39 @@ pub fn deterministic_jitter(
 /// `due_at`.
 ///
 /// Returns an error rather than silently treating an out-of-range duration as zero
-/// jitter: the previous version's `unwrap_or(chrono::Duration::zero())` did
-/// exactly that for any jitter or gap duration too large for `chrono::Duration`, which
-/// in practice cannot happen for a real jitter draw but should never be swallowed
-/// silently regardless.
+/// jitter: an `unwrap_or(zero)` would do exactly that for any jitter or gap duration out of range,
+/// which in practice cannot happen for a real jitter draw but should never be swallowed silently
+/// regardless.
 pub fn jittered_due_at(
     schedule_id: &str,
-    due_at: DateTime<Utc>,
-    next_due_at: Option<DateTime<Utc>>,
+    due_at: Timestamp,
+    next_due_at: Option<Timestamp>,
     window: Duration,
-) -> Result<DateTime<Utc>, ScheduleError> {
+) -> Result<Timestamp, ScheduleError> {
     let bounded_window = match next_due_at {
         Some(next) if next > due_at => {
-            let gap = (next - due_at)
-                .to_std()
-                .map_err(|_| ScheduleError::DurationOutOfRange {
+            let gap = crate::instant::std_between(due_at, next).ok_or(
+                ScheduleError::DurationOutOfRange {
                     duration: window,
                     context: "next_due_at - due_at",
-                })?;
+                },
+            )?;
             window.min(gap)
         }
         _ => window,
     };
     let jitter = deterministic_jitter(schedule_id, due_at, bounded_window);
-    let jitter_delta =
-        chrono::Duration::from_std(jitter).map_err(|_| ScheduleError::DurationOutOfRange {
-            duration: jitter,
-            context: "jitter offset",
-        })?;
-    Ok(due_at + jitter_delta)
+    crate::instant::add_std(due_at, jitter, "jitter offset")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::instant::utc;
 
     #[test]
     fn is_stable_across_recomputation() {
-        let due = Utc.with_ymd_and_hms(2026, 1, 1, 9, 0, 0).unwrap();
+        let due = utc(2026, 1, 1, 9, 0, 0).unwrap();
         let first = deterministic_jitter("schedule-a", due, DEFAULT_JITTER_WINDOW);
         let second = deterministic_jitter("schedule-a", due, DEFAULT_JITTER_WINDOW);
         assert_eq!(first, second);
@@ -118,7 +108,7 @@ mod tests {
 
     #[test]
     fn stays_within_the_window() {
-        let due = Utc.with_ymd_and_hms(2026, 1, 1, 9, 0, 0).unwrap();
+        let due = utc(2026, 1, 1, 9, 0, 0).unwrap();
         for i in 0..500 {
             let id = format!("schedule-{i}");
             let jitter = deterministic_jitter(&id, due, DEFAULT_JITTER_WINDOW);
@@ -130,7 +120,7 @@ mod tests {
     fn spreads_different_schedules_due_at_the_same_instant() {
         // Every schedule fires at the top of the hour; the jitter must not collapse
         // them all back onto the same instant.
-        let due = Utc.with_ymd_and_hms(2026, 1, 1, 9, 0, 0).unwrap();
+        let due = utc(2026, 1, 1, 9, 0, 0).unwrap();
         let offsets: std::collections::HashSet<_> = (0..50)
             .map(|i| deterministic_jitter(&format!("schedule-{i}"), due, DEFAULT_JITTER_WINDOW))
             .collect();
@@ -143,7 +133,7 @@ mod tests {
 
     #[test]
     fn zero_window_means_no_jitter() {
-        let due = Utc.with_ymd_and_hms(2026, 1, 1, 9, 0, 0).unwrap();
+        let due = utc(2026, 1, 1, 9, 0, 0).unwrap();
         assert_eq!(
             deterministic_jitter("schedule-a", due, Duration::ZERO),
             Duration::ZERO
@@ -156,10 +146,10 @@ mod tests {
         // +74.6s offset for at least one due instant, landing more than seventy
         // occurrences past its own due time. Sweep many due instants a second apart
         // and check every jittered instant stays strictly before the next occurrence.
-        let base = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let base = utc(2026, 1, 1, 0, 0, 0).unwrap();
         for i in 0..1000i64 {
-            let due = base + chrono::Duration::seconds(i);
-            let next_due = base + chrono::Duration::seconds(i + 1);
+            let due = base + jiff::SignedDuration::from_secs(i);
+            let next_due = base + jiff::SignedDuration::from_secs(i + 1);
             let jittered = jittered_due_at(
                 "per-second-schedule",
                 due,
@@ -177,9 +167,9 @@ mod tests {
 
     #[test]
     fn with_no_next_occurrence_given_the_full_window_still_applies() {
-        let due = Utc.with_ymd_and_hms(2026, 1, 1, 9, 0, 0).unwrap();
+        let due = utc(2026, 1, 1, 9, 0, 0).unwrap();
         let jittered = jittered_due_at("schedule-a", due, None, DEFAULT_JITTER_WINDOW).unwrap();
         assert!(jittered >= due);
-        assert!(jittered < due + chrono::Duration::from_std(DEFAULT_JITTER_WINDOW).unwrap());
+        assert!(jittered < crate::instant::add_std(due, DEFAULT_JITTER_WINDOW, "test").unwrap());
     }
 }

@@ -5739,9 +5739,293 @@ fn deadline_in(after: Duration, expected_round: Option<Duration>) -> SpawnOption
         deadline: Some(kgraf_runtime::WorkerDeadline {
             at: tokio::time::Instant::now() + after,
             expected_round,
+            hard_at: None,
         }),
         ..SpawnOptions::default()
     }
+}
+
+/// A worker whose first round's request waits on the reader: the reader
+/// stalls `stall` after it reads the round's `ModelCall`, so the loop waits in
+/// `stored` before the request leaves, a wait no deadline races (a stalled
+/// transcript write). The deadline is 500 ms and the hard cut 900 ms after
+/// the spawn is asked for, so a slow spawn under load still leaves the round
+/// time to start.
+async fn stalled_reader_worker() -> (
+    Arc<Fake>,
+    Arc<WorkerEnv>,
+    WorkerHandle,
+    tokio::time::Instant,
+    tempfile::TempDir,
+) {
+    let dir = tempfile::tempdir().expect("dir");
+    let provider = slow_writer(Duration::from_millis(10));
+    let env = Arc::new(env_with(
+        provider.clone(),
+        vec![Arc::new(WriteFile)],
+        CallMode::Complete,
+    ));
+    let now = tokio::time::Instant::now();
+    let hard_at = now + Duration::from_millis(900);
+    let options = SpawnOptions {
+        deadline: Some(kgraf_runtime::WorkerDeadline {
+            at: now + Duration::from_millis(500),
+            expected_round: None,
+            hard_at: Some(hard_at),
+        }),
+        ..SpawnOptions::default()
+    };
+    let handle = spawn_worker(
+        env.clone(),
+        brief("w1", "write src/out.txt", dir.path(), 30),
+        options,
+    )
+    .await
+    .expect("spawn");
+    (provider, env, handle, hard_at, dir)
+}
+
+/// Read events, stalling `stall` once the first `ModelCall` is read.
+async fn read_stalling(handle: &mut WorkerHandle, events: &mut Vec<WorkerEvent>, stall: Duration) {
+    let mut stalled = false;
+    while let Some(event) = handle.next_event().await {
+        let model_call = matches!(event, WorkerEvent::ModelCall { .. });
+        events.push(event);
+        if model_call && !stalled {
+            stalled = true;
+            tokio::time::sleep(stall).await;
+        }
+    }
+}
+
+/// A round that waits outside its model and tool calls is dropped at the
+/// run's hard cut (with the reader stalled 3 s, read to its end): no request
+/// leaves, a `RoundAbandoned` says the cut came before the request was sent,
+/// the round is refunded, the call is settled as a known zero (reconciled at
+/// zero, not left cancelled with its spend unknown), and the worker stops out
+/// of time with the round marked cut. Without the cut the round waits out
+/// the stall and abandons on the deadline's own path, settled failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_round_stalled_outside_its_calls_is_dropped_at_the_hard_cut() {
+    let (provider, env, mut handle, _, _dir) = stalled_reader_worker().await;
+    let mut events = Vec::new();
+    with_timeout(read_stalling(
+        &mut handle,
+        &mut events,
+        Duration::from_secs(3),
+    ))
+    .await
+    .expect("in time");
+    let result = handle.result().await.expect("result");
+    assert_eq!(result.outcome, WorkerOutcome::BudgetExhausted, "{result:?}");
+    assert!(
+        result.out_of_time.as_ref().is_some_and(|s| s.cut),
+        "{result:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, WorkerEvent::RoundAbandoned { reason, .. }
+            if reason == kgraf_runtime::HARD_CUT_BEFORE_SEND_REASON)),
+        "{events:?}"
+    );
+    assert!(
+        provider.requests.lock().expect("lock").is_empty(),
+        "no request left"
+    );
+    assert_eq!(result.steps, 0, "the unsent round is refunded: {result:?}");
+    let rows = env.ledger.calls().expect("rows");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].settlement, Settlement::Counted, "{rows:?}");
+    assert_eq!(rows[0].usage, TokenUsage::default(), "{rows:?}");
+}
+
+/// At the run level: the caller bounds its drain at the hard cut, as the
+/// orchestrator does (`attempt_drain.rs` there), so a reader stalled in the
+/// middle of storing is cut too, and the worker's result comes about the
+/// cut, not after the reader's 10 s stall, with no row left unreconciled.
+/// An unbounded drain would return the result only after the stall.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_the_drain_bounded_at_the_cut_the_result_comes_at_the_cut() {
+    let (_provider, env, mut handle, hard_at, _dir) = stalled_reader_worker().await;
+    let started = tokio::time::Instant::now();
+    let mut events = Vec::new();
+    let drained = tokio::time::timeout_at(
+        hard_at + Duration::from_millis(400),
+        read_stalling(&mut handle, &mut events, Duration::from_secs(10)),
+    )
+    .await;
+    assert!(drained.is_err(), "the stalled drain is cut at the bound");
+    let result = with_timeout(handle.result())
+        .await
+        .expect("in time")
+        .expect("result");
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_millis(1_800),
+        "the result came {took:?} in: at the cut, not after the stall"
+    );
+    assert!(
+        result.out_of_time.as_ref().is_some_and(|s| s.cut),
+        "{result:?}"
+    );
+    let rows = env.ledger.calls().expect("rows");
+    assert!(
+        rows.iter()
+            .all(|r| r.settlement != Settlement::Unreconciled),
+        "{rows:?}"
+    );
+}
+
+/// A writing tool that runs a command in its own process group: `sh` starts
+/// a background `sleep` (a grandchild, in the group) and waits. Its cancel
+/// path kills the whole group, as `ShellTool`'s does; dropped without it, it
+/// kills only `sh`, as `kill_on_drop` would, and the `sleep` runs on. The
+/// group id is written to `pgid` in the workspace.
+#[cfg(unix)]
+struct GroupSleeper;
+
+#[cfg(unix)]
+#[async_trait::async_trait]
+impl Tool for GroupSleeper {
+    fn name(&self) -> &str {
+        "group_sleeper"
+    }
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "group_sleeper".into(),
+            description: "Runs a command group".into(),
+            input_schema: json!({"type": "object"}),
+        }
+    }
+    fn access(&self, _input: &Value) -> Result<Access, ToolError> {
+        Access::none()
+            .write_path("src/out.txt")
+            .map_err(|source| ToolError::Access {
+                tool: "group_sleeper".into(),
+                source,
+            })
+    }
+    async fn call(
+        &self,
+        _input: Value,
+        ctx: &ToolContext,
+        _permit: &CallPermit,
+    ) -> Result<ToolOutput, ToolError> {
+        use std::os::unix::process::CommandExt;
+        let fail = |e: std::io::Error| ToolError::Internal {
+            tool: "group_sleeper".into(),
+            reason: e.to_string(),
+        };
+        let child = std::process::Command::new("sh")
+            .args(["-c", "sleep 30 & wait"])
+            .process_group(0)
+            .spawn()
+            .map_err(fail)?;
+        let pgid = child.id();
+        std::fs::write(ctx.workspace_root.join("pgid"), pgid.to_string()).map_err(fail)?;
+        // Killed on drop, direct child only.
+        struct OnDrop(std::process::Child);
+        impl Drop for OnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let _guard = OnDrop(child);
+        ctx.cancel.cancelled().await;
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &format!("-{pgid}")])
+            .status();
+        Ok(ToolOutput::text("stopped"))
+    }
+}
+
+/// Whether process `pid` is alive.
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// A writing command still running at the hard cut is stopped through its
+/// own cancel path before the round is dropped, so its whole process group
+/// dies. With a 300 ms deadline and the cut at 600 ms, the deadline's own
+/// path would give the call its 2 s cancel grace first; the cut trips the
+/// round's cancel at 600 ms, and the worker ends long before the grace.
+/// Without the trip the round is dropped with the call: `sh` is killed and
+/// the group's `sleep` runs on.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_group_running_at_the_hard_cut_is_killed_before_the_drop() {
+    let dir = tempfile::tempdir().expect("dir");
+    let provider = Fake::new(false, |request| {
+        if round_of(request) == 0 {
+            Round::tool(vec![("t0", "group_sleeper", json!({}))])
+        } else {
+            Round::answer("done")
+        }
+    });
+    let env = Arc::new(env_with(
+        provider.clone(),
+        vec![Arc::new(GroupSleeper)],
+        CallMode::Complete,
+    ));
+    let now = tokio::time::Instant::now();
+    let options = SpawnOptions {
+        deadline: Some(kgraf_runtime::WorkerDeadline {
+            at: now + Duration::from_millis(300),
+            expected_round: None,
+            hard_at: Some(now + Duration::from_millis(600)),
+        }),
+        ..SpawnOptions::default()
+    };
+    let started = Instant::now();
+    let handle = spawn_worker(env.clone(), brief("w1", "run it", dir.path(), 30), options)
+        .await
+        .expect("spawn");
+    let (events, result) = with_timeout(drain(handle)).await.expect("in time");
+    let took = started.elapsed();
+    let pgid: u32 = std::fs::read_to_string(dir.path().join("pgid"))
+        .expect("the command ran")
+        .trim()
+        .parse()
+        .expect("pgid");
+    // Give the group kill a moment to land.
+    let mut group_alive = true;
+    for _ in 0..20 {
+        let group = std::process::Command::new("pgrep")
+            .args(["-g", &pgid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !group {
+            group_alive = false;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Whatever the outcome, leave nothing running.
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", &format!("-{pgid}")])
+        .status();
+    assert!(!alive(pgid), "sh is gone");
+    assert!(
+        !group_alive,
+        "the command's process group ran on after the cut"
+    );
+    assert!(
+        took < Duration::from_millis(1_800),
+        "ended {took:?} in: at the cut, not after the 2 s cancel grace"
+    );
+    assert_eq!(result.outcome, WorkerOutcome::BudgetExhausted, "{result:?}");
+    assert!(
+        result.out_of_time.as_ref().is_some_and(|s| s.cut),
+        "{result:?} {events:?}"
+    );
 }
 
 /// A worker whose rounds take 400 ms, given a deadline 1.4 s away, stops at

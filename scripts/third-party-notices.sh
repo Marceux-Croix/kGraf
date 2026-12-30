@@ -10,16 +10,15 @@
 # Fails when a dependency's license is not accepted in about.toml, so a new
 # license reaches review as a failed run, never as a silently longer file.
 #
-# cargo-about only ever sees crates.io/registry dependencies -- it has no idea
-# `third_party/` (decision 0055: code ported or copied from codex, goose,
-# rerun's re_renderer, etc. -- see third_party/README.md) exists at all, so its own
-# licenses never appeared in this file, and packaging scripts never shipped them
-# either. Every third_party/<name>/ directory's LICENSE*/NOTICE files (whichever
-# exist -- some ported-not-copied entries, like haystack, carry only an UPSTREAM
-# citation and no LICENSE, because only expression, not structure/ideas, triggers a
-# license's attribution requirement) is appended below its own UPSTREAM source
-# citation, so every packaged artifact (macOS .app/.dmg, Linux tarball/.deb, Windows
-# .msi/.zip -- each of which ships this file) carries them too.
+# cargo-about sees only crates.io/registry dependencies, not `third_party/`
+# (decision 0055: code ported or copied from codex, goose, rerun's re_renderer,
+# etc.; see third_party/README.md). So every third_party/<name>/ directory's
+# LICENSE*/NOTICE files are appended below its own UPSTREAM source citation, and
+# every packaged artifact (macOS .app/.dmg, Linux tarball/.deb, Windows
+# .msi/.zip, each of which ships this file) carries those licenses too. Some
+# ported-not-copied entries, like haystack, have only an UPSTREAM citation and no
+# LICENSE: a license's attribution requirement covers expression, not structure
+# or ideas.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)

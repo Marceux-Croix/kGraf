@@ -20,6 +20,7 @@
 //! the orchestrator loop calls [`BudgetBook::renew_due`] on its tick, since the loop already wakes
 //! for lease renewal (0048) and a timer per hold would be a task per dispatch.
 
+use crate::disk_admission::{DiskLimit, DiskRule};
 use kgraf_core::{Money, ParallelismLimits};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -87,6 +88,30 @@ pub enum Refusal {
         requested: usize,
         ceiling: usize,
     },
+    /// Free disk lowers the work items admitted at once (see
+    /// [`crate::disk_admission`]).
+    #[error("{}", disk_refusal_text(*free, *allowed, *in_flight, *live_folders))]
+    DiskLimit {
+        free: u64,
+        /// Work items allowed at once; 0 when new admissions are held.
+        allowed: usize,
+        in_flight: usize,
+        live_folders: usize,
+    },
+}
+
+fn disk_refusal_text(free: u64, allowed: usize, in_flight: usize, live_folders: usize) -> String {
+    if allowed == 0 {
+        format!(
+            "{free} bytes of disk are free, under the hard floor; new work items are held \
+             ({live_folders} build folders live)"
+        )
+    } else {
+        format!(
+            "{free} bytes of disk are free; {in_flight} work items are in flight and disk allows \
+             {allowed} ({live_folders} build folders live)"
+        )
+    }
 }
 
 /// Why an [`AdmissionGate`] refuses a caller's own bookkeeping request (as
@@ -188,8 +213,7 @@ impl Drop for Admitted {
 /// starts, not after a wait. Execution slots are a real
 /// [`tokio::sync::Semaphore`], because the design explicitly wants a shell
 /// call that finds no free slot to *wait*, visibly, rather than be refused
-/// (design, "Cores do not bound agents": "A shell call that finds no free
-/// slot waits, and its wait state says 'waiting for a machine slot'").
+/// (decision 0067).
 pub struct MachineGate {
     max_agents: AtomicU32,
     agents_live: AtomicU32,
@@ -406,6 +430,8 @@ pub struct AdmissionGate {
     /// as before when this is absent, so no existing caller's behavior
     /// changes just from this field's addition.
     machine: Option<Arc<MachineGate>>,
+    /// Free disk and build folders in admission; `None`: not counted.
+    disk: Option<DiskRule>,
 }
 
 impl std::fmt::Debug for MachineGate {
@@ -428,12 +454,12 @@ impl AdmissionGate {
             refused_items: 0,
             refused_agents: 0,
             machine: None,
+            disk: None,
         }
     }
 
     /// As [`AdmissionGate::new`], additionally reserving every admission
-    /// against `machine` before this gate's own local counts (design,
-    /// "Scope"): several projects, or several `AdmissionGate`s in one
+    /// against `machine` before this gate's own local counts (decision 0067): several projects, or several `AdmissionGate`s in one
     /// process's tests, sharing one `MachineGate` cannot together exceed it.
     pub fn new_with_machine(limits: Limits, machine: Arc<MachineGate>) -> Self {
         Self {
@@ -442,7 +468,34 @@ impl AdmissionGate {
             refused_items: 0,
             refused_agents: 0,
             machine: Some(machine),
+            disk: None,
         }
+    }
+
+    /// Count free disk and build folders in work-item admission. The rule
+    /// only lowers the work items admitted at once; it never stops work that
+    /// runs.
+    pub fn set_disk_rule(&mut self, rule: DiskRule) {
+        self.disk = Some(rule);
+    }
+
+    fn disk_limit(&mut self) -> Option<DiskLimit> {
+        let cap = self.limits.max_work_items;
+        self.disk.as_mut().map(|d| d.limit(cap))
+    }
+
+    /// Whether disk alone stops the next work item, so a caller need not try.
+    pub fn disk_blocks_next_item(&mut self) -> bool {
+        let items = self.in_flight().0;
+        self.disk_limit().is_some_and(|l| items >= l.allowed)
+    }
+
+    /// The disk notices queued since the last call (once per crossing).
+    pub fn take_disk_notices(&mut self) -> Vec<String> {
+        self.disk
+            .as_mut()
+            .map(DiskRule::take_notices)
+            .unwrap_or_default()
     }
 
     /// Admit one work item that will run `agents` workers, or refuse it.
@@ -471,6 +524,20 @@ impl AdmissionGate {
             return Err(Refusal::WorkItemCap {
                 in_flight: items,
                 cap: self.limits.max_work_items,
+            });
+        }
+        if let Some(limit) = self.disk_limit()
+            && items >= limit.allowed
+        {
+            self.refused_items += 1;
+            if let Some(machine) = &self.machine {
+                machine.release_agents(u32::try_from(agents).unwrap_or(u32::MAX));
+            }
+            return Err(Refusal::DiskLimit {
+                free: limit.free,
+                allowed: limit.allowed,
+                in_flight: items,
+                live_folders: limit.live_folders,
             });
         }
         if live + agents > self.limits.max_live_agents {

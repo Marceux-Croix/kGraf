@@ -26,6 +26,8 @@ use crate::templates::{self, Offered, TemplateError};
 /// Loop-only state for templates and occupancy.
 pub(super) struct FrugalRuntime {
     pub(super) board: Arc<OccupancyBoard>,
+    /// The current occupancy hold (`occupancy_gate.rs`).
+    pub(super) hold: crate::occupancy_gate::OccupancyGate,
     /// Lines for the run report (`RunReport::warnings`), for example a
     /// quarantined template.
     pub(super) warnings: Vec<String>,
@@ -35,6 +37,7 @@ impl FrugalRuntime {
     pub(super) fn new() -> Self {
         Self {
             board: Arc::new(OccupancyBoard::default()),
+            hold: Default::default(),
             warnings: Vec::new(),
         }
     }
@@ -403,5 +406,83 @@ impl RunLoop {
             })
             .collect();
         format!("; context: {}", parts.join(", "))
+    }
+
+    /// Why the occupancy hold never applies to `id`: a re-split remainder, a
+    /// merge-conflict resolver or a gate remediation already waits on held work
+    /// (`occupancy_gate::Exemption`).
+    fn occupancy_exemption(&self, id: &str) -> Option<crate::occupancy_gate::Exemption> {
+        let c = self.record.contract(id)?;
+        crate::occupancy_gate::Exemption::of(
+            c.lineage.len(),
+            c.resolver_for.is_some(),
+            crate::gates::is_remediation(&self.record.coordination.gates, id),
+        )
+    }
+
+    /// `ids` with the exempt contracts first, order kept inside each part, so a
+    /// hold on an ordinary contract (which ends the round) never stands in
+    /// front of one that may not be held.
+    pub(super) fn exempt_from_occupancy_first(&self, ids: Vec<String>) -> Vec<String> {
+        let (mut exempt, ordinary): (Vec<String>, Vec<String>) = ids
+            .into_iter()
+            .partition(|id| self.occupancy_exemption(id).is_some());
+        exempt.extend(ordinary);
+        exempt
+    }
+
+    /// Whether the dispatch of `id` waits because every live worker is near its
+    /// stop point (`occupancy_gate.rs`). A hold wakes the loop on its tick, ends
+    /// on its own, and is traced once with the workers' figures, and again when
+    /// it runs out, so a run shows why it waited.
+    pub(super) async fn occupancy_hold(&mut self, id: &str) -> Result<bool, OrchestratorError> {
+        use crate::occupancy_gate::{DETAIL_PREFIX, HoldPolicy, Verdict};
+        let exempt = self.occupancy_exemption(id);
+        let policy = HoldPolicy {
+            percent: self.config.occupancy_hold_percent,
+            max_hold_ms: i64::try_from(self.config.occupancy_max_hold.as_millis())
+                .unwrap_or(i64::MAX),
+        };
+        let now = self.now();
+        let live = self.frugal.board.snapshot();
+        let verdict = self.frugal.hold.decide(now, &live, policy, exempt);
+        let (detail, held) = match verdict {
+            Verdict::Dispatch => return Ok(false),
+            Verdict::Expired { held_ms } => (
+                format!(
+                    "{DETAIL_PREFIX} ended after {held_ms} ms; every live worker is still near \
+                     its stop point and the dispatch goes ahead"
+                ),
+                false,
+            ),
+            Verdict::Hold {
+                new_episode,
+                live,
+                percent,
+                until_ms,
+            } => {
+                self.wake_at = Some(self.now() + self.config.tick.as_millis() as i64);
+                let workers: Vec<String> = live.iter().map(|(w, p)| format!("{w} {p}%")).collect();
+                let detail = format!(
+                    "{DETAIL_PREFIX} every live worker is at or past {percent}% of its stop point \
+                     ({}); their remainders will need the slots; waits until {until_ms} ms at most",
+                    workers.join(", ")
+                );
+                self.note_wait(id, Self::wait_of_defer(DeferReason::Capacity, &detail));
+                if !new_episode {
+                    return Ok(true);
+                }
+                (detail, true)
+            }
+        };
+        let at_ms = self.now();
+        self.trace(TraceEvent::Deferred {
+            at_ms,
+            contract: id.to_owned(),
+            reason: DeferReason::Capacity,
+            detail,
+        })
+        .await?;
+        Ok(held)
     }
 }

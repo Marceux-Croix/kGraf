@@ -185,6 +185,7 @@ impl GraphStore {
 
     /// One schedule by id.
     pub fn schedule(&self, id: &str) -> Result<Option<WorkSchedule>> {
+        self.count_read("schedule");
         Ok(self
             .conn()
             .query_row(
@@ -197,6 +198,7 @@ impl GraphStore {
 
     /// Every schedule, by id.
     pub fn schedules(&self) -> Result<Vec<WorkSchedule>> {
+        self.count_read("schedules");
         let mut stmt = self.conn().prepare(&format!(
             "SELECT {SCHEDULE_COLUMNS} FROM work_schedules ORDER BY id"
         ))?;
@@ -262,6 +264,7 @@ impl GraphStore {
 
     /// A schedule's newest history rows, newest first, at most `limit`.
     pub fn schedule_events(&self, schedule_id: &str, limit: usize) -> Result<Vec<ScheduleEvent>> {
+        self.count_read("schedule_events");
         let mut stmt = self.conn().prepare(&format!(
             "SELECT {EVENT_COLUMNS} FROM work_schedule_history
              WHERE schedule_id = ?1 ORDER BY seq DESC LIMIT ?2"
@@ -273,6 +276,7 @@ impl GraphStore {
     /// A work node's newest history rows across every schedule it has had, newest
     /// first, at most `limit`.
     pub fn node_schedule_events(&self, node_id: &str, limit: usize) -> Result<Vec<ScheduleEvent>> {
+        self.count_read("node_schedule_events");
         let mut stmt = self.conn().prepare(&format!(
             "SELECT {EVENT_COLUMNS} FROM work_schedule_history
              WHERE node_id = ?1 ORDER BY seq DESC LIMIT ?2"
@@ -284,6 +288,7 @@ impl GraphStore {
     /// Whether a row with this schedule, event and run id exists: a recorder uses
     /// it to write each run event once, however often it is retried or rebuilt.
     pub fn has_schedule_event(&self, schedule_id: &str, event: &str, run_id: &str) -> Result<bool> {
+        self.count_read("has_schedule_event");
         Ok(self
             .conn()
             .query_row(
@@ -302,6 +307,7 @@ impl GraphStore {
         schedule_id: &str,
         events: &[&str],
     ) -> Result<std::collections::BTreeSet<String>> {
+        self.count_read("schedule_run_ids_with");
         let wanted = serde_json::to_string(events).map_err(|e| GraphError::InvalidWork {
             reason: format!("cannot encode the event names: {e}"),
         })?;
@@ -316,6 +322,7 @@ impl GraphStore {
 
     /// Whether any schedule's history was ever recorded on this node.
     pub fn node_has_schedule_history(&self, node_id: &str) -> Result<bool> {
+        self.count_read("node_has_schedule_history");
         Ok(self
             .conn()
             .query_row(
@@ -338,6 +345,7 @@ impl GraphStore {
         schedule_id: &str,
         events: &[&str],
     ) -> Result<Option<ScheduleEvent>> {
+        self.count_read("last_schedule_run");
         if events.is_empty() {
             return Ok(None);
         }
@@ -367,6 +375,7 @@ impl GraphStore {
         schedule_id: &str,
         events: &[&str],
     ) -> Result<Option<ScheduleEvent>> {
+        self.count_read("last_schedule_event");
         if events.is_empty() {
             return Ok(None);
         }
@@ -390,6 +399,7 @@ impl GraphStore {
 
     /// One work node by id, from any plan.
     pub fn work_node(&self, id: &str) -> Result<Option<crate::work::WorkNode>> {
+        self.count_read("work_node");
         let found = self
             .conn()
             .query_row(

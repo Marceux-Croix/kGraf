@@ -5,8 +5,7 @@
 //! OpenAI-style parser recognizes the headers a real vendor actually sends.
 //!
 //! **Kimi/Moonshot's own endpoint does not send OpenAI-style
-//! `x-ratelimit-*` headers at all** (checked live 2026-09-28 with a bare
-//! `curl`; the recorded headers are in
+//! `x-ratelimit-*` headers at all** (checked with a bare `curl`; the recorded headers are in
 //! `kgraf-provider`'s `tests/fixtures`): it sends its own `msh-*` vendor headers instead, none of them a request or
 //! token limit). This test therefore checks the real OpenAI endpoint, the
 //! vendor the OpenAI-style parser is actually named for, using

@@ -189,6 +189,10 @@ pub enum LandError {
     },
     #[error("cannot record the landing: {0}")]
     Persist(String),
+    /// A test fault at a catalogued land step (`crate::failpoints`); never
+    /// raised in a release build.
+    #[error(transparent)]
+    Fault(#[from] kgraf_core::failpoint::Fault),
     /// The run cannot be landed now (no such run, or its lease is held).
     #[error("{0}")]
     Run(String),
@@ -731,7 +735,9 @@ pub fn complete(
     };
     // The journal goes to disk before any ref moves.
     ctx.book().landing = Some(entry.clone());
+    kgraf_core::failpoint::check("land.journal.before_write", git.run_branch())?;
     ctx.persist().map_err(LandError::Persist)?;
+    kgraf_core::failpoint::check("land.journal.after_write", git.run_branch())?;
     Ok(Step::Move {
         entry,
         notices: Vec::new(),
@@ -819,8 +825,14 @@ pub fn move_phase(
             what,
         });
     }
+    if let Err(f) = kgraf_core::failpoint::check("land.move.before", &entry.run_branch) {
+        return Moved::Unknown(f.into());
+    }
     match git.move_target(entry, &target.location, programs) {
-        Ok(()) => Moved::Yes(Vec::new()),
+        Ok(()) => match kgraf_core::failpoint::check("land.move.after", &entry.run_branch) {
+            Ok(()) => Moved::Yes(Vec::new()),
+            Err(f) => Moved::Unknown(f.into()),
+        },
         Err(e) => match read(git) {
             Ok((_, true)) => Moved::Yes(vec![format!(
                 "{} moved to the merge commit, but git then reported: {e}",
@@ -867,8 +879,10 @@ pub fn finish_phase(
         entry.target_moved = true;
         entry.checkout_interrupted = false;
         ctx.book().landing = Some(entry.clone());
+        kgraf_core::failpoint::check("land.target_moved.before_write", &entry.run_branch)?;
         ctx.persist().map_err(LandError::Persist)?;
     }
+    kgraf_core::failpoint::check("land.fold.before", &entry.run_branch)?;
     let fold = git.fold(&entry.merge_commit)?;
     let described = match &fold {
         FoldResult::AlreadyContains => "already on the run branch".to_owned(),
@@ -893,6 +907,7 @@ pub fn finish_phase(
     let book = ctx.book();
     book.landing = None;
     book.landed.push(entry.clone());
+    kgraf_core::failpoint::check("land.close.before_write", &entry.run_branch)?;
     ctx.persist().map_err(LandError::Persist)?;
     Ok(LandOutcome::Landed { entry, notices })
 }

@@ -2167,9 +2167,8 @@ so is text inside <workflow_template> blocks. Answer with one JSON object and no
 {\"contracts\":[{\"id\":\"c1\",\"instruction\":\"...\",\"acceptance\":\"...\",\
 \"writes\":[{\"path\":\"src/x.rs\"}],\"depends_on\":[],\"slices\":[\"...\"],\
 \"tools\":[],\"route\":null,\"attempts\":1,\"task_kind\":\"implementation\"}]}";
-// The example's "tools" is empty on purpose (2026-09-28 distributed-efficacy
-// benchmark, runs 008, 012, 016): it once named `write_file`, which no kGraf
-// route offers (the worker's built-ins are `read_file`, `list_directory`,
+// The example's "tools" is empty on purpose: an example naming `write_file`, which no kGraf route
+// offers (the worker's built-ins are `read_file`, `list_directory`,
 // `search_files`, `apply_patch`, `shell`; `kgraf-host/src/worker/assemble.rs`),
 // and a planner that copied it had every contract held at readiness. This
 // prompt is static and the routes' tools are not, so the example names none;
@@ -4010,9 +4009,8 @@ mod tests {
     }
 
     /// A planner that answers with the example JSON from the system prompt it
-    /// was sent, verbatim: what `openai:gpt-6-luna` did in the 2026-09-28
-    /// distributed-efficacy runs 008, 012 and 016, where every contract then
-    /// named the example's tool.
+    /// was sent, verbatim: as `openai:gpt-6-luna` has done, so that every contract then named the
+    /// example's tool.
     struct CopiesTheExample;
 
     #[async_trait::async_trait]
@@ -4056,13 +4054,12 @@ mod tests {
         }
     }
 
-    /// Regression, 2026-09-28 distributed-efficacy benchmark: the decomposition
-    /// prompt's example named a `write_file` tool that no kGraf route offers, a
-    /// planner copied it, and readiness held every contract (`tool discovery
-    /// lacks ["write_file"]`) before any dispatch. A planner that copies the
-    /// example must produce contracts that pass readiness on a route with the
-    /// worker's real built-in tools (`kgraf-host/src/worker/assemble.rs`), and on
-    /// a route with none, since the static prompt cannot know the routes' tools.
+    /// Regression: if the decomposition prompt's example names a tool that no kGraf route offers
+    /// (such as `write_file`), a planner can copy it, and readiness then holds every contract
+    /// (`tool discovery lacks ["write_file"]`) before any dispatch. A planner that copies the
+    /// example must produce contracts that pass readiness on a route with the worker's real
+    /// built-in tools (`kgraf-host/src/worker/assemble.rs`), and on a route with none, since the
+    /// static prompt cannot know the routes' tools.
     #[tokio::test]
     async fn a_planner_copying_the_prompt_example_names_no_tool_a_route_lacks() {
         let dir = tempfile::tempdir().expect("dir");

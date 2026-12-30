@@ -1,5 +1,4 @@
-//! Straight chains of a plan, collapsed into one contract (decision 0014,
-//! amendment of 2026-10-14).
+//! Straight chains of a plan, collapsed into one contract (decision 0014).
 //!
 //! A chain gains no parallelism: each step waits for the one before. Splitting
 //! it still costs an interface to negotiate, a handshake, a merge, and a fresh
@@ -21,7 +20,7 @@
 //! made: a path through the merged contract enters through the head and leaves
 //! through the tail, as it did before.
 //!
-//! A link may be kept split (amendment note of 2026-10-14 to 0014): when its
+//! A link may be kept split (decision 0014): when its
 //! producer writes code an interface can check and both steps are large, the
 //! interface stub lets both start at once (decision 0081), which a merge would
 //! give up. The chain is then cut at that link, and each run of two or more

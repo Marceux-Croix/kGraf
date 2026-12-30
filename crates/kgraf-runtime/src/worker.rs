@@ -24,6 +24,9 @@
 //!        | provider error / overflow / bad stop -------------> Failed
 //!        | stop without tool calls --------------------------> Completed
 //!        | tool calls in the final round --------------------> BudgetExhausted
+//!        | (any phase) the run's limit passes (`round_cut.rs`):
+//!        |   tool calls cancelled, a reap window, then the round
+//!        |   dropped, rows settled cancelled, RoundAbandoned ---> BetweenRounds
 //!        v
 //!   ToolCall (approval in issue order, stall check on approved calls,
 //!             then conflict-ordered execution, raced against cancel and
@@ -157,6 +160,7 @@ use crate::handle::{RuntimeError, WorkerEndpoint, WorkerHandle, worker_channel};
 use crate::inject::{InjectError, Injection, SteerQueue};
 use crate::masking::{ObservationMasker, SessionMasker};
 use crate::rebuild::{ResumeError, ResumeState, TranscriptBuilder};
+use crate::round_cut::RoundFlow;
 use crate::stall::{DEFAULT_STALL_REPEATS, StallDetector};
 use crate::step::{RoundPlan, StepBudget};
 use crate::stream_bridge;
@@ -426,6 +430,39 @@ pub enum WorkerError {
          Raise the context ceiling or shrink the slices and the instruction"
     )]
     PinnedContextTooLarge { floor: u64, window: u64, stop: u64 },
+}
+
+kgraf_diag::impl_diag_code!(WorkerError, "kgraf-runtime", {
+    Brief => "KG-1310",
+    Prefix => "KG-1311",
+    ModelMismatch => "KG-1312",
+    ToolsNotInPrefix => "KG-1313",
+    StreamingUnavailable => "KG-1314",
+    SkillsUnsupported => "KG-1315",
+    SkillsMismatch => "KG-1316",
+    SkillReplay => "KG-1317",
+    InheritedSkills => "KG-1318",
+    Slice => "KG-1319",
+    Resume => "KG-1320",
+    ResumeMismatch => "KG-1321",
+    ResumeFromBeforeRename => "KG-1322",
+    SliceTask => "KG-1323",
+    Injection => "KG-1324",
+    PinnedContextTooLarge => "KG-1325",
+});
+
+#[cfg(test)]
+mod diag_code_tests_worker_error {
+    use super::*;
+
+    /// Every code the enum names is a glossary entry of this crate.
+    #[test]
+    fn every_worker_error_code_is_a_glossary_entry_of_kgraf_runtime() {
+        assert_eq!(
+            kgraf_diag::unlisted_codes(WorkerError::DIAG_CODES, "kgraf-runtime"),
+            Vec::<String>::new()
+        );
+    }
 }
 
 /// Options for one spawn.
@@ -865,6 +902,8 @@ async fn prepare(
         force_tool_call: false,
         tool_choice_recorded: false,
         phase: CancelPhase::BetweenRounds,
+        round_unsent: None,
+        round_cancel: kgraf_tools::CancellationToken::new(),
         calls,
         last_stop: None,
         tool_calls: 0,
@@ -979,15 +1018,16 @@ enum Halt {
     /// marks the fallback unavailable on the route and ends the attempt as an
     /// empty turn.
     ReasoningOffIgnored,
-    /// An interrupt-mode message abandoned the round in flight. Not an end:
-    /// `drive` appends `RoundAbandoned` and continues to the boundary.
+    /// An interrupt-mode message, or the deadline, abandoned the round in
+    /// flight. Not an end: `run_round` appends `RoundAbandoned` and goes on
+    /// to the boundary.
     Abandoned {
         phase: CancelPhase,
         partial: Option<(CallId, TokenUsage)>,
         /// Whether the request reached the provider. `false` only for the
         /// steer that arrives after `StepBudget::next_round` already counted
         /// the round but before the request left the process: that round
-        /// bought no model turn, so `drive` refunds it before the retry
+        /// bought no model turn, so `run_round` refunds it before the retry
         /// counts its own. `true` everywhere else (mid-stream, mid-dispatch),
         /// where the round already ran and stays spent.
         sent: bool,
@@ -1048,6 +1088,17 @@ pub const STEER_ABANDON_REASON: &str = "an interrupt-mode message arrived";
 /// The `RoundAbandoned` reason for a round the worker's deadline cut
 /// (`deadline.rs`).
 pub const DEADLINE_ABANDON_REASON: &str = "the worker's time limit was reached";
+
+/// The `RoundAbandoned` reason for a round the run's hard cut dropped
+/// (`round_cut.rs`): it was still running at the run's limit, wherever it
+/// waited.
+pub const HARD_CUT_REASON: &str =
+    "the run's time limit was reached while the round was still running";
+
+/// As [`HARD_CUT_REASON`], for a round whose request never left the process:
+/// it bought no model turn, so a rebuild does not count it.
+pub const HARD_CUT_BEFORE_SEND_REASON: &str =
+    "the run's time limit was reached before the request was sent";
 
 /// As [`DEADLINE_ABANDON_REASON`], for a round whose request never left the
 /// process: it bought no model turn, so a rebuild does not count it.
@@ -1381,6 +1432,14 @@ struct Worker {
     /// recorded, so a round sent again does not record it twice.
     tool_choice_recorded: bool,
     phase: CancelPhase,
+    /// The round's model call while its request has not left the process
+    /// (`ModelCall` emitted, request not yet sent): what a hard cut settles
+    /// as a known zero and refunds (`round_cut.rs`).
+    round_unsent: Option<CallId>,
+    /// The parent of every tool-call cancel of the current round: a hard cut
+    /// trips it before it drops the round, so a running command's process
+    /// group is stopped through its own cancel path (`round_cut.rs`).
+    round_cancel: kgraf_tools::CancellationToken,
     calls: Vec<CallId>,
     /// The stop reason of the last round that ended naturally, this segment.
     last_stop: Option<StopReason>,
@@ -1453,7 +1512,7 @@ struct Worker {
     /// cannot hand back and made measured progress between them.
     compactions: Vec<CompactionNotice>,
     /// The progress since the last compaction, for a worker that may compact
-    /// again (decision 0095, amendment of 2026-10-06).
+    /// again (decision 0095).
     segment: Option<crate::progress::SegmentGate>,
     /// The progress gate that turns the round budget into checkpoints
     /// (decision 0096).
@@ -1900,609 +1959,688 @@ impl Worker {
                 return Ok((self.out_of_time(ep, stop).await?, String::new()));
             }
             self.round_clock.start(now);
-            // The queued messages are drained after these checks,
-            // so their size is counted here without draining them. A round
-            // they would push past the stop point is not run; the worker hands
-            // back and the messages stay undelivered (`Injector::undelivered`).
-            let queued = self.steering.queued_tokens();
-            // The queued share gets the margin of
-            // `conservative_context_tokens` (two bytes per token, not three).
-            // Dense text (CJK, base64) tokenizes above the three-byte
-            // estimate, and a note is not yet anchored by any usage report.
-            let context_tokens =
-                self.builder.context_tokens() + queued.saturating_mul(3).div_ceil(2);
-            self.peak_context = self.peak_context.max(context_tokens);
-            // Decision 0095: a user's request compacts at this boundary.
-            if self.compactions.is_empty() && self.steering.take_compaction_request() {
-                self.compact(ep, CompactionTrigger::UserRequest, context_tokens)
-                    .await?;
-                continue;
+            match self.round_under_cut(ep).await? {
+                RoundFlow::Next => {}
+                RoundFlow::End(end) => return Ok(*end),
             }
-            // The context has no usage report yet (the first round, or the
-            // first after a compaction): the figure is the estimate alone,
-            // which overcounts by design. Run one round to measure it unless
-            // the estimate reaches the whole window; say so, with both numbers.
-            if !self.builder.is_measured()
-                && !self.unmeasured_round_run
-                && self.brief.context.reached_point(context_tokens)
-                && context_tokens < self.brief.context.effective_window()
+        }
+    }
+
+    /// One round, from after its boundary check in [`Self::drive`] to the
+    /// next boundary: `Next` goes on to that boundary, `End` ends the worker.
+    /// A separate future so the run's hard cut can drop it wherever it waits
+    /// (`round_cut.rs`).
+    async fn run_round(&mut self, ep: &WorkerEndpoint) -> Result<RoundFlow, Halt> {
+        // The queued messages are drained after these checks,
+        // so their size is counted here without draining them. A round
+        // they would push past the stop point is not run; the worker hands
+        // back and the messages stay undelivered (`Injector::undelivered`).
+        let queued = self.steering.queued_tokens();
+        // The queued share gets the margin of
+        // `conservative_context_tokens` (two bytes per token, not three).
+        // Dense text (CJK, base64) tokenizes above the three-byte
+        // estimate, and a note is not yet anchored by any usage report.
+        let context_tokens = self.builder.context_tokens() + queued.saturating_mul(3).div_ceil(2);
+        self.peak_context = self.peak_context.max(context_tokens);
+        // Decision 0095: a user's request compacts at this boundary.
+        if self.compactions.is_empty() && self.steering.take_compaction_request() {
+            self.compact(ep, CompactionTrigger::UserRequest, context_tokens)
+                .await?;
+            return Ok(RoundFlow::Next);
+        }
+        // The context has no usage report yet (the first round, or the
+        // first after a compaction): the figure is the estimate alone,
+        // which overcounts by design. Run one round to measure it unless
+        // the estimate reaches the whole window; say so, with both numbers.
+        if !self.builder.is_measured()
+            && !self.unmeasured_round_run
+            && self.brief.context.reached_point(context_tokens)
+            && context_tokens < self.brief.context.effective_window()
+        {
+            self.unmeasured_round_run = true;
+            let text = estimate_over_stop_text(
+                context_tokens,
+                self.brief.context.worker_stop_tokens(),
+                self.brief.context.effective_window(),
+            );
+            self.emit(
+                ep,
+                WorkerEvent::Notice {
+                    kind: crate::event::NoticeKind::EstimateOverStopPoint,
+                    text,
+                },
+            )
+            .await?;
+        } else if self.brief.context.reached_point(context_tokens) {
+            // Compaction only where the caller cannot split the
+            // remainder. A later overflow compacts again only on measured
+            // progress (below); otherwise it hands back with everything
+            // the loop observed and the reason.
+            // Nothing written yet: a hand-back would give the child this
+            // same whole task, so it would only move the work down a level
+            // and meet the same stop point (a long first reply plus one
+            // large read does it). Compact instead, once; after that, go
+            // on while the window holds.
+            // Only the transcript's own size counts here: queued messages
+            // that cross the point alone hand back with the messages
+            // undelivered (decision 0095), whatever was written.
+            let no_progress = !self.made_progress()
+                && self
+                    .brief
+                    .context
+                    .reached_point(self.builder.context_tokens());
+            if self.compactions.is_empty()
+                && (self.stop_point == StopPointPolicy::Compact || no_progress)
             {
-                self.unmeasured_round_run = true;
-                let text = estimate_over_stop_text(
-                    context_tokens,
-                    self.brief.context.worker_stop_tokens(),
-                    self.brief.context.effective_window(),
-                );
+                self.compact(ep, CompactionTrigger::StopPoint, context_tokens)
+                    .await?;
+                return Ok(RoundFlow::Next);
+            }
+            if !(no_progress && context_tokens < self.brief.context.effective_window()) {
+                // Decision 0095: a worker that
+                // cannot hand back compacts again while there is room
+                // under the stop point and it made measured progress
+                // since its last compaction, up to the checkpoint
+                // ceiling. Holding it would stop work that is moving;
+                // compacting a worker that is not moving would only
+                // spend summary calls, so that one hands back and says
+                // why.
+                let stop = if !self.compactions.is_empty()
+                    && self.stop_point == StopPointPolicy::Compact
+                {
+                    match self.may_compact_again().await {
+                        Ok(()) => {
+                            self.compact(ep, CompactionTrigger::StopPoint, context_tokens)
+                                .await?;
+                            return Ok(RoundFlow::Next);
+                        }
+                        Err(stop) => Some(stop),
+                    }
+                } else {
+                    None
+                };
+                return Ok(RoundFlow::end((
+                    self.hand_back(context_tokens, queued, stop),
+                    String::new(),
+                )));
+            }
+        }
+        // Decision 0096: the round budget is a checkpoint. Measured where
+        // the budget would warn that three rounds remain, after the
+        // context check, so a full context still hands back first.
+        // The first block's early probe: one measurement about a third of the way in, a notice when
+        // it shows no progress, never an end.
+        if self.progress.probe_due(self.budget.used()) {
+            self.probe(ep).await?;
+        }
+        if self.progress.midpoint_due(self.budget.used()) {
+            let (digests, _) = self.read_tree_state().await;
+            self.progress.capture_midpoint(digests);
+        }
+        if self.progress.due(self.budget.used())
+            && let Some(outcome) = self.checkpoint(ep).await?
+        {
+            return Ok(RoundFlow::end((outcome, String::new())));
+        }
+        let final_round = match self.budget.next_round() {
+            RoundPlan::Exhausted => {
+                return Ok(RoundFlow::end((
+                    WorkerOutcome::BudgetExhausted,
+                    String::new(),
+                )));
+            }
+            RoundPlan::Run {
+                round,
+                final_round,
+                notice,
+            } => {
+                if let Some((kind, text)) = notice
+                    && self.notified_round != Some(round)
+                {
+                    self.notified_round = Some(round);
+                    self.emit(ep, WorkerEvent::Notice { kind, text }).await?;
+                }
+                final_round
+            }
+        };
+        self.deliver_injections(ep)?;
+        let messages = self.env.masker.mask(self.builder.messages());
+        let mut request = self.env.prefix.request(
+            messages,
+            self.env.settings.max_output_tokens,
+            self.env.settings.temperature,
+        );
+        request.reasoning_effort = self
+            .env
+            .settings
+            .reasoning
+            .effort(kgraf_provider::ReasoningProcess::WorkerRound);
+        if self.reasoning_off {
+            request.reasoning_effort = Some(kgraf_provider::ReasoningEffort::Off);
+        }
+        self.choose_tool_choice(ep, &mut request, final_round)
+            .await?;
+        self.env
+            .prefix
+            .check(&request)
+            .map_err(|e| Halt::Failed(e.to_string()))?;
+        let mut response = match self.call_model(ep, &request, final_round).await {
+            Err(Halt::Abandoned {
+                phase,
+                partial,
+                sent,
+            }) => {
+                // An abandoned round that left no usage report measured
+                // nothing: the next round may still run on the estimate.
+                if !self.builder.is_measured() {
+                    self.unmeasured_round_run = false;
+                }
+                if !sent {
+                    // The round `next_round` counted above never reached the
+                    // provider, so it bought no model turn. Refund it before
+                    // the retry at the top of the loop counts its own, or a
+                    // steer arriving every round would spend two rounds of
+                    // budget per model turn and could end the run
+                    // `BudgetExhausted` with the model never having acted.
+                    self.budget.refund_round();
+                }
+                // The deadline abandons a round as a steer does; the
+                // boundary it returns to then stops the worker.
+                let by_deadline = self.round_clock.passed(tokio::time::Instant::now());
+                if by_deadline {
+                    self.round_clock.mark_cut();
+                }
+                let reason = match (by_deadline, sent) {
+                    (true, true) => DEADLINE_ABANDON_REASON,
+                    (true, false) => DEADLINE_ABANDON_BEFORE_SEND_REASON,
+                    (false, true) => STEER_ABANDON_REASON,
+                    (false, false) => STEER_ABANDON_BEFORE_SEND_REASON,
+                };
+                // A round that never left still records its zero usage (the
+                // call is settled as a known zero); the rebuild does not let
+                // that zero replace the context anchor.
+                self.abandon(ep, phase, partial, reason).await?;
+                return Ok(RoundFlow::Next);
+            }
+            Err(Halt::ModelOutputMalformed(text)) => {
+                // A server failure on the model's own generation, not on the
+                // request: another sample usually parses. Each try is its own
+                // ledger call (the failed row stays open as for any 5xx). The
+                // retry costs a round, so a checkpoint sees it as one, and it
+                // is never started on the last round.
+                if final_round
+                    || self.malformed_retries >= MAX_MALFORMED_OUTPUT_RETRIES
+                    || self.budget.rounds_left() < 2
+                {
+                    let why = if self.malformed_retries >= MAX_MALFORMED_OUTPUT_RETRIES {
+                        format!(
+                            "; the round was sent again {} times and failed the same way \
+                             each time",
+                            self.malformed_retries
+                        )
+                    } else {
+                        "; no round is left to send it again".to_owned()
+                    };
+                    return Err(Halt::Failed(format!("{text}{why}")));
+                }
+                self.malformed_retries += 1;
+                self.abandon(
+                    ep,
+                    CancelPhase::ModelStream,
+                    None,
+                    &malformed_output_abandon_reason(&text),
+                )
+                .await?;
                 self.emit(
                     ep,
                     WorkerEvent::Notice {
-                        kind: crate::event::NoticeKind::EstimateOverStopPoint,
-                        text,
+                        kind: crate::event::NoticeKind::MalformedOutput,
+                        text: malformed_output_notice(self.malformed_retries),
                     },
                 )
                 .await?;
-            } else if self.brief.context.reached_point(context_tokens) {
-                // Compaction only where the caller cannot split the
-                // remainder. A later overflow compacts again only on measured
-                // progress (below); otherwise it hands back with everything
-                // the loop observed and the reason.
-                // Nothing written yet: a hand-back would give the child this
-                // same whole task, so it would only move the work down a level
-                // and meet the same stop point (a long first reply plus one
-                // large read does it). Compact instead, once; after that, go
-                // on while the window holds.
-                // Only the transcript's own size counts here: queued messages
-                // that cross the point alone hand back with the messages
-                // undelivered (decision 0095), whatever was written.
-                let no_progress = !self.made_progress()
-                    && self
-                        .brief
-                        .context
-                        .reached_point(self.builder.context_tokens());
-                if self.compactions.is_empty()
-                    && (self.stop_point == StopPointPolicy::Compact || no_progress)
-                {
-                    self.compact(ep, CompactionTrigger::StopPoint, context_tokens)
-                        .await?;
-                    continue;
-                }
-                if !(no_progress && context_tokens < self.brief.context.effective_window()) {
-                    // Decision 0095, amendment of 2026-10-06: a worker that
-                    // cannot hand back compacts again while there is room
-                    // under the stop point and it made measured progress
-                    // since its last compaction, up to the checkpoint
-                    // ceiling. Holding it would stop work that is moving;
-                    // compacting a worker that is not moving would only
-                    // spend summary calls, so that one hands back and says
-                    // why.
-                    let stop = if !self.compactions.is_empty()
-                        && self.stop_point == StopPointPolicy::Compact
-                    {
-                        match self.may_compact_again().await {
-                            Ok(()) => {
-                                self.compact(ep, CompactionTrigger::StopPoint, context_tokens)
-                                    .await?;
-                                continue;
-                            }
-                            Err(stop) => Some(stop),
-                        }
-                    } else {
-                        None
-                    };
-                    return Ok((self.hand_back(context_tokens, queued, stop), String::new()));
-                }
+                return Ok(RoundFlow::Next);
             }
-            // Decision 0096: the round budget is a checkpoint. Measured where
-            // the budget would warn that three rounds remain, after the
-            // context check, so a full context still hands back first.
-            // The first block's early probe (amendment of 2026-10-13): one
-            // measurement about a third of the way in, a notice when it shows
-            // no progress, never an end.
-            if self.progress.probe_due(self.budget.used()) {
-                self.probe(ep).await?;
-            }
-            if self.progress.midpoint_due(self.budget.used()) {
-                let (digests, _) = self.read_tree_state().await;
-                self.progress.capture_midpoint(digests);
-            }
-            if self.progress.due(self.budget.used())
-                && let Some(outcome) = self.checkpoint(ep).await?
-            {
-                return Ok((outcome, String::new()));
-            }
-            let final_round = match self.budget.next_round() {
-                RoundPlan::Exhausted => return Ok((WorkerOutcome::BudgetExhausted, String::new())),
-                RoundPlan::Run {
-                    round,
-                    final_round,
-                    notice,
-                } => {
-                    if let Some((kind, text)) = notice
-                        && self.notified_round != Some(round)
-                    {
-                        self.notified_round = Some(round);
-                        self.emit(ep, WorkerEvent::Notice { kind, text }).await?;
-                    }
-                    final_round
-                }
-            };
-            self.deliver_injections(ep)?;
-            let messages = self.env.masker.mask(self.builder.messages());
-            let mut request = self.env.prefix.request(
-                messages,
-                self.env.settings.max_output_tokens,
-                self.env.settings.temperature,
-            );
-            request.reasoning_effort = self
-                .env
-                .settings
-                .reasoning
-                .effort(kgraf_provider::ReasoningProcess::WorkerRound);
-            if self.reasoning_off {
-                request.reasoning_effort = Some(kgraf_provider::ReasoningEffort::Off);
-            }
-            self.choose_tool_choice(ep, &mut request, final_round)
+            Err(Halt::ReasoningOffIgnored) => {
+                // The call is billed and recorded. The answer was another
+                // reasoning-only turn, which follows the one that started
+                // the fallback, so it is the second empty turn in a row.
+                self.env
+                    .reasoning_off_ignored
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                self.reasoning_off = false;
+                self.emit(
+                    ep,
+                    WorkerEvent::Notice {
+                        kind: crate::event::NoticeKind::ReasoningOffIgnored,
+                        text: REASONING_OFF_IGNORED_NOTICE.to_owned(),
+                    },
+                )
                 .await?;
-            self.env
-                .prefix
-                .check(&request)
-                .map_err(|e| Halt::Failed(e.to_string()))?;
-            let mut response = match self.call_model(ep, &request, final_round).await {
-                Err(Halt::Abandoned {
-                    phase,
-                    partial,
-                    sent,
-                }) => {
-                    // An abandoned round that left no usage report measured
-                    // nothing: the next round may still run on the estimate.
-                    if !self.builder.is_measured() {
-                        self.unmeasured_round_run = false;
-                    }
-                    if !sent {
-                        // The round `next_round` counted above never reached the
-                        // provider, so it bought no model turn. Refund it before
-                        // the retry at the top of the loop counts its own, or a
-                        // steer arriving every round would spend two rounds of
-                        // budget per model turn and could end the run
-                        // `BudgetExhausted` with the model never having acted.
-                        self.budget.refund_round();
-                    }
-                    // The deadline abandons a round as a steer does; the
-                    // boundary it returns to then stops the worker.
-                    let by_deadline = self.round_clock.passed(tokio::time::Instant::now());
-                    if by_deadline {
-                        self.round_clock.mark_cut();
-                    }
-                    let reason = match (by_deadline, sent) {
-                        (true, true) => DEADLINE_ABANDON_REASON,
-                        (true, false) => DEADLINE_ABANDON_BEFORE_SEND_REASON,
-                        (false, true) => STEER_ABANDON_REASON,
-                        (false, false) => STEER_ABANDON_BEFORE_SEND_REASON,
-                    };
-                    // A round that never left still records its zero usage (the
-                    // call is settled as a known zero); the rebuild does not let
-                    // that zero replace the context anchor.
-                    self.abandon(ep, phase, partial, reason).await?;
-                    continue;
-                }
-                Err(Halt::ModelOutputMalformed(text)) => {
-                    // A server failure on the model's own generation, not on the
-                    // request: another sample usually parses. Each try is its own
-                    // ledger call (the failed row stays open as for any 5xx). The
-                    // retry costs a round, so a checkpoint sees it as one, and it
-                    // is never started on the last round.
-                    if final_round
-                        || self.malformed_retries >= MAX_MALFORMED_OUTPUT_RETRIES
-                        || self.budget.rounds_left() < 2
-                    {
-                        let why = if self.malformed_retries >= MAX_MALFORMED_OUTPUT_RETRIES {
-                            format!(
-                                "; the round was sent again {} times and failed the same way \
-                                 each time",
-                                self.malformed_retries
-                            )
-                        } else {
-                            "; no round is left to send it again".to_owned()
-                        };
-                        return Err(Halt::Failed(format!("{text}{why}")));
-                    }
-                    self.malformed_retries += 1;
-                    self.abandon(
-                        ep,
-                        CancelPhase::ModelStream,
-                        None,
-                        &malformed_output_abandon_reason(&text),
-                    )
-                    .await?;
-                    self.emit(
-                        ep,
-                        WorkerEvent::Notice {
-                            kind: crate::event::NoticeKind::MalformedOutput,
-                            text: malformed_output_notice(self.malformed_retries),
-                        },
-                    )
-                    .await?;
-                    continue;
-                }
-                Err(Halt::ReasoningOffIgnored) => {
-                    // The call is billed and recorded. The answer was another
-                    // reasoning-only turn, which follows the one that started
-                    // the fallback, so it is the second empty turn in a row.
-                    self.env
-                        .reasoning_off_ignored
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                    self.reasoning_off = false;
-                    self.emit(
-                        ep,
-                        WorkerEvent::Notice {
-                            kind: crate::event::NoticeKind::ReasoningOffIgnored,
-                            text: REASONING_OFF_IGNORED_NOTICE.to_owned(),
-                        },
-                    )
-                    .await?;
-                    return Err(Halt::Failed(
-                        "the model ended its turn with no tool call and no answer twice in a \
-                         row, after being told to continue (reasoning only: true; the route \
-                         ignored the reasoning-off fallback)"
-                            .into(),
-                    ));
-                }
-                other => other?,
-            };
-            self.malformed_retries = 0;
-            // The forced choice was for this round, which has its answer.
-            self.force_tool_call = false;
-            // A reply that ends with one complete patch block as text and no
-            // tool call is run as an `apply_patch` call. Not on the final
-            // round, whose tool calls never run.
-            let pasted_patch = !final_round && self.adopt_pasted_patch(&mut response);
-            let uses: Vec<(String, String, serde_json::Value)> = response
-                .tool_uses()
-                .into_iter()
-                .map(|(id, name, input)| (id.to_owned(), name.to_owned(), input.clone()))
-                .collect();
-            let reason = response.stop_reason;
-            if reason != StopReason::MaxTokens {
-                // A round that ended another way ends the run of ceiling stops.
-                self.output_limit_retried = false;
+                return Err(Halt::Failed(
+                    "the model ended its turn with no tool call and no answer twice in a \
+                     row, after being told to continue (reasoning only: true; the route \
+                     ignored the reasoning-off fallback)"
+                        .into(),
+                ));
             }
-            if !uses.is_empty() || !response.text().trim().is_empty() {
-                self.empty_turn_retried = false;
+            other => other?,
+        };
+        self.malformed_retries = 0;
+        // The forced choice was for this round, which has its answer.
+        self.force_tool_call = false;
+        // A reply that ends with one complete patch block as text and no
+        // tool call is run as an `apply_patch` call. Not on the final
+        // round, whose tool calls never run.
+        let pasted_patch = !final_round && self.adopt_pasted_patch(&mut response);
+        let uses: Vec<(String, String, serde_json::Value)> = response
+            .tool_uses()
+            .into_iter()
+            .map(|(id, name, input)| (id.to_owned(), name.to_owned(), input.clone()))
+            .collect();
+        let reason = response.stop_reason;
+        if reason != StopReason::MaxTokens {
+            // A round that ended another way ends the run of ceiling stops.
+            self.output_limit_retried = false;
+        }
+        if !uses.is_empty() || !response.text().trim().is_empty() {
+            self.empty_turn_retried = false;
+        }
+        match (reason, uses.is_empty()) {
+            (StopReason::ToolUse, true) => {
+                return Err(Halt::Failed(
+                    "the model stopped for a tool call and the response carries none".into(),
+                ));
             }
-            match (reason, uses.is_empty()) {
-                (StopReason::ToolUse, true) => {
-                    return Err(Halt::Failed(
-                        "the model stopped for a tool call and the response carries none".into(),
-                    ));
-                }
-                (StopReason::ToolUse, false) => {}
-                (StopReason::MaxTokens, _)
-                    if !final_round
-                        && !self.output_limit_retried
-                        // The continuation is a round of its own. When it would
-                        // be the final round, it would carry two contradictory
-                        // notices (split your work, and no tool calls run), so
-                        // the ceiling stop fails instead.
-                        && self.budget.rounds_left() >= 2 =>
-                {
-                    // A large apply_patch is the usual cause: the call is cut
-                    // off (the adapter drops it and reports `MaxTokens`). Any
-                    // complete calls beside a cut-off one are dropped with the
-                    // round: a turn that hit the ceiling is not run. The round's spend
-                    // stays counted; its truncated text is dropped (the round is
-                    // abandoned, which is not a terminal `Stop`), and the model
-                    // gets one continuation round, counted in the budget, with
-                    // a request to split the work. A second stop in a row fails
-                    // below.
-                    self.output_limit_retried = true;
-                    self.abandon(
-                        ep,
-                        CancelPhase::ModelStream,
-                        None,
-                        OUTPUT_LIMIT_ABANDON_REASON,
-                    )
-                    .await?;
-                    self.emit(
-                        ep,
-                        WorkerEvent::Notice {
-                            kind: crate::event::NoticeKind::OutputLimit,
-                            text: OUTPUT_LIMIT_NOTICE.to_owned(),
-                        },
-                    )
-                    .await?;
-                    continue;
-                }
-                (StopReason::MaxTokens, _) => {
-                    self.emit_stop(ep, reason, &response).await?;
-                    return Ok((
-                        WorkerOutcome::Failed {
-                            error: "the output ceiling was reached before the answer finished"
-                                .into(),
-                        },
-                        response.text(),
-                    ));
-                }
-                (other, false) => {
-                    return Err(Halt::Failed(format!(
-                        "the response carries tool calls but stopped with {other:?}"
-                    )));
-                }
-                // The provider paused the turn for a server-side tool. The
-                // rebuilt transcript keeps only text and client tool calls, so
-                // the server tool's blocks would be dropped and the paused turn
-                // resent damaged. No route uses server tools, so this fails
-                // loud. No `Stop` is recorded: a resume then sees a round that
-                // never finished, not a paused turn to continue.
-                (StopReason::PauseTurn, true) => {
-                    return Err(Halt::Failed(
-                        "the provider paused the turn for a server tool; server tool turns are \
-                         not supported"
-                            .into(),
-                    ));
-                }
-                // The reply ended with no tool call, but the provider counted
-                // far more output than it carries: a server that could not
-                // parse the model's tool call dropped it and answered 200 with
-                // a plain stop. Judged as it arrived, the turn would read as
-                // an empty turn, an end with no change, or a completed attempt
-                // with its last write missing. The round is dropped and the
-                // model is told what happened, at most
-                // `MAX_LOST_OUTPUT_RETRIES` times an attempt; after that the
-                // reply is judged as it arrived, by the arms below.
-                (StopReason::EndTurn | StopReason::StopSequence, true)
-                    if !final_round
-                        && self.lost_output_retries < MAX_LOST_OUTPUT_RETRIES
-                        && self.budget.rounds_left() >= 2
-                        && self
-                            .env
-                            .provider
-                            .undelivered_output_tokens(&response)
-                            .is_some_and(|n| n >= LOST_OUTPUT_MIN_TOKENS) =>
-                {
-                    let missing = self
+            (StopReason::ToolUse, false) => {}
+            (StopReason::MaxTokens, _)
+                if !final_round
+                    && !self.output_limit_retried
+                    // The continuation is a round of its own. When it would
+                    // be the final round, it would carry two contradictory
+                    // notices (split your work, and no tool calls run), so
+                    // the ceiling stop fails instead.
+                    && self.budget.rounds_left() >= 2 =>
+            {
+                // A large apply_patch is the usual cause: the call is cut
+                // off (the adapter drops it and reports `MaxTokens`). Any
+                // complete calls beside a cut-off one are dropped with the
+                // round: a turn that hit the ceiling is not run. The round's spend
+                // stays counted; its truncated text is dropped (the round is
+                // abandoned, which is not a terminal `Stop`), and the model
+                // gets one continuation round, counted in the budget, with
+                // a request to split the work. A second stop in a row fails
+                // below.
+                self.output_limit_retried = true;
+                self.abandon(
+                    ep,
+                    CancelPhase::ModelStream,
+                    None,
+                    OUTPUT_LIMIT_ABANDON_REASON,
+                )
+                .await?;
+                self.emit(
+                    ep,
+                    WorkerEvent::Notice {
+                        kind: crate::event::NoticeKind::OutputLimit,
+                        text: OUTPUT_LIMIT_NOTICE.to_owned(),
+                    },
+                )
+                .await?;
+                return Ok(RoundFlow::Next);
+            }
+            (StopReason::MaxTokens, _) => {
+                self.emit_stop(ep, reason, &response).await?;
+                return Ok(RoundFlow::end((
+                    WorkerOutcome::Failed {
+                        error: "the output ceiling was reached before the answer finished".into(),
+                    },
+                    response.text(),
+                )));
+            }
+            (other, false) => {
+                return Err(Halt::Failed(format!(
+                    "the response carries tool calls but stopped with {other:?}"
+                )));
+            }
+            // The provider paused the turn for a server-side tool. The
+            // rebuilt transcript keeps only text and client tool calls, so
+            // the server tool's blocks would be dropped and the paused turn
+            // resent damaged. No route uses server tools, so this fails
+            // loud. No `Stop` is recorded: a resume then sees a round that
+            // never finished, not a paused turn to continue.
+            (StopReason::PauseTurn, true) => {
+                return Err(Halt::Failed(
+                    "the provider paused the turn for a server tool; server tool turns are \
+                     not supported"
+                        .into(),
+                ));
+            }
+            // The reply ended with no tool call, but the provider counted
+            // far more output than it carries: a server that could not
+            // parse the model's tool call dropped it and answered 200 with
+            // a plain stop. Judged as it arrived, the turn would read as
+            // an empty turn, an end with no change, or a completed attempt
+            // with its last write missing. The round is dropped and the
+            // model is told what happened, at most
+            // `MAX_LOST_OUTPUT_RETRIES` times an attempt; after that the
+            // reply is judged as it arrived, by the arms below.
+            (StopReason::EndTurn | StopReason::StopSequence, true)
+                if !final_round
+                    && self.lost_output_retries < MAX_LOST_OUTPUT_RETRIES
+                    && self.budget.rounds_left() >= 2
+                    && self
                         .env
                         .provider
                         .undelivered_output_tokens(&response)
-                        .unwrap_or_default();
-                    self.lost_output_retries += 1;
+                        .is_some_and(|n| n >= LOST_OUTPUT_MIN_TOKENS) =>
+            {
+                let missing = self
+                    .env
+                    .provider
+                    .undelivered_output_tokens(&response)
+                    .unwrap_or_default();
+                self.lost_output_retries += 1;
+                self.abandon(
+                    ep,
+                    CancelPhase::ModelStream,
+                    None,
+                    LOST_OUTPUT_ABANDON_REASON,
+                )
+                .await?;
+                self.emit(
+                    ep,
+                    WorkerEvent::Notice {
+                        kind: crate::event::NoticeKind::LostOutput,
+                        text: lost_output_notice(response.usage.text_output, missing),
+                    },
+                )
+                .await?;
+                return Ok(RoundFlow::Next);
+            }
+            // No tool call and no visible text: the model's plan sits in its
+            // reasoning, or there is nothing at all. That is not an answer,
+            // so it is not a completed attempt. The turn is dropped and the
+            // model gets one counted continuation round (a notice, as the
+            // output ceiling does); a second empty turn in a row fails,
+            // naming the stop reason the provider gave. The round is
+            // already counted, so a checkpoint (decision 0096) sees these
+            // rounds as rounds without progress.
+            (StopReason::EndTurn | StopReason::StopSequence, true)
+                if response.text().trim().is_empty() =>
+            {
+                // A turn of reasoning alone, on a route that can turn it off
+                // and run at a level above off: the rest of the attempt
+                // runs with it off. That gets one more continuation even
+                // after an earlier empty turn, as it changes the request.
+                let turn_off = !self.reasoning_off
+                    && !self
+                        .env
+                        .reasoning_off_ignored
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    && !response.reasoning().trim().is_empty()
+                    && self.env.provider.turns_reasoning_off()
+                    && self
+                        .env
+                        .settings
+                        .reasoning
+                        .effort(kgraf_provider::ReasoningProcess::WorkerRound)
+                        != Some(kgraf_provider::ReasoningEffort::Off);
+                if !final_round
+                    && (!self.empty_turn_retried || turn_off)
+                    && self.budget.rounds_left() >= 2
+                {
+                    self.empty_turn_retried = true;
                     self.abandon(
                         ep,
                         CancelPhase::ModelStream,
                         None,
-                        LOST_OUTPUT_ABANDON_REASON,
+                        EMPTY_TURN_ABANDON_REASON,
                     )
                     .await?;
                     self.emit(
                         ep,
                         WorkerEvent::Notice {
-                            kind: crate::event::NoticeKind::LostOutput,
-                            text: lost_output_notice(response.usage.text_output, missing),
+                            kind: crate::event::NoticeKind::EmptyTurn,
+                            text: EMPTY_TURN_NOTICE.to_owned(),
                         },
                     )
                     .await?;
-                    continue;
-                }
-                // No tool call and no visible text: the model's plan sits in its
-                // reasoning, or there is nothing at all. That is not an answer,
-                // so it is not a completed attempt. The turn is dropped and the
-                // model gets one counted continuation round (a notice, as the
-                // output ceiling does); a second empty turn in a row fails,
-                // naming the stop reason the provider gave. The round is
-                // already counted, so a checkpoint (decision 0096) sees these
-                // rounds as rounds without progress.
-                (StopReason::EndTurn | StopReason::StopSequence, true)
-                    if response.text().trim().is_empty() =>
-                {
-                    // A turn of reasoning alone, on a route that can turn it off
-                    // and run at a level above off: the rest of the attempt
-                    // runs with it off. That gets one more continuation even
-                    // after an earlier empty turn, as it changes the request.
-                    let turn_off = !self.reasoning_off
-                        && !self
-                            .env
-                            .reasoning_off_ignored
-                            .load(std::sync::atomic::Ordering::Relaxed)
-                        && !response.reasoning().trim().is_empty()
-                        && self.env.provider.turns_reasoning_off()
-                        && self
-                            .env
-                            .settings
-                            .reasoning
-                            .effort(kgraf_provider::ReasoningProcess::WorkerRound)
-                            != Some(kgraf_provider::ReasoningEffort::Off);
-                    if !final_round
-                        && (!self.empty_turn_retried || turn_off)
-                        && self.budget.rounds_left() >= 2
-                    {
-                        self.empty_turn_retried = true;
-                        self.abandon(
-                            ep,
-                            CancelPhase::ModelStream,
-                            None,
-                            EMPTY_TURN_ABANDON_REASON,
-                        )
-                        .await?;
+                    if turn_off {
+                        self.reasoning_off = true;
                         self.emit(
                             ep,
                             WorkerEvent::Notice {
-                                kind: crate::event::NoticeKind::EmptyTurn,
-                                text: EMPTY_TURN_NOTICE.to_owned(),
+                                kind: crate::event::NoticeKind::ReasoningOff,
+                                text: REASONING_OFF_NOTICE.to_owned(),
                             },
                         )
                         .await?;
-                        if turn_off {
-                            self.reasoning_off = true;
-                            self.emit(
-                                ep,
-                                WorkerEvent::Notice {
-                                    kind: crate::event::NoticeKind::ReasoningOff,
-                                    text: REASONING_OFF_NOTICE.to_owned(),
-                                },
-                            )
-                            .await?;
-                        }
-                        continue;
                     }
-                    self.emit_stop(ep, reason, &response).await?;
-                    let why = if self.empty_turn_retried {
-                        "twice in a row, after being told to continue"
-                    } else {
-                        "on its last round"
-                    };
-                    return Ok((
-                        WorkerOutcome::Failed {
-                            error: format!(
-                                "the model ended its turn with no tool call and no answer {why} \
-                                 (stop reason {reason:?}, reasoning only: {})",
-                                !response.reasoning().trim().is_empty()
-                            ),
-                        },
-                        String::new(),
-                    ));
+                    return Ok(RoundFlow::Next);
                 }
-                // The model announced work and ended the turn: no successful
-                // write and no mutating command in the whole attempt (reads
-                // may have happened), and its contract writes files. That is not
-                // a completion. The turn is dropped; the model gets a notice
-                // (counted in the budget) that quotes what it said and names
-                // the tool that does it, and the next request asks for a
-                // forced tool call where the route takes one. After
-                // `MAX_NO_CHANGE_NOTICES` notices, the next such end fails the
-                // attempt with a named reason. The round is already counted,
-                // so a checkpoint (decision 0096) sees it as a round without
-                // progress.
-                (StopReason::EndTurn | StopReason::StopSequence, true)
-                    if self.ended_without_change() =>
-                {
-                    if !final_round
-                        && self.no_change_notices < MAX_NO_CHANGE_NOTICES
-                        && self.budget.rounds_left() >= 2
-                    {
-                        self.no_change_notices += 1;
-                        // The turn is dropped, as an empty turn is: a `Stop`
-                        // would end the run's event sequence.
-                        self.abandon(ep, CancelPhase::ModelStream, None, NO_CHANGE_ABANDON_REASON)
-                            .await?;
-                        let text = no_change_notice(
-                            &self.write_scope_paths(),
-                            &response.text(),
-                            self.env.tools.get("apply_patch").is_some(),
-                            self.env.tools.get("shell").is_some(),
-                            self.no_change_notices == MAX_NO_CHANGE_NOTICES,
-                        );
-                        self.emit(
-                            ep,
-                            WorkerEvent::Notice {
-                                kind: crate::event::NoticeKind::NoChange,
-                                text,
-                            },
-                        )
-                        .await?;
-                        self.force_tool_call = true;
-                        self.tool_choice_recorded = false;
-                        continue;
-                    }
-                    self.emit_stop(ep, reason, &response).await?;
-                    let why = if self.no_change_notices > 0 {
-                        format!(
-                            "again after being told to continue {} time(s)",
-                            self.no_change_notices
-                        )
-                    } else {
-                        "on its last round".to_owned()
-                    };
-                    return Ok((
-                        WorkerOutcome::Failed {
-                            error: format!(
-                                "the model ended the attempt as done {why} with no write and no \
-                                 mutating command, although its contract writes {}",
-                                self.write_scope_paths()
-                            ),
-                        },
-                        response.text(),
-                    ));
-                }
-                (StopReason::EndTurn | StopReason::StopSequence, true) => {
-                    self.emit_stop(ep, reason, &response).await?;
-                    return Ok((WorkerOutcome::Completed, response.text()));
-                }
-                (StopReason::Other, true) => {
-                    self.emit_stop(ep, reason, &response).await?;
-                    return Ok((
-                        WorkerOutcome::Failed {
-                            error: "the provider ended the turn with an unmodeled stop reason"
-                                .into(),
-                        },
-                        response.text(),
-                    ));
-                }
-            }
-            self.emit_stop(ep, reason, &response).await?;
-            // Every call of the round gets a result (run, denied or refused), so
-            // every one is in the tool round the next request is given.
-            self.given_tools = uses.iter().map(|(_, name, _)| name.clone()).collect();
-            self.phase = CancelPhase::ToolCall;
-            for (id, name, input) in &uses {
-                let started = WorkerEvent::ToolCallStarted {
-                    call_id: id.clone(),
-                    tool: name.clone(),
-                    input: input.clone(),
-                    signature: response.content.iter().find_map(|block| match block {
-                        Content::ToolUse {
-                            id: block_id,
-                            signature,
-                            ..
-                        } if block_id == id => signature.clone(),
-                        _ => None,
-                    }),
+                self.emit_stop(ep, reason, &response).await?;
+                let why = if self.empty_turn_retried {
+                    "twice in a row, after being told to continue"
+                } else {
+                    "on its last round"
                 };
-                self.emit(ep, started).await?;
+                return Ok(RoundFlow::end((
+                    WorkerOutcome::Failed {
+                        error: format!(
+                            "the model ended its turn with no tool call and no answer {why} \
+                             (stop reason {reason:?}, reasoning only: {})",
+                            !response.reasoning().trim().is_empty()
+                        ),
+                    },
+                    String::new(),
+                )));
             }
-            if final_round {
-                // A turn that ends on a tool call produces no answer.
-                let ids: Vec<String> = uses.iter().map(|u| u.0.clone()).collect();
-                self.refuse_all(ep, ids, FINAL_ROUND_WHY).await?;
-                return Ok((WorkerOutcome::BudgetExhausted, String::new()));
-            }
-            match self.dispatch(ep, uses).await {
-                Ok(Some(stall)) => {
-                    return Ok((
-                        WorkerOutcome::Stalled {
-                            call_digest: stall.call_digest,
-                            repeats: stall.repeats,
-                            call: stall.call,
-                        },
-                        String::new(),
-                    ));
-                }
-                Ok(None) => {
-                    // After the result, so the notice joins the turn that
-                    // carries it and never splits the call from its result.
-                    if pasted_patch {
-                        self.emit(
-                            ep,
-                            WorkerEvent::Notice {
-                                kind: crate::event::NoticeKind::PatchAsText,
-                                text: PASTED_PATCH_NOTICE.to_owned(),
-                            },
-                        )
+            // The model announced work and ended the turn: no successful
+            // write and no mutating command in the whole attempt (reads
+            // may have happened), and its contract writes files. That is not
+            // a completion. The turn is dropped; the model gets a notice
+            // (counted in the budget) that quotes what it said and names
+            // the tool that does it, and the next request asks for a
+            // forced tool call where the route takes one. After
+            // `MAX_NO_CHANGE_NOTICES` notices, the next such end fails the
+            // attempt with a named reason. The round is already counted,
+            // so a checkpoint (decision 0096) sees it as a round without
+            // progress.
+            (StopReason::EndTurn | StopReason::StopSequence, true)
+                if self.ended_without_change() =>
+            {
+                if !final_round
+                    && self.no_change_notices < MAX_NO_CHANGE_NOTICES
+                    && self.budget.rounds_left() >= 2
+                {
+                    self.no_change_notices += 1;
+                    // The turn is dropped, as an empty turn is: a `Stop`
+                    // would end the run's event sequence.
+                    self.abandon(ep, CancelPhase::ModelStream, None, NO_CHANGE_ABANDON_REASON)
                         .await?;
+                    let text = no_change_notice(
+                        &self.write_scope_paths(),
+                        &response.text(),
+                        self.env.tools.get("apply_patch").is_some(),
+                        self.env.tools.get("shell").is_some(),
+                        self.no_change_notices == MAX_NO_CHANGE_NOTICES,
+                    );
+                    self.emit(
+                        ep,
+                        WorkerEvent::Notice {
+                            kind: crate::event::NoticeKind::NoChange,
+                            text,
+                        },
+                    )
+                    .await?;
+                    self.force_tool_call = true;
+                    self.tool_choice_recorded = false;
+                    return Ok(RoundFlow::Next);
+                }
+                self.emit_stop(ep, reason, &response).await?;
+                let why = if self.no_change_notices > 0 {
+                    format!(
+                        "again after being told to continue {} time(s)",
+                        self.no_change_notices
+                    )
+                } else {
+                    "on its last round".to_owned()
+                };
+                return Ok(RoundFlow::end((
+                    WorkerOutcome::Failed {
+                        error: format!(
+                            "the model ended the attempt as done {why} with no write and no \
+                             mutating command, although its contract writes {}",
+                            self.write_scope_paths()
+                        ),
+                    },
+                    response.text(),
+                )));
+            }
+            (StopReason::EndTurn | StopReason::StopSequence, true) => {
+                self.emit_stop(ep, reason, &response).await?;
+                return Ok(RoundFlow::end((WorkerOutcome::Completed, response.text())));
+            }
+            (StopReason::Other, true) => {
+                self.emit_stop(ep, reason, &response).await?;
+                return Ok(RoundFlow::end((
+                    WorkerOutcome::Failed {
+                        error: "the provider ended the turn with an unmodeled stop reason".into(),
+                    },
+                    response.text(),
+                )));
+            }
+        }
+        self.emit_stop(ep, reason, &response).await?;
+        // Every call of the round gets a result (run, denied or refused), so
+        // every one is in the tool round the next request is given.
+        self.given_tools = uses.iter().map(|(_, name, _)| name.clone()).collect();
+        self.phase = CancelPhase::ToolCall;
+        for (id, name, input) in &uses {
+            let started = WorkerEvent::ToolCallStarted {
+                call_id: id.clone(),
+                tool: name.clone(),
+                input: input.clone(),
+                signature: response.content.iter().find_map(|block| match block {
+                    Content::ToolUse {
+                        id: block_id,
+                        signature,
+                        ..
+                    } if block_id == id => signature.clone(),
+                    _ => None,
+                }),
+            };
+            self.emit(ep, started).await?;
+        }
+        if final_round {
+            // A turn that ends on a tool call produces no answer.
+            let ids: Vec<String> = uses.iter().map(|u| u.0.clone()).collect();
+            self.refuse_all(ep, ids, FINAL_ROUND_WHY).await?;
+            return Ok(RoundFlow::end((
+                WorkerOutcome::BudgetExhausted,
+                String::new(),
+            )));
+        }
+        match self.dispatch(ep, uses).await {
+            Ok(Some(stall)) => {
+                return Ok(RoundFlow::end((
+                    WorkerOutcome::Stalled {
+                        call_digest: stall.call_digest,
+                        repeats: stall.repeats,
+                        call: stall.call,
+                    },
+                    String::new(),
+                )));
+            }
+            Ok(None) => {
+                // After the result, so the notice joins the turn that
+                // carries it and never splits the call from its result.
+                if pasted_patch {
+                    self.emit(
+                        ep,
+                        WorkerEvent::Notice {
+                            kind: crate::event::NoticeKind::PatchAsText,
+                            text: PASTED_PATCH_NOTICE.to_owned(),
+                        },
+                    )
+                    .await?;
+                }
+                self.file_shortfall_if_due(ep).await?
+            }
+            Err(Halt::Abandoned { phase, partial, .. }) => {
+                // Reached only from `dispatch`'s own `Halt::Abandoned` (below),
+                // which always fires after the round's model call already ran;
+                // the round stays spent, so no refund here.
+                let reason = if self.round_clock.passed(tokio::time::Instant::now()) {
+                    self.round_clock.mark_cut();
+                    DEADLINE_ABANDON_REASON
+                } else {
+                    STEER_ABANDON_REASON
+                };
+                self.abandon(ep, phase, partial, reason).await?;
+            }
+            Err(halt) => return Err(halt),
+        }
+        Ok(RoundFlow::Next)
+    }
+
+    /// [`Self::run_round`] under the run's hard cut (`round_cut.rs`). At the
+    /// cut the round's tool-call cancel is tripped and the round gets a short
+    /// window to stop through its own cancel paths; one still running then is
+    /// dropped wherever it waits. Every ledger row it opened settles cancelled;
+    /// a request that never left settles as a known zero and its round is
+    /// refunded. A `RoundAbandoned` closes the round in the transcript, and
+    /// the boundary that follows stops the worker (the deadline is past).
+    /// Without a hard cut the round runs as before.
+    async fn round_under_cut(&mut self, ep: &WorkerEndpoint) -> Result<RoundFlow, Halt> {
+        self.round_cancel = ep.cancellation_token().child_token();
+        self.round_unsent = None;
+        let Some(cut_at) = self.round_clock.hard_cut() else {
+            return self.run_round(ep).await;
+        };
+        let on_cut = self.round_cancel.clone();
+        let round = Box::pin(self.run_round(ep));
+        match crate::round_cut::under_cut(cut_at, crate::round_cut::REAP_WINDOW, on_cut, round)
+            .await
+        {
+            Ok(flow) => flow,
+            Err(crate::round_cut::Overran) => {
+                self.round_clock.mark_cut();
+                let phase = self.phase;
+                let reason = match self.round_unsent.take() {
+                    Some(call) => {
+                        // The request never left: it bought no model turn
+                        // and billed nothing. The dropped row settled
+                        // cancelled (spend unknown); reconciled at zero it
+                        // is known spend, and the round is refunded.
+                        self.budget.refund_round();
+                        // Off this task and bounded: the ledger's writer
+                        // may be what stalled the round.
+                        let ledger = self.env.ledger.clone();
+                        let reconcile = tokio::task::spawn_blocking(move || {
+                            ledger.reconcile(&call, &TokenUsage::default())
+                        });
+                        match tokio::time::timeout(crate::round_cut::REAP_WINDOW, reconcile).await {
+                            Ok(Ok(Ok(()))) => {}
+                            Ok(Ok(Err(e))) => self.trace_failures.push(format!(
+                                "hard cut: the unsent call was not settled at zero: {e}"
+                            )),
+                            Ok(Err(e)) => self.trace_failures.push(format!(
+                                "hard cut: settling the unsent call at zero ended abnormally: {e}"
+                            )),
+                            Err(_) => self.trace_failures.push(
+                                "hard cut: the unsent call's zero settle is still waiting on the \
+                                 ledger; until it lands the call reads as cancelled"
+                                    .to_owned(),
+                            ),
+                        }
+                        HARD_CUT_BEFORE_SEND_REASON
                     }
-                    self.file_shortfall_if_due(ep).await?
-                }
-                Err(Halt::Abandoned { phase, partial, .. }) => {
-                    // Reached only from `dispatch`'s own `Halt::Abandoned` (below),
-                    // which always fires after the round's model call already ran;
-                    // the round stays spent, so no refund here.
-                    let reason = if self.round_clock.passed(tokio::time::Instant::now()) {
-                        self.round_clock.mark_cut();
-                        DEADLINE_ABANDON_REASON
-                    } else {
-                        STEER_ABANDON_REASON
-                    };
-                    self.abandon(ep, phase, partial, reason).await?;
-                }
-                Err(halt) => return Err(halt),
+                    None => HARD_CUT_REASON,
+                };
+                self.abandon(ep, phase, None, reason).await?;
+                Ok(RoundFlow::Next)
             }
         }
     }
@@ -2755,10 +2893,9 @@ impl Worker {
         }
     }
 
-    /// Measure the first block's early probe (decision 0096, amendment of
-    /// 2026-10-13), record it, and, when it shows no progress, tell the model
-    /// once to write its best attempt or report a shortfall. Never ends the
-    /// attempt.
+    /// Measure the first block's early probe (decision 0096), record it, and, when it shows no
+    /// progress, tell the model once to write its best attempt or report a shortfall. Never ends
+    /// the attempt.
     async fn probe(&mut self, ep: &WorkerEndpoint) -> Result<(), Halt> {
         let used = self.budget.used();
         let (now, dirty) = self.read_tree_state().await;
@@ -3445,6 +3582,8 @@ impl Worker {
         let call = token.id().clone();
         self.calls.push(call.clone());
         self.last_call = Some(call.clone());
+        // Until the request leaves, a hard cut finds it unsent (`round_cut.rs`).
+        self.round_unsent = Some(call.clone());
         // Before the request leaves: a round that fails without usage still counts.
         if let Err(halt) = self
             .emit(ep, WorkerEvent::ModelCall { call: call.clone() })
@@ -3525,6 +3664,8 @@ impl Worker {
         };
         let interrupt = until_interrupted(steer, self.round_clock.deadline());
         tokio::pin!(interrupt);
+        // The request leaves below: a hard cut from here on finds it sent.
+        self.round_unsent = None;
         let response = match self.env.settings.call_mode {
             CallMode::Complete => {
                 // The cancel and interrupt arms mark the token before the
@@ -3801,7 +3942,7 @@ impl Worker {
         self.capabilities.clear();
         // The worktree the call's programs read their recipes, scripts and
         // configuration from, so a refusal names the inner program a rule
-        // matched (decision 0094, amended 2026-10-06).
+        // matched (decision 0094).
         let read_ctx = kgraf_tools::permissions::ReadContext::in_worktree(
             &self.brief.workspace_root,
             std::env::var_os("HOME")
@@ -3953,9 +4094,11 @@ impl Worker {
         // say "cancelled" while the file changed. It gets the grace instead,
         // and keeps its real result if it returns in time.
         let writes: Vec<bool> = accesses.iter().map(declares_writes).collect();
-        // Both are children of the worker's token, so a worker cancel still
-        // reaches every tool. A steer cancels only `steer_cancel`.
-        let steer_cancel = ep.cancellation_token().child_token();
+        // Both are children of the round's token, itself a child of the
+        // worker's, so a worker cancel still reaches every tool, and a hard
+        // cut reaches both (`round_cut.rs`). A steer cancels only
+        // `steer_cancel`.
+        let steer_cancel = self.round_cancel.child_token();
         let contexts = RoundContexts {
             read_only: ToolContext {
                 worker: self.brief.worker.clone(),
@@ -3970,7 +4113,7 @@ impl Worker {
                 worker: self.brief.worker.clone(),
                 task: self.brief.task.clone(),
                 workspace_root: self.brief.workspace_root.clone(),
-                cancel: ep.cancellation_token().child_token(),
+                cancel: self.round_cancel.child_token(),
                 progress: ProgressSink::default(),
             },
         };

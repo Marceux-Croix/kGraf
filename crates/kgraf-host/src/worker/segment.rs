@@ -1,16 +1,13 @@
 //! One run segment from assembly to its recorded end, with the end guaranteed.
 //!
-//! The end-of-run commit used to run only when everything
-//! before it succeeded, so an error in assembly, in the transcript or in the
-//! loop left a worktree no commit carried, which the next resume's `create`
-//! then purged while the transcript still described its edits. Here every exit
-//! path after the worktree exists ends the same way: [`run_segment`] assembles,
-//! runs and then, whatever happened, commits or keeps the worktree
-//! (`workspace::finish`), records the end in the transcript, checks MCP
-//! attribution, and closes the MCP connections. Errors are collected, not
-//! returned early. A process killed outright (SIGKILL, power loss) still cannot
-//! run this; its segment stays unended in the transcript, and resume refuses
-//! it rather than purge it.
+//! If the end-of-run commit ran only when everything before it succeeded, an error in assembly, in
+//! the transcript or in the loop would leave a worktree no commit carries, which the next resume's
+//! `create` would purge while the transcript still described its edits. So every exit path after
+//! the worktree exists ends the same way: [`run_segment`] assembles, runs and then, whatever
+//! happened, commits or keeps the worktree (`workspace::finish`), records the end in the
+//! transcript, checks MCP attribution, and closes the MCP connections. Errors are collected, not
+//! returned early. A process killed outright (SIGKILL, power loss) still cannot run this; its
+//! segment stays unended in the transcript, and resume refuses it rather than purge it.
 
 use super::assemble::{Assembled, Assembly, assemble};
 use super::run::{CancelWhen, OpenTranscript, SegmentEnd, run_worker};

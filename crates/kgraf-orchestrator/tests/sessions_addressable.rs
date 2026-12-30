@@ -105,7 +105,7 @@ async fn a_note_to_a_running_worker_is_persisted_before_the_reply_and_recorded_o
         undelivered.iter().any(|i| i.id == id),
         "the note must be in the session's inbox: {undelivered:?}"
     );
-    // Also on the run record's `direct:<session>` channel (design point 2).
+    // Also on the run record's `direct:<session>` channel (decision 0067, point 2).
     let record = record_of(&p);
     assert!(
         record
@@ -123,7 +123,7 @@ async fn a_note_to_a_running_worker_is_persisted_before_the_reply_and_recorded_o
     let _ = run.await.expect("join");
 }
 
-/// **Mutation target 1**: the empty-text guard in `hook_send_to_session`.
+/// The empty-text guard in `hook_send_to_session`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_empty_note_is_refused_before_anything_is_persisted() {
     let dir = tempfile::tempdir().expect("dir");
@@ -221,7 +221,7 @@ async fn a_note_to_a_finished_session_is_refused_with_retired() {
     let _ = run.await.expect("join");
 }
 
-/// **Mutation target 2**: `is_addressable`'s refusal, against a hand-written
+/// Guards: `is_addressable`'s refusal, against a hand-written
 /// `addressable: false` row rather than a real dispatched resolver (a real
 /// one now exists, decision 0073: `kgraf-orchestrator`'s own `resolver.rs`
 /// exercises it end to end, including this same refusal, live, through the
@@ -318,7 +318,7 @@ impl QuestionAnswerer for FakeAnswerer {
     }
 }
 
-/// **Mutation target 3: the orchestrator-first branch.**
+/// **The orchestrator-first branch.**
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_question_the_orchestrator_can_answer_never_reaches_the_user() {
     let dir = tempfile::tempdir().expect("dir");
@@ -370,7 +370,7 @@ async fn a_question_the_orchestrator_can_answer_never_reaches_the_user() {
         record_of(&p).counters.budget_admitted > admitted_before,
         "the orchestrator-first answer must be a real reserved, ledgered call"
     );
-    // Recorded and visible in the worker's own session (design point 4).
+    // Recorded and visible in the worker's own session (decision 0067, point 4).
     let inbox = sessions(&p)
         .undelivered(&AgentId::new("r1-a-r0-a0"))
         .expect("undelivered");
@@ -500,7 +500,7 @@ async fn sibling_attempts_are_connected_by_rule_and_a_message_between_them_deliv
     let _ = run.await.expect("join");
 }
 
-/// **Mutation target 4**: a message with no connection and no configured
+/// A message with no connection and no configured
 /// judge is held (refused, never delivered silently) and names why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_message_to_an_unconnected_agent_is_refused_with_a_reason_not_dropped() {
@@ -622,7 +622,7 @@ async fn a_requested_connection_a_judge_approves_opens_and_then_carries_messages
 
 // ------------------------------------------------------------------ stop/resume
 
-/// **Mutation target 5**: stopping one attempt cancels only that attempt; a
+/// Stopping one attempt cancels only that attempt; a
 /// sibling of the same contract keeps running (tried by exceeding the
 /// claim, not by reading a flag).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -681,7 +681,7 @@ async fn stopping_one_attempt_leaves_its_sibling_running() {
     let status = handle.status().await.expect("status");
     assert_eq!(status.in_flight, vec!["a".to_owned()]);
 
-    // **Mutation target 5**, mechanism-level: the *stopped* attempt's own
+    // The *stopped* attempt's own
     // `HANG` call was dropped by the runtime's cancellation (its instruction
     // left `live`); the sibling's own call is still parked (still in
     // `live`).
@@ -927,7 +927,7 @@ async fn a_resumed_attempt_is_not_charged_again_for_its_earlier_calls() {
 // -------------------------------------------------------- undelivered notes
 
 /// A note sent before the worker's opening round reaches a boundary at once
-/// (design point 3), and is marked delivered from the forwarded
+/// (decision 0067, point 3), and is marked delivered from the forwarded
 /// `WorkerEvent::Injected` (`run_attempt`'s event loop, not a fake).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_delivered_note_is_marked_delivered_from_the_forwarded_event() {
@@ -951,7 +951,7 @@ async fn a_delivered_note_is_marked_delivered_from_the_forwarded_event() {
     // Wait for the worker's `Injector` to exist (`run_attempt` fills the slot
     // right after `spawn_worker` returns). The request is recorded before the
     // hold, so round 0 is parked: the note lands in the opening user message
-    // at once (design point 3).
+    // at once (decision 0067, point 3).
     while p.stats.requests().is_empty() {
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
@@ -975,11 +975,9 @@ async fn a_delivered_note_is_marked_delivered_from_the_forwarded_event() {
     );
 }
 
-/// **Mutation target 6.** A note that never reached a boundary is
-/// reported to its sender when its session retires: a user's note to the
-/// losing attempt of a two-attempt contract, retired when its sibling wins,
-/// reaches the user as a session notice (the box's `RunEvent::SessionNotice`)
-/// and the run report.
+/// A note that never reached a boundary is reported to its sender when its session retires: a
+/// user's note to the losing attempt of a two-attempt contract, retired when its sibling wins,
+/// reaches the user as a session notice (the box's `RunEvent::SessionNotice`) and the run report.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_undelivered_note_is_reported_to_its_sender() {
     let dir = tempfile::tempdir().expect("dir");
@@ -1047,7 +1045,7 @@ async fn an_undelivered_note_is_reported_to_its_sender() {
 
 // -------------------------------------------------------- paced delivery
 
-/// **Mutation target 7.** Twenty messages in a minute on one connection: the
+/// Twenty messages in a minute on one connection: the
 /// first twelve (the soft rate) go through undelayed, the rest carry a
 /// growing `not_before_ms`, arrive in queued order, and raise exactly one
 /// `PacedDelivery` wait record (a repeated kind is not re-traced;
@@ -1183,7 +1181,7 @@ async fn a_handoffs_child_session_parents_the_handed_back_worker() {
 
 /// A `send_to_session` note appears in the *next* orchestrator call's prompt
 /// as quoted data (`direct:<session>`, the same mechanism the box's own
-/// `/steer` uses; design point 2).
+/// `/steer` uses; decision 0067, point 2).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_direct_note_reaches_the_next_orchestrator_call_as_quoted_data() {
     let dir = tempfile::tempdir().expect("dir");
@@ -1240,7 +1238,7 @@ async fn a_direct_note_reaches_the_next_orchestrator_call_as_quoted_data() {
     );
 }
 
-/// A message to 20 recipients is not refused for volume (design point 6: the
+/// A message to 20 recipients is not refused for volume (decision 0067, point 6: the
 /// hard `MAX_FANOUT` of 8 is removed). Every recipient is a real, running
 /// session (an unknown id is refused as unknown).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -6,7 +6,7 @@
 //! to. Keeping it here, not duplicated in each binary, is the one place its shape is
 //! defined.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ScheduleError;
@@ -16,13 +16,18 @@ use crate::schedule::{MissedRunPolicy, Schedule, to_whole_millis};
 /// zone; see [`ScheduleDefinition::to_schedule`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DefinitionKind {
-    OneShot { at: DateTime<Utc> },
-    Recurring { cron: String },
+    OneShot {
+        #[serde(with = "crate::stored_instant")]
+        at: Timestamp,
+    },
+    Recurring {
+        cron: String,
+    },
 }
 
 /// A schedule as it is written to and read from storage.
 ///
-/// `zone` is stored as the raw IANA string, not `chrono_tz::Tz`, so a definition
+/// `zone` is stored as the raw IANA string, not a resolved `jiff::tz::TimeZone`, so a definition
 /// with a zone the running binary's bundled tzdb no longer recognizes (a tzdb
 /// downgrade, in practice never expected) still round-trips through storage; it only
 /// fails, loudly, at [`ScheduleDefinition::to_schedule`] time, which is exactly
@@ -51,8 +56,8 @@ pub struct ScheduleDefinition {
     /// definition" - correct for a schedule that has genuinely never had an
     /// occurrence yet, wrong for one whose first occurrence already passed between
     /// creation and the first tick.
-    #[serde(default = "default_created_at")]
-    pub created_at: DateTime<Utc>,
+    #[serde(default = "default_created_at", with = "crate::stored_instant")]
+    pub created_at: Timestamp,
 }
 
 fn default_true() -> bool {
@@ -63,15 +68,15 @@ fn default_true() -> bool {
 /// earliest representable instant, so such a schedule is always treated as "due
 /// since before now" (an immediate wake, `missed_run_policy`'s call from there) -
 /// visibly conservative, never silently skipped.
-fn default_created_at() -> DateTime<Utc> {
-    DateTime::<Utc>::MIN_UTC
+fn default_created_at() -> Timestamp {
+    Timestamp::MIN
 }
 
 impl ScheduleDefinition {
     pub fn one_shot(
         id: impl Into<String>,
         instruction: impl Into<String>,
-        at: DateTime<Utc>,
+        at: Timestamp,
         zone: impl Into<String>,
     ) -> Result<Self, ScheduleError> {
         let zone = zone.into();
@@ -92,7 +97,7 @@ impl ScheduleDefinition {
             kind: DefinitionKind::OneShot { at },
             missed_run_policy: MissedRunPolicy::default(),
             enabled: true,
-            created_at: to_whole_millis(Utc::now()),
+            created_at: to_whole_millis(Timestamp::now()),
         })
     }
 
@@ -114,7 +119,7 @@ impl ScheduleDefinition {
             kind: DefinitionKind::Recurring { cron },
             missed_run_policy: MissedRunPolicy::default(),
             enabled: true,
-            created_at: to_whole_millis(Utc::now()),
+            created_at: to_whole_millis(Timestamp::now()),
         })
     }
 
@@ -127,7 +132,9 @@ impl ScheduleDefinition {
     /// <instant>`. Used on the work node's label and by `schedule list`.
     pub fn when(&self) -> String {
         match &self.kind {
-            DefinitionKind::OneShot { at } => format!("once at {at}"),
+            DefinitionKind::OneShot { at } => {
+                format!("once at {}", crate::instant::display_utc(*at))
+            }
             DefinitionKind::Recurring { cron } => format!("cron `{cron}` in {}", self.zone),
         }
     }
@@ -135,7 +142,7 @@ impl ScheduleDefinition {
     /// The creation instant in whole milliseconds, as a scheduler loop should use
     /// it: a definition stored before instants were cut (or edited by hand) may
     /// carry sub-millisecond digits.
-    pub fn created_at_millis(&self) -> DateTime<Utc> {
+    pub fn created_at_millis(&self) -> Timestamp {
         to_whole_millis(self.created_at)
     }
 
@@ -159,11 +166,11 @@ impl ScheduleDefinition {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::instant::utc;
 
     #[test]
     fn an_unknown_timezone_is_refused_at_creation() {
-        let at = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let at = utc(2026, 1, 1, 0, 0, 0).unwrap();
         let err = ScheduleDefinition::one_shot("s1", "do it", at, "Mars/OlympusMons")
             .expect_err("an unknown zone must be refused");
         assert!(matches!(err, ScheduleError::InvalidTimeZone { .. }));
@@ -186,20 +193,18 @@ mod tests {
         // version of this crate looks like on disk.
         let json = r#"{"id":"old","instruction":"do it","zone":"UTC","kind":{"OneShot":{"at":"2026-01-01T00:00:00Z"}},"missed_run_policy":"RunOnceOnWake","enabled":true}"#;
         let def: ScheduleDefinition = serde_json::from_str(json).expect("decode");
-        assert_eq!(def.created_at, DateTime::<Utc>::MIN_UTC);
+        assert_eq!(def.created_at, Timestamp::MIN);
     }
 
     /// Every schedule instant is whole milliseconds, at creation
     /// and on load, matching the claim table's resolution.
     #[test]
     fn instants_are_cut_to_whole_milliseconds_at_creation_and_on_load() {
-        let at = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()
-            + chrono::TimeDelta::microseconds(1_234_567);
-        let whole = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 1).unwrap()
-            + chrono::TimeDelta::milliseconds(234);
+        let at = utc(2026, 1, 1, 0, 0, 0).unwrap() + jiff::SignedDuration::from_micros(1_234_567);
+        let whole = utc(2026, 1, 1, 0, 0, 1).unwrap() + jiff::SignedDuration::from_millis(234);
         let def = ScheduleDefinition::one_shot("once", "do it", at, "UTC").expect("valid");
         assert_eq!(def.kind, DefinitionKind::OneShot { at: whole });
-        assert_eq!(def.created_at.timestamp_subsec_micros() % 1000, 0);
+        assert_eq!(def.created_at.subsec_microsecond() % 1000, 0);
         // A definition stored with sub-millisecond digits (an older build, a hand
         // edit) is cut on load.
         let mut stored = def.clone();
@@ -208,7 +213,7 @@ mod tests {
         let schedule = stored.to_schedule().expect("builds");
         assert_eq!(
             schedule
-                .next_after(whole - chrono::TimeDelta::seconds(1))
+                .next_after(whole - jiff::SignedDuration::from_secs(1))
                 .expect("next"),
             Some(whole)
         );
@@ -217,7 +222,7 @@ mod tests {
 
     #[test]
     fn disabling_a_stored_definition_does_not_change_its_shape() {
-        let at = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let at = utc(2026, 1, 1, 0, 0, 0).unwrap();
         let mut def = ScheduleDefinition::one_shot("once", "do it", at, "UTC").expect("valid");
         def.enabled = false;
         let json = serde_json::to_string(&def).expect("encode");

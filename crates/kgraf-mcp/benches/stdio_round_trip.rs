@@ -1,5 +1,5 @@
-//! Stdio MCP round-trip latency, against a real `mcp-echo-server` process (the real-speaker rule:
-//! the mechanism, not a mock, and not merely a config setting).
+//! Stdio MCP round-trip latency, against a real `mcp-echo-server` process (the mechanism, not a
+//! mock, and not merely a config setting).
 //!
 //! Two numbers are reported:
 //! - `list_tools`: one `tools/list` directly through `RmcpCaller::discover_tools`,

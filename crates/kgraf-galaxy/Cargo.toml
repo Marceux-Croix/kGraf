@@ -9,6 +9,9 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+# Per-variant error codes for the local diagnostics file (decision 0069). No cycle: kgraf-diag
+# depends on neither this crate nor anything above it.
+kgraf-diag.workspace = true
 # The project graph: cached layout, dot size and density data functions, the change log
 # and the read-only snapshot queries the scene is built from. Taken rather than copied
 # (the renderer's own density copy was removed): the shell needs the graph to open a
@@ -18,6 +21,7 @@ kgraf-graph.workspace = true
 # shell (decision 0068). Also the benchmark's `legacy::env_var` (decision 0062).
 kgraf-core.workspace = true
 thiserror.workspace = true
+log = "0.4.34"
 # The project's saved view state (`fold_store`).
 serde_json.workspace = true
 # Same majors as kgraf-shell (eframe 0.36 pins wgpu 30); a mismatch would put two

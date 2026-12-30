@@ -327,9 +327,8 @@ pub struct Locations {
 pub const WINDOWS_CHILDREN: [&str; 3] = ["Temp", "Tasks", "tracing"];
 
 /// The folders where setup denies the sandbox group the right to create or
-/// change entries, each on that folder alone (decision 0097, amendment of
-/// 2026-10-08): the root of each fixed drive, ProgramData, Public and the
-/// folders directly in it, and [`WINDOWS_CHILDREN`].
+/// change entries, each on that folder alone (decision 0097): the root of each fixed drive,
+/// ProgramData, Public and the folders directly in it, and [`WINDOWS_CHILDREN`].
 ///
 /// On the folder alone, never inherited: an inherited entry on a drive root
 /// would rewrite the access list of every file on the drive, and an

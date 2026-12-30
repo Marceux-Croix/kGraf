@@ -46,7 +46,7 @@
 //! on it. `Ledger::flush_anchor` and `Drop` exist for a caller that needs the
 //! anchor caught up to a specific point regardless of this cost.
 //!
-//! **D: one writer thread with group commit (2026-09-26).** On disk every write
+//! **D: one writer thread with group commit.** On disk every write
 //! goes through the writer thread, so a single caller pays two thread handoffs
 //! per operation; in memory operations run inline. Same run, same load (load
 //! average about 30, so both are slow in absolute terms): in memory 68.9 us
@@ -72,7 +72,7 @@ use std::time::{Duration, Instant};
 /// `BUDGET_CALLS` calls after `BUDGET_WARM_UP`, each timed on its own, and the
 /// 50th and 90th percentile are held to `(p50, p90)`.
 ///
-/// Measured 2026-11-27, release profile, Apple silicon, with the machine
+/// Measured, release profile, Apple silicon, with the machine
 /// loaded (load average about 115, so the numbers are slower than on a quiet
 /// machine), over four runs: in memory p50 28.7 to 29.4 us, p90 34.8 to 46.7 us;
 /// on disk p50 423 to 882 us, p90 1.89 to 4.75 ms (the fsync of each commit
@@ -188,7 +188,7 @@ fn call(ledger: &Ledger, provider: &dyn Provider, request: &Request) {
 /// limiter on, against the same path with it off. The limit is far above the
 /// bench's rate, so this is the cost of the check itself, never of a wait.
 ///
-/// Measured 2026-09-26 on a loaded machine: the limiter check alone is about
+/// Measured on a loaded machine: the limiter check alone is about
 /// 22 ns; in memory, begin plus settle is 60.8 us off and 61.8 us on, a
 /// difference inside the noise. On disk (about 0.6 to 0.8 ms either way) the
 /// fsyncs dominate and the two cases are not distinguishable.

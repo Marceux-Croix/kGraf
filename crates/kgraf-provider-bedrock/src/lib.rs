@@ -103,7 +103,7 @@ enum AuthSource {
 /// The Bedrock Converse adapter.
 pub struct BedrockAdapter {
     config: ProviderConfig,
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
     auth: AuthSource,
     /// The last secret access key registered with the scrubber, so a per-call
     /// resolution registers again only when the value changed.
@@ -151,7 +151,14 @@ impl BedrockAdapter {
         // the call sites so a healthy long stream is not cut off.
         // Redirects are never followed: the request carries a signature or a bearer
         // token and a body, and a followed redirect could replay them at another host.
+        let tls = kgraf_tls::client_config(kgraf_tls::Trust::BundledRoots).map_err(|e| {
+            ProviderError::Transport {
+                adapter: ADAPTER,
+                reason: e.to_string(),
+            }
+        })?;
         let http = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(config.timeout)
             .build()
@@ -960,3 +967,5 @@ impl Streaming for BedrockAdapter {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tls_tests;

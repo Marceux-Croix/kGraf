@@ -1,7 +1,6 @@
 //! `kgraf deps`: the project's consent to fetch dependencies (decision 0087),
-//! and to run its other package managers' installs in kGraf's sandbox
-//! (amended 2026-10-07); and the terminal prompt a run asks with when nobody
-//! has answered yet.
+//! and to run its other package managers' installs in kGraf's sandbox; and the terminal prompt a
+//! run asks with when nobody has answered yet.
 //!
 //! Workers build with the network off (decision 0084). A run whose
 //! dependencies are not in the local cache stops before it starts unless the

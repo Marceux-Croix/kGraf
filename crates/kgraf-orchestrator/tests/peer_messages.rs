@@ -1,4 +1,4 @@
-//! Messages between agents (decision 0067, amendment of 2026-10-06), against a
+//! Messages between agents (decision 0067), against a
 //! real `Orchestrator` over the shared fakes:
 //!
 //! - a worker's `send_message` reaches its recipient quoted as data, with its

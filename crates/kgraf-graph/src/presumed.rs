@@ -379,6 +379,7 @@ impl GraphStore {
     /// Every presumed node, by id. Empty for an index written before presumed
     /// nodes existed (a read-only viewer never creates the table).
     pub fn presumed_nodes(&self) -> Result<Vec<StoredPresumed>> {
+        self.count_read("presumed_nodes");
         if !has_table(self.conn())? {
             return Ok(Vec::new());
         }

@@ -782,7 +782,7 @@ async fn a_first_block_of_early_writes_and_churn_with_a_flat_failing_check_gets_
     assert_eq!(result.outcome, WorkerOutcome::BudgetExhausted);
 }
 
-// ------------------------------------------------- the early probe (2026-10-13)
+// ------------------------------------------------- the early probe
 
 /// Explores without writing: a different read every round, so neither the
 /// stall detector nor a repeated-call pattern ends it.
@@ -810,7 +810,7 @@ fn notice_texts(events: &[WorkerEvent], kind: NoticeKind) -> Vec<String> {
         .collect()
 }
 
-/// The evidence shape: 30 rounds of exploration, no file changed. The probe
+/// The shape under test: 30 rounds of exploration, no file changed. The probe
 /// falls at round 10 (not at the checkpoint's round 27), says so once, and the
 /// worker is not ended by it: the old wall still ends the attempt.
 #[tokio::test]

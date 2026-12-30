@@ -96,7 +96,7 @@ fn resume(dir: &std::path::Path) -> kgraf_orchestrator::RunReport {
         .expect("resume")
 }
 
-/// The spec test: the note is persisted and acknowledged while the worker
+/// The note is persisted and acknowledged while the worker
 /// is parked mid-round (it reaches no boundary), then the process is killed.
 /// The resumed worker gets it at its first boundary: exactly one `Injected`
 /// in the transcript, and the inbox row marked at that sequence.

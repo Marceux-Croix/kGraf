@@ -1,5 +1,5 @@
 //! A program given to another program as an argument is a command (decision
-//! 0094, amended 2026-10-06): `find -exec PROG`, `su -c CMD`, `ssh HOST CMD`,
+//! 0094): `find -exec PROG`, `su -c CMD`, `ssh HOST CMD`,
 //! `script -c CMD`, `trap CMD SIG`, `parallel CMD :::`, the process wrappers
 //! (`env`, `xargs`, `nice`, `timeout`, `nohup`, `sudo`, `exec`, `command`,
 //! `time`, `watch`, `flock`, `stdbuf`, `chroot`) and `SHELL -c`. Two

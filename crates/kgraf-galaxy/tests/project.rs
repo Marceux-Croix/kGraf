@@ -482,8 +482,8 @@ fn an_agent_is_its_own_population_and_selecting_it_highlights_its_live_edges() {
     // while the two leases are taken one after the other, so a poll between them
     // delivers an activity set with only the node lease. That is correct (the next
     // batch brings the file lease), but a test that stopped there asserted edges that
-    // did not exist yet; it failed once in a loaded workspace run (2026-09-27), and
-    // every time with a 300 ms pause between the two acquires.
+    // did not exist yet; it can fail on a loaded machine, and fails every time with a 300 ms pause
+    // between the two acquires.
     let both = |a: &[kgraf_graph::snapshot::Activity]| {
         let holds = |pred: &dyn Fn(&kgraf_graph::snapshot::Activity) -> bool| {
             a.iter()

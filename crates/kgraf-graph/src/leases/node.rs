@@ -15,24 +15,21 @@
 //! ([`related_node_ids`]).
 //!
 //! **A node lease also conflicts with a whole-file lease on its file, and vice versa.**
-//! The first version of this module had two registries that never
-//! checked each other at all, an agent could hold the whole file while a second agent
-//! took a node inside it. [`LeaseRegistry::acquire_node_set`] and
-//! [`super::LeaseRegistry::acquire_all`] are both thin wrappers over
-//! [`super::combined::acquire`], which checks both tables in one transaction; see that
-//! module for why a single admission path is the only way to make this true safely.
+//! With two registries that never check each other, an agent could hold the whole file while a
+//! second agent took a node inside it. [`LeaseRegistry::acquire_node_set`] and
+//! [`super::LeaseRegistry::acquire_all`] are both thin wrappers over [`super::combined::acquire`],
+//! which checks both tables in one transaction; see that module for why a single admission path is
+//! the only way to make this true safely.
 //!
 //! **`identity_stable` is read from the graph, not taken from the caller (decision
-//! 0049).** An earlier version had the caller declare it, mirroring `declared_range`
-//! on the file-level registry. The asymmetry is a defect: a
-//! *measurement* the registry itself never checks is a fact taken on faith, and a
-//! caller with a stale copy of the graph, or a hand-built request, can simply
-//! assert stability that is not there. `nodes.identity_stable` is populated by the
-//! indexer at the moment `Chunk::identity_stable` is computed, and read back here in
-//! the same query that checks existence, so both checks come from one source of
-//! truth. [`NodeAcquisition::Unstable`] is the registry refusing to mint a key it
-//! cannot promise stays attached to the right code; the caller's fallback is a
-//! whole-file [`super::LeaseRegistry::acquire_all`].
+//! 0049).** Having the caller declare it, mirroring `declared_range` on the file-level registry,
+//! would be a defect: a *measurement* the registry itself never checks is a fact taken on faith,
+//! and a caller with a stale copy of the graph, or a hand-built request, can simply assert
+//! stability that is not there. `nodes.identity_stable` is populated by the indexer at the moment
+//! `Chunk::identity_stable` is computed, and read back here in the same query that checks
+//! existence, so both checks come from one source of truth. [`NodeAcquisition::Unstable`] is the
+//! registry refusing to mint a key it cannot promise stays attached to the right code; the caller's
+//! fallback is a whole-file [`super::LeaseRegistry::acquire_all`].
 //!
 //! **A vanished id invalidates its lease loudly (0050).** Existence is checked against
 //! `nodes` at acquire and renewal time. On reindex, `GraphStore::replace_file_nodes`
@@ -516,9 +513,8 @@ mod tests {
     /// Regression: A holds the
     /// parent, its lease lapses, B is granted the child (correctly, since a lapsed
     /// lease is reclaimable), and A then tried to renew its long-dead parent lease.
-    /// Before the fix this succeeded, leaving both a "renewed" parent and a live
-    /// child lease active at once -- an actual, not merely theoretical, violation of
-    /// the ancestor/descendant exclusion this whole module exists to enforce.
+    /// If that renewal succeeded, a "renewed" parent and a live child lease would be active at
+    /// once, breaking the ancestor/descendant exclusion this module enforces.
     #[test]
     fn a_lapsed_parent_lease_cannot_be_renewed_over_a_live_child() {
         let (_dir, store) = store();

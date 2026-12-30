@@ -1,10 +1,8 @@
-//! The regression this fixes: a
-//! `static`'s `Drop` never runs at normal process exit, so a writer kept only
-//! in one never got to send its buffered `Stop` or drain the channel before
-//! the process ended. Of 20 short-lived runs that each recorded one error,
-//! only 18 lines made it to disk. This spawns the real `diag-smoke` binary
-//! (a real process boundary, not a thread inside this test binary) enough
-//! times to reproduce that shape, and asserts every record survives.
+//! The regression this guards: a `static`'s `Drop` never runs at normal process exit, so a writer
+//! kept only in one never got to send its buffered `Stop` or drain the channel before the process
+//! ended. Of 20 short-lived runs that each recorded one error, only 18 lines made it to disk. This
+//! spawns the real `diag-smoke` binary (a real process boundary, not a thread inside this test
+//! binary) enough times to reproduce that shape, and asserts every record survives.
 
 use std::path::PathBuf;
 use std::process::Command;

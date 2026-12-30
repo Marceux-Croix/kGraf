@@ -38,7 +38,7 @@ impl ParallelismLimits {
     /// - depth `= clamp(ceil(log2 N) + 1, 3, 16)`: a tree that covers `N`
     ///   agents with a branching of at least 2 is `log2 N` deep; deeper than
     ///   that at the same size is a chain, the runaway shape the guard exists
-    ///   to stop (design rationale, "Derived limits").
+    ///   to stop (decision 0067).
     /// - soft connections per session `= max(8, ceil(2 * sqrt N))`.
     /// - soft children per parent `= ceil(sqrt N)`, floored at 1 so a
     ///   single-agent machine still gets a notice on its second child.

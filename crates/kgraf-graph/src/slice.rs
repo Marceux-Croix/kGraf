@@ -295,6 +295,7 @@ impl ShownRanges {
 /// when it is the only one; otherwise more than one candidate is an error that
 /// lists them all, never a silent pick of the first.
 pub fn resolve_unambiguous(store: &GraphStore, symbol: &str) -> Result<NodeRecord> {
+    store.count_read("resolve_unambiguous");
     let mut candidates = store.resolve_symbol(symbol)?;
     let exact: Vec<usize> = candidates
         .iter()
@@ -326,6 +327,7 @@ pub fn slice_for_symbol(
     symbol: &str,
     budget_tokens: u64,
 ) -> Result<ContextSlice> {
+    store.count_read("slice_for_symbol");
     // An ambiguous name is refused with its candidates rather than resolved to
     // the first: the caller names the node it means (`slice_for_node`).
     let requested = resolve_unambiguous(store, symbol)?;

@@ -67,7 +67,7 @@ pub struct Conversation {
     /// is one (`conversation_for`'s `agent` branch). `None` for a work-node
     /// conversation (`conversation_for`'s `work` branch) and for a snippet's
     /// single-worker expansion (`TextSurface::open`): both show a work item's
-    /// history, not one agent's own session, so `show_session` (design 0067) draws nothing extra
+    /// history, not one agent's own session, so `show_session` (decision 0067) draws nothing extra
     /// for them.
     pub agent: Option<String>,
 }
@@ -114,10 +114,10 @@ pub struct TextSurface {
     rows: Rows,
     /// A long line being read in pages, if one is.
     pager: Option<Pager>,
-    /// The session composer's state (design 0067): the exception route
+    /// The session composer's state (decision 0067): the exception route
     /// beside the orchestrator box, kept here because it must persist across
     /// frames tied to the current selection, and `TextSurface` is the shell
-    /// state this unit owns (`session_panel.rs`'s module doc explains why
+    /// state this module owns (`session_panel.rs`'s module doc explains why
     /// `interaction.rs` is not touched to hold it instead).
     pub composer: crate::session_panel::SessionComposer,
     /// The session view's cached selectable rendering.
@@ -140,9 +140,9 @@ pub struct TextSurface {
     session_card_rect: Option<egui::Rect>,
 }
 
-/// A project's graph store, or why opening it last failed (design 0067).
+/// A project's graph store, or why opening it last failed (decision 0067).
 enum GraphCache {
-    Open(kgraf_graph::GraphStore),
+    Open(Box<kgraf_graph::GraphStore>),
     Failed(std::time::Instant),
 }
 
@@ -215,13 +215,11 @@ pub fn conversation_for(
 /// view's selectable window. A whole conversation can be tens of megabytes
 /// (the module docs' own worked example); laying that much text out in one
 /// `egui::TextEdit` galley every frame would cost exactly what the
-/// virtualized main view exists to avoid costing (an earlier version drew a second,
-/// separate box instead of the transcript itself; see
-/// `TextSurface::draw_session`), so the window starts at the most recent
-/// chunk and grows only when the user asks for more.
+/// virtualized main view exists to avoid costing (see `TextSurface::draw_session`), so the window
+/// starts at the most recent chunk and grows only when the user asks for more.
 const SESSION_WINDOW_CHUNK: usize = 32_768;
 
-/// Before retrying a graph store open that just failed (item 3): a
+/// Before retrying a graph store open that just failed: a
 /// missing (fresh project) or briefly locked (a writer mid-commit)
 /// `graph.db` is common, not exceptional, and retrying it every frame wastes
 /// a syscall on a condition that has not had time to change.
@@ -309,7 +307,7 @@ fn session_layout_job(
     (job, truncated)
 }
 
-/// The session view's cached selectable job (design 0067: no
+/// The session view's cached selectable job (decision 0067: no
 /// full re-layout over the whole text every frame if avoidable). Rebuilt
 /// only when the window size or the turn count changes -- a cheap proxy for
 /// "the content changed" (turn count is coarser, and so more robust to a
@@ -355,7 +353,7 @@ enum HeadKind {
     Author,
     /// A turn's heading (model, tool call): drawn like a chat timestamp.
     Turn,
-    /// A message injected into this session directly (design 0067, point 2):
+    /// A message injected into this session directly (decision 0067, point 2):
     /// the exception route beside the orchestrator box, labeled per 0034
     /// ("Direct message: the orchestrator sees it") so it reads differently
     /// from an ordinary model or tool turn.
@@ -845,8 +843,8 @@ impl TextSurface {
         self.activity = activity;
     }
 
-    /// Draws the session furniture this unit adds around the transcript in
-    /// the one text surface (design 0067): the reasoning line, the hidden-reasoning line, children
+    /// Draws the session furniture this module adds around the transcript in
+    /// the one text surface (decision 0067): the reasoning line, the hidden-reasoning line, children
     /// as links, "Attach as context" (every session, addressable or not), and, when addressable,
     /// the composer labeled as the exception route, its mode switch, and stop/resume. Draws nothing
     /// when the current feed is not one agent's own session (a work-node conversation or a
@@ -881,7 +879,7 @@ impl TextSurface {
 
     /// A read-only handle on the project's graph store, for
     /// `session_view_for`'s `addressable` fact and `spawned`-edge children
-    /// (design 0067). Reopened only when `root` changes, not every frame; a
+    /// (decision 0067). Reopened only when `root` changes, not every frame; a
     /// failed open is cached too and retried only after
     /// `GRAPH_RETRY_BACKOFF`, not every frame, since a missing (fresh
     /// project) or briefly locked (a writer mid-commit) `graph.db` is a
@@ -903,7 +901,7 @@ impl TextSurface {
         if stale {
             let db = kgraf_graph::snapshot::graph_db_path(root);
             let state = match kgraf_graph::GraphStore::open_read_only(&db, root) {
-                Ok(store) => GraphCache::Open(store),
+                Ok(store) => GraphCache::Open(Box::new(store)),
                 Err(_) => GraphCache::Failed(std::time::Instant::now()),
             };
             self.graph_cache = Some((root.to_path_buf(), state));
@@ -914,7 +912,7 @@ impl TextSurface {
         }
     }
 
-    /// The drawing this unit adds, over an already-computed `view` (tests
+    /// The drawing this module adds, over an already-computed `view` (tests
     /// drive this directly with a crafted `SessionView`, since
     /// `show_session`'s own `session_view_for` always reads `addressable:
     /// true` from today's run records -- there is no resolver yet to make it
@@ -1167,8 +1165,10 @@ impl TextSurface {
                 }
                 let job = cache.job.clone();
                 let mut buf: &str = &cache.job.text;
-                let mut layouter = move |ui: &egui::Ui, _buf: &dyn egui::TextBuffer, _wrap: f32| {
-                    ui.fonts_mut(|f| f.layout_job(job.clone()))
+                let mut layouter = move |ui: &egui::Ui, _buf: &dyn egui::TextBuffer, wrap: f32| {
+                    let mut job = job.clone();
+                    job.wrap.max_width = wrap;
+                    ui.fonts_mut(|f| f.layout_job(job))
                 };
                 // Whatever the footer above left, floored so a very short
                 // card still shows a usable sliver rather than nothing
@@ -1225,11 +1225,11 @@ impl TextSurface {
 }
 
 /// What the user did in the session view this frame (`TextSurface::show_session`,
-/// design 0067). Applying these to the real backend needs
+/// decision 0067). Applying these to the real backend needs
 /// `Interaction::box_and_host`, and applying `select_child` needs
 /// `Interaction::on_selection`; both are reachable only from `layout.rs`
-/// without touching `interaction.rs` (a file this unit does not own), so
-/// `show_session` returns this instead of calling a backend itself.
+/// without touching `interaction.rs`, so `show_session` returns this instead of calling a backend
+/// itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionFrameActions {
     pub send: Option<(
@@ -1610,7 +1610,7 @@ mod tests {
     }
 
     /// Exactly one conversation widget in the session view, never
-    /// a second box alongside it (SR "no second place to look").
+    /// a second box alongside it (one place to look).
     #[test]
     fn the_session_view_has_exactly_one_conversation_widget() {
         use egui_kittest::kittest::Queryable;
@@ -1721,7 +1721,7 @@ mod tests {
         assert!(!issued, "no path here may write to the system clipboard");
     }
 
-    /// "Its children as links that select their nodes" (design 0067): the
+    /// "Its children as links that select their nodes" (decision 0067): the
     /// text surface's own half of that (the galaxy stage highlights the
     /// graph diamond). Clicking a child link sets `select_child`, for
     /// `layout.rs::up_next` to route the one text surface to.
@@ -1736,7 +1736,7 @@ mod tests {
     }
 
     /// The composer's mode switch and Send button reach
-    /// `SessionFrameActions::send` with the chosen mode (design 0067, point
+    /// `SessionFrameActions::send` with the chosen mode (decision 0067, point
     /// 3): the control-to-action wiring, not only `SessionComposer::submit`
     /// (already tested in `session_panel.rs` against the model alone).
     #[test]
@@ -1970,6 +1970,34 @@ mod tests {
         assert!(shapes < 400, "only the visible rows are drawn: {shapes}");
     }
 
+    /// A long line wraps inside the card. Unwrapped, it made the card wider than its
+    /// column, which pushed the whole column out of the window.
+    #[test]
+    fn a_long_transcript_line_stays_inside_the_card() {
+        let (c, corpus) = session_conversation(&"one long line of output ".repeat(80));
+        let (mut surface, v) = (TextSurface::default(), view(true));
+        let ctx = egui::Context::default();
+        crate::theme::install(
+            &ctx,
+            crate::settings::Appearance::Dark,
+            kgraf_core::palette::Vision::Standard,
+        );
+        let mut used = 0.0;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            surface.draw_session(ui, "r1/a", &v, &c, &corpus, false);
+            used = ui.min_rect().width();
+        });
+        out.textures_delta.clear();
+        assert!(used <= 400.0, "the session view is {used} points wide");
+    }
+
     /// Design 0067: a long session (100+ turns) does not
     /// rebuild its `LayoutJob` from the turns every frame -- only when the
     /// window or the turn count changes (`SessionLayoutCache`'s own doc
@@ -2046,8 +2074,7 @@ mod tests {
     }
 
     /// The session view says so when the graph store cannot be read, rather
-    /// than silently showing stale or default children/addressable facts
-    ///.
+    /// than silently showing stale or default children/addressable facts.
     #[test]
     fn show_session_names_an_unreadable_graph_store_in_the_drawn_ui() {
         use egui_kittest::kittest::Queryable;

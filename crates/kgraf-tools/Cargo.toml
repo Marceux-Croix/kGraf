@@ -9,7 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 # Explicit versions rather than `workspace = true` for the new third-party entries:
-# Wave 0 streams do not edit the root manifest; the main session hoists them later.
+# They are not hoisted into the root manifest.
 [dependencies]
 kgraf-core = { path = "../kgraf-core" }
 # `impl DiagCode for ToolError` (decision 0069). No cycle: kgraf-diag depends

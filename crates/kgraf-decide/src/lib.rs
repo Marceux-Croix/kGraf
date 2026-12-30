@@ -45,7 +45,9 @@
 //! `Arc<dyn Decider>` (a [`SystemOneClient`]). The wire is unchanged. The orchestrator
 //! and the workers reach it through the `decide` tool (`kgraf_tools::model_tools`);
 //! nothing calls it by default, and decision 0045 still holds: no decider supplies the
-//! collision expectation handshake.
+//! collision expectation handshake. A run may also name it with `--consult
+//! triage=systemone:<model>`: the orchestrator then asks it beside the triage call and
+//! records its answer, without acting on it (decision 0102).
 
 pub mod availability;
 pub mod calibration;

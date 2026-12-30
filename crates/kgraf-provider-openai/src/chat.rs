@@ -138,9 +138,8 @@ pub enum ReasoningDialect {
 ///
 /// Distinct from [`UsageDialect`], which is about the field names inside a
 /// usage object; this is about which chunk carries that object at all. An
-/// Testing found this codebase assumed the top-level shape
-/// unconditionally and would have silently accepted a stream with no usage
-/// at all as `Counted`, with zero usage, from a route that never sends any.
+/// Assuming the top-level shape unconditionally would silently accept a stream with no usage at all
+/// as `Counted`, with zero usage, from a route that never sends any.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StreamedUsageLocation {
@@ -445,7 +444,7 @@ fn mark_unsplit_reasoning(usage: &mut TokenUsage, reasoning: Option<&str>) {
 /// A Chat Completions client.
 pub struct ChatCompletionsAdapter {
     config: ProviderConfig,
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
     dialect: UsageDialect,
     /// Whether this endpoint reports reasoning tokens separately from text output.
     ///
@@ -520,7 +519,14 @@ impl ChatCompletionsAdapter {
         // `complete` and `stream` each apply `config.timeout` at the call
         // site instead: a whole-call bound for `complete`, a per-chunk idle
         // bound for `stream`.
+        let tls = kgraf_tls::client_config(kgraf_tls::Trust::BundledRoots).map_err(|e| {
+            ProviderError::Transport {
+                adapter: ADAPTER,
+                reason: e.to_string(),
+            }
+        })?;
         let http = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
             .connect_timeout(config.timeout)
             .build()
             .map_err(|e| ProviderError::Transport {
@@ -669,7 +675,7 @@ impl ChatCompletionsAdapter {
         // `{"type": "text", "text": ...}` parts, for every role including `system`:
         // https://platform.openai.com/docs/api-reference/chat/create (the `content`
         // field of a chat completion message). A single block is still sent as a bare
-        // string, unchanged from before this fix, because that is the byte-identical
+        // string, unchanged, because that is the byte-identical
         // wire shape the prompt-cache prefix tests already pin down. Two or more
         // blocks are sent as separate parts rather than joined, so a notice and a
         // steer note (or an instruction and its context slices) stay distinct on the
@@ -1295,15 +1301,13 @@ struct ToolCallAccumulator {
 /// belongs to.
 ///
 /// `index` is the documented disambiguator and is used whenever a fragment
-/// carries one, exactly as before. Testing found that a fragment
-/// lacking `index` entirely was previously folded into a single slot
-/// (`unwrap_or(0)`), silently merging distinct calls into one with the first
-/// call's name and both calls' arguments concatenated into invalid JSON,
-/// and the row still settled `Counted`. Falling back to `id` fixes the
-/// common case (a vendor that never sends `index` but does send a distinct
-/// `id` per call); a fragment with neither is only safe to attribute to the
-/// stream's one already-open call, and is a decode error otherwise, because
-/// there is no way to know which call it continues.
+/// carries one, and is otherwise not guessed. Folding a fragment lacking `index` entirely into a
+/// single slot (`unwrap_or(0)`), silently merging distinct calls into one with the first call's
+/// name and both calls' arguments concatenated into invalid JSON, and the row still settled
+/// `Counted`. Falling back to `id` fixes the common case (a vendor that never sends `index` but
+/// does send a distinct `id` per call); a fragment with neither is only safe to attribute to the
+/// stream's one already-open call, and is a decode error otherwise, because there is no way to know
+/// which call it continues.
 #[derive(Clone, PartialEq, Eq)]
 enum ToolCallKey {
     Index(u64),
@@ -1505,11 +1509,9 @@ impl Streaming for ChatCompletionsAdapter {
             }
 
             // Checked on **every** chunk that carries a `model` field, not
-            // only the first. Testing found the previous version
-            // skipped the assertion entirely when the opening chunk happened
-            // to omit `model`, a real shape at least one vendor sends, so a
-            // later chunk substituting a different model went unchecked for
-            // the rest of the call (fail loud).
+            // only the first. At least one vendor omits `model` on the opening chunk, so checking
+            // only the first would leave a later chunk that substitutes a different model unchecked
+            // for the rest of the call (fail loud).
             if let Some(returned) = event
                 .get("model")
                 .and_then(|m| m.as_str())
@@ -1584,11 +1586,10 @@ impl Streaming for ChatCompletionsAdapter {
             if let Some(choice) = choice {
                 let delta = choice.get("delta").cloned().unwrap_or_default();
                 if let Some(reasoning) = reasoning_field(&delta) {
-                    // Collected, not only sunk: a previous version sank each
-                    // fragment to the caller's live-display sink but never
-                    // accumulated it, so a consumer reading the returned
-                    // `Response` instead of watching the sink saw no
-                    // reasoning at all, unlike `complete()`'s equivalent path.
+                    // Collected, not only sunk: sinking each fragment to the caller's live-display
+                    // sink without accumulating it would leave a consumer reading the returned
+                    // `Response` instead of watching the sink with no reasoning at all, unlike
+                    // `complete()`'s equivalent path.
                     reasoning_text.push_str(reasoning);
                     sink(StreamEvent::Delta {
                         content: Content::Reasoning {
@@ -2086,9 +2087,9 @@ mod tests {
 
     #[test]
     fn the_first_live_kimi_usage_replays_to_the_recorded_normal_form() {
-        // The real-speaker rule: this is a real speaker's usage object, recorded through this adapter
-        // on 2026-09-26, not a shape written from documentation. Replaying it guards
-        // the normalization against a change that would have misread it.
+        // This is a real server's usage object, recorded through this adapter, not a shape written
+        // from documentation. Replaying it guards the normalization against a change that would
+        // have misread it.
         let record: serde_json::Value = serde_json::from_str(include_str!(
             "../tests/fixtures/2026-09-26-kimi-live-call.json"
         ))
@@ -2302,10 +2303,9 @@ mod tests {
     fn reasoning_exceeding_completion_under_the_inclusive_dialect_raises() {
         // `completion_tokens` is documented to already contain the reasoning share
         // (OpenAI's own shape), so a reported reasoning count above it is
-        // impossible, not merely surprising. The old behavior clamped this to zero
-        // text output via `saturating_sub`, which is a silent-degradation defect;
-        // this must raise instead, the same way the Anthropic adapter and the
-        // hit-and-miss dialect above already do.
+        // impossible, not merely surprising. Clamping this to zero text output via `saturating_sub`
+        // would be a silent-degradation defect; this must raise instead, the same way the Anthropic
+        // adapter and the hit-and-miss dialect above already do.
         let raw = json!({
             "prompt_tokens": 100,
             "completion_tokens": 10,
@@ -3510,9 +3510,8 @@ mod tests {
         // Regression for `probe_no_model_field_and_reasoning`: the opening
         // chunk carries no `model` field at all (a real shape, not only a
         // hypothetical one), and a later chunk substitutes a different model.
-        // The previous version checked only the first chunk and, finding no
-        // `model` there, never checked at all for the rest of the call. This
-        // also exercises reasoning collection into the final `Response`.
+        // Checking only the first chunk and finding no `model` there would leave the rest of the
+        // call unchecked. This also exercises reasoning collection into the final `Response`.
         let sse = concat!(
             "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":\
              {\"reasoning_content\":\"think\"}}]}\n\n",
@@ -3676,9 +3675,8 @@ mod tests {
         // Replays `tests/fixtures/2026-10-01-ollama-qwen3.6-chat-stream.sse`,
         // recorded from a real Ollama server (model qwen3.6:35b) over its
         // OpenAI-compatible endpoint. Ollama streams thinking as
-        // `delta.reasoning`, not `delta.reasoning_content`; a previous version
-        // read only the latter, so the thinking text vanished from transcripts
-        // while its tokens were still counted.
+        // `delta.reasoning`, not `delta.reasoning_content`; reading only the latter would drop the
+        // thinking text from transcripts while its tokens were still counted.
         let sse = include_str!("../tests/fixtures/2026-10-01-ollama-qwen3.6-chat-stream.sse");
         let server = MockServer::start().await;
         Mock::given(method("POST"))

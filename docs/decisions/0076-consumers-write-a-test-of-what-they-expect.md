@@ -1,58 +1,36 @@
-# Decision 0076: Each consumer of an interface writes and gates its own test of what it expects from the producer
+# Decision 0076: A task that uses another's code first writes a test of what it expects
 
 **Status:** Accepted
-**Related:** decisions 0023, 0026, 0027, 0029, 0030, 0031, 0033, 0037
+**Related:** [decision 0023](0023-the-coordination-curse.md), [decision 0030](0030-mechanical-classification-and-early-detection.md), [decision 0031](0031-closing-the-vacuity-and-handshake-holes.md)
+
+## In short
+
+Sometimes one task builds code that another task will use. The task that will use it (the **consumer**) first writes a test of what it expects. The task that builds it (the **producer**) must pass that test. This catches misunderstandings between two agents early.
+
+Words used on this page:
+
+- The **orchestrator** is the agent that plans your request and directs the others.
+- A **gate** is a step that runs your tests on merged work.
+- To **dispatch** a task is to start a worker on it.
 
 ## Context
 
-Measured across concurrent multi-agent work, one of the largest single causes of failure is
-one agent misjudging what a piece of work it depends on will actually deliver. An earlier
-mechanism already has each side state, in plain prose anchored to the interface's own symbols,
-what it expects the other to do; the orchestrator compares the two statements mechanically.
-That comparison is still a comparison between two written claims, not a check of actual
-behavior: it cannot catch a paraphrase, an unstated assumption, or any behavior neither side
-happened to put into words.
+A common failure in concurrent work is one agent misjudging what another will deliver. Comparing what each side says in prose cannot catch a paraphrase or an unstated assumption.
 
 ## Decision
 
-**Before a producer of an interface is dispatched, each of its consumers writes one automated
-test of what it expects from that interface**, anchored only to the interface's declared
-symbols, and never given the producer's placeholder implementation or its real one in advance.
+- Before the producer is dispatched, each consumer writes one test, using only the declared symbols, without seeing the placeholder or real implementation.
+- The test is accepted only if it compiles against a placeholder, fails against it, and passes against a correct reference. Otherwise it is dropped.
+- A producer that fails an accepted test is challenged by name, with the expectation it failed.
+- The test is written on the route that will build the consumer's own side, so it reflects that model's reading.
+- At most one accepted test per consumer-producer pair and interface version.
 
-**A consumer's test is gated exactly as the orchestrator's own interface test already is**: it
-must compile against a trivial placeholder, then it must fail against that placeholder and
-pass against a correct reference implementation. A test that does not clear both checks is
-rejected and never added.
+## Options rejected
 
-**An accepted test becomes part of what the producer must satisfy.** A producer that fails an
-accepted consumer test is challenged by name, naming the specific expectation it failed,
-rather than receiving a bare, unattributed "tests failed."
+- The orchestrator writing the test: the same author's wrong assumption goes unchecked.
+- Not starting the producer until a test exists.
+- A general "tests failed" gate that does not say whose expectation failed.
 
-This is the same idea known outside kGraf as consumer-driven contract testing: the party that
-depends on an interface writes the test of it, not the party that builds it. What that
-practice normally asks a person to do by hand, kGraf automates and checks twice, using the
-same route (and so the same model) that will go on to build the consumer's own side of the
-work, so the test reflects that model's actual reading of the interface.
+## Consequences and limits
 
-## Consequences
-
-- This is complementary to, not a replacement for, the earlier prose-comparison mechanism: a
-  written test catches exactly the class of failure (unstated behavior) the prose comparison's
-  own record already says it cannot catch.
-- The mechanism is additive and non-blocking: a consumer that cannot produce a useful test, or
-  whose route is unavailable, does not stop the run.
-- At most one accepted test per consumer-producer pair per version of an interface is kept, so
-  re-checking the same interface never repeats the same work.
-
-## Alternatives considered
-
-- **Have the orchestrator write the consumer's test itself.** Rejected: this reproduces
-  exactly the failure the mechanism exists to catch, since a wrong assumption baked in by the
-  same party that also wrote the producer's own contract is never independently checked by
-  anyone.
-- **Block the producer's dispatch entirely on a rejected or missing consumer test.** Rejected:
-  this mechanism adds a way to detect a problem; it should not add a new way for a run to
-  stall outright.
-- **Run every accepted test through a generic quality gate that reports only "tests failed."**
-  Rejected: an unattributed failure gives the orchestrator nothing to act on; naming the
-  specific consumer and expectation is what lets it decide what to do next.
+This complements the prose comparison. It does not block: a consumer that cannot write a useful test does not stop the run.

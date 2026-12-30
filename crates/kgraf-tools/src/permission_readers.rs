@@ -1,6 +1,6 @@
 //! What a program runs from its arguments, for the programs whose inner
-//! command the generic scan in `embedded_at` does not read (decision 0094,
-//! amended 2026-10-06): package runners (`npx`, `pnpm dlx`, `yarn dlx`,
+//! command the generic scan in `embedded_at` does not read (decision 0094):
+//! package runners (`npx`, `pnpm dlx`, `yarn dlx`,
 //! `bunx`, `uvx`, `pipx run`), container and remote runners (`docker exec`,
 //! `docker run`, `podman`, `kubectl exec`, `lxc exec`, `vagrant ssh -c`,
 //! `adb shell`, `wsl`), a program named by a path that is a script file

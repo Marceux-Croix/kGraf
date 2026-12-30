@@ -232,7 +232,7 @@ impl SettingsStore {
     /// another window's projects are never dropped. A failed write is logged and
     /// shown in the settings surface, and retried on the next change
     /// or after [`SETTINGS_RETRY`], never every frame. The own list advances only
-    /// when a write lands (final check item 2): a project added during a failed
+    /// when a write lands: a project added during a failed
     /// write is still this window's add at the retry, so it is not lost.
     pub fn persist_if_changed(&mut self, current: &Settings) {
         let retry_due = self.retry_at.is_some_and(|t| Instant::now() >= t);
@@ -567,14 +567,11 @@ impl ShellApp {
     /// already in force. The slider's own maximum is a different number
     /// entirely: `kgraf-capacity`'s *computed* capacity
     /// (`CapacityHandle::latest`), which changes only when the machine or
-    /// the routes do. An earlier version of this method read the gate's
-    /// `max_agents` back into `update_max`; that would cause a bug:
-    /// if the user sets the slider to 3, the gate
-    /// then reports an effective limit of 3, and the *next* frame would
-    /// call `update_max(3)`, collapsing the slider's own maximum to 3 and
-    /// leaving no way to raise it again. See [`apply_parallelism`] (the pure
-    /// core this delegates to, and its own tests) for the fix and the
-    /// regression test.
+    /// the routes do. Reading the gate's `max_agents` back into `update_max` would cause a bug: if
+    /// the user sets the slider to 3, the gate then reports an effective limit of 3, and the *next*
+    /// frame would call `update_max(3)`, collapsing the slider's own maximum to 3 and leaving no
+    /// way to raise it again. See [`apply_parallelism`] (the pure core this delegates to, and its
+    /// own tests) for the fix and the regression test.
     pub(crate) fn sync_parallelism(&mut self) {
         let computed = self
             .capacity_breakdown()
@@ -1360,6 +1357,8 @@ impl ShellApp {
     /// Everything that runs on every wake, shown or not. Apart from
     /// `eframe::App::logic` so a test can drive it without a `Frame`.
     fn logic_pass(&mut self, ctx: &egui::Context) {
+        // Errors on screen reach the diagnostics file (`error_feed`).
+        self.feed_errors();
         self.handle_tray(ctx);
         self.handle_quit_shortcut(ctx);
         self.handle_close(ctx);
@@ -1544,7 +1543,7 @@ mod tests {
             "the gate's effective limit follows the user's own choice"
         );
 
-        // Several more frames: the bug this test guards against fed the
+        // Several more frames: the bug this test guards against feeds the
         // gate's now-3 effective limit back into `update_max`, collapsing
         // the slider's maximum to 3 here.
         for _ in 0..5 {
@@ -1946,7 +1945,7 @@ mod tests {
         );
     }
 
-    /// Final check item 2: a write that fails does not advance this window's
+    /// A write that fails does not advance this window's
     /// own list, so the project it added is written by the next write (on a
     /// new change or at the retry), and another window's project stays. The
     /// failure is real: the folder is made read-only, so the temporary file
@@ -2224,5 +2223,32 @@ mod tests {
         let after = app.machine_gate().limits();
         assert_eq!(after.max_writers, 6, "the writer bound was applied");
         assert_eq!(after.exec_slots, 5, "the exec bound was applied");
+    }
+
+    /// The wake path records the errors on screen: a `logic` pass alone, with no
+    /// `ui` pass, sends a stage notice to the diagnostics sink.
+    #[test]
+    fn a_logic_pass_alone_records_the_notice_on_screen() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut app = headless_app(
+            dir.path(),
+            kgraf_capacity::Capacity {
+                max_agents: 2,
+                max_writers: 1,
+                exec_slots: 1,
+                bounds: Vec::new(),
+            },
+        );
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = seen.clone();
+        app.chrome.errors = crate::error_feed::ErrorFeed::with_sink(Arc::new(move |e| {
+            if let kgraf_diag::DiagEvent::Error { code, .. } = e {
+                sink.lock().unwrap().push(code);
+            }
+        }));
+        app.chrome.notice = Some(("close refused".into(), Instant::now()));
+        let ctx = egui::Context::default();
+        let _ = ctx.run_logic(&RawInput::default(), |ctx| app.logic_pass(ctx));
+        assert_eq!(*seen.lock().unwrap(), [crate::error_feed::codes::NOTICE]);
     }
 }

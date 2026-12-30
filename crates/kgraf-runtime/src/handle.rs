@@ -70,6 +70,27 @@ pub enum RuntimeError {
     StreamOverflow { limit_bytes: usize },
 }
 
+kgraf_diag::impl_diag_code!(RuntimeError, "kgraf-runtime", {
+    Cancelled => "KG-1301",
+    HandleDropped => "KG-1302",
+    WorkerVanished => "KG-1303",
+    StreamOverflow => "KG-1304",
+});
+
+#[cfg(test)]
+mod diag_code_tests_runtime_error {
+    use super::*;
+
+    /// Every code the enum names is a glossary entry of this crate.
+    #[test]
+    fn every_runtime_error_code_is_a_glossary_entry_of_kgraf_runtime() {
+        assert_eq!(
+            kgraf_diag::unlisted_codes(RuntimeError::DIAG_CODES, "kgraf-runtime"),
+            Vec::<String>::new()
+        );
+    }
+}
+
 struct Envelope {
     event: WorkerEvent,
     /// Held while the event is queued; dropping it frees a bulk slot.

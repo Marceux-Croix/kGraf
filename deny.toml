@@ -22,3 +22,13 @@ allow = [
 ]
 # kGraf's own crates are unpublished; skip them as about.toml does.
 private = { ignore = true }
+
+# Advisories accepted for a stated reason. Each entry carries its review
+# condition; remove the entry when the condition holds.
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2026-0370", reason = "zbus_names is unmaintained (merged into zbus 6). Pulled by eframe, egui-winit, accesskit_winit, accesskit_unix, atspi and zbus 5.19: the Linux screen-reader support, which stays enabled. Lift when accesskit_unix or atspi moves off these crates." },
+    { id = "RUSTSEC-2026-0371", reason = "zvariant is unmaintained (merged into zbus 6). Same accessibility chain as RUSTSEC-2026-0370. Lift when accesskit_unix or atspi moves off these crates." },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is unmaintained (merged into zbus 6). Same accessibility chain as RUSTSEC-2026-0370. Lift when accesskit_unix or atspi moves off these crates." },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained. kGraf's own code no longer uses it; it is pulled only by oauth2 5.0.0 (the newest release) through rmcp's auth feature, which backs MCP OAuth. Lift when oauth2 or rmcp moves off chrono." },
+]

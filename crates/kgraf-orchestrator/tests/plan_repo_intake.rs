@@ -210,9 +210,8 @@ async fn a_plan_that_leaves_a_named_stub_unwritten_is_refused_then_accepted_with
     assert!(prompts[1].contains("placeholder bodies"), "{}", prompts[1]);
 }
 
-/// Shaped like `crates/kgraf-host/src/scoped_check.rs` as of
-/// 2026-10-02 (self-repo): the macro is named only in string literals, a raw
-/// string and comments. No body is a placeholder.
+/// Shaped like `crates/kgraf-host/src/scoped_check.rs`: the macro is named only in string literals,
+/// a raw string and comments. No body is a placeholder.
 const PROSE_ONLY: &str = r###"//! Scoped checks. `todo!()` in a module doc.
 pub fn brief() -> &'static str {
     "Acceptance is advisory. `todo!()` panics or failing tests \

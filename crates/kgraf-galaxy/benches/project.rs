@@ -23,11 +23,10 @@
 //! (every node expanded, the renderer's worst case) is measured and held to the same
 //! frame budgets, so a renderer regression cannot hide behind the fold.
 //!
-//! **Method (changed 2026-09-27 with the fold):** every upload in a timed loop is
-//! followed by a queue submit, as the next frame's render follows it in the app.
-//! Without one, wgpu keeps every staged write pending and a loop measures the pile-up
-//! (one batch's upload grew from 1.5 to 16 ms over 400 cycles). So change-batch numbers
-//! from before this date (no submit, no refold) are not comparable one to one.
+//! **Method:** every upload in a timed loop is followed by a queue submit, as the next frame's
+//! render follows it in the app. Without one, wgpu keeps every staged write pending and a loop
+//! measures the pile-up (one batch's upload grew from 1.5 to 16 ms over 400 cycles). So
+//! change-batch numbers measured with no submit or no refold are not comparable one to one.
 //!
 //! Budgets are checked after criterion runs, from separate median timings, and a miss
 //! panics, so `cargo bench` fails (a missed budget fails the run).
@@ -54,22 +53,20 @@ const H: u32 = 1080;
 /// a toggle is one frame's extra work.
 const FOLD_MAX_MS: f64 = 8.0;
 
-/// Budgets in milliseconds, set from the measurement on an Apple M4 Max (Metal,
-/// 2026-09-26) with about 2 to 3 times headroom for a slower machine, except the
-/// frame budgets, which are the interactivity bars themselves (8 ms at 10,000 nodes,
-/// 60 Hz at 100,000). Measured then: 10,500 synthetic nodes read 10.7, build 5.7,
-/// frame 1.20, batch 0.096; 100,275 nodes read 132.6, build 65.0, frame 4.54, batch
-/// 0.281; 133,824 real nodes (30 public crates) read 195.0, build 89.9, frame 3.13,
-/// batch 0.400. A budget applies to scenes of 0.9 to 1.5 times its node count.
+/// Budgets in milliseconds, set from the measurement on an Apple M4 Max (Metal) with about 2 to 3
+/// times headroom for a slower machine, except the frame budgets, which are the interactivity bars
+/// themselves (8 ms at 10,000 nodes, 60 Hz at 100,000). Measured then: 10,500 synthetic nodes read
+/// 10.7, build 5.7, frame 1.20, batch 0.096; 100,275 nodes read 132.6, build 65.0, frame 4.54,
+/// batch 0.281; 133,824 real nodes (30 public crates) read 195.0, build 89.9, frame 3.13, batch
+/// 0.400. A budget applies to scenes of 0.9 to 1.5 times its node count.
 struct Budget {
     nodes: usize,
     snapshot_read_ms: f64,
     scene_build_ms: f64,
     frame_gpu_ms: f64,
-    /// The CPU budget's frame (added 2026-09-27): the folded frame had regressed from
-    /// 0.37 to 0.86 to 2.05 ms at 100,000 nodes before the fold compacted its upload;
-    /// measured 0.3 to 0.6 ms at base on this machine under load, so 1.5 ms catches a
-    /// regression of that size with room for noise.
+    /// The CPU budget's frame: without compacting the fold's upload, the folded frame costs up to
+    /// 2.05 ms at 100,000 nodes against 0.3 to 0.6 ms with it (measured under load), so 1.5 ms
+    /// catches a regression of that size with room for noise.
     frame_cpu_ms: f64,
     change_batch_ms: f64,
 }
@@ -266,8 +263,8 @@ struct Case {
 }
 
 /// A one-line edit must append change-log rows for its own file, not the tree:
-/// before `resolve_calls` wrote only differences, this edit appended 400,083 rows
-/// at 100,000 nodes (probe, 2026-09-26).
+/// if `resolve_calls` rewrote everything instead of only the differences, this edit would append
+/// about 400,000 rows at 100,000 nodes.
 const EDIT_MAX_LOG_ROWS: usize = 500;
 /// Applying that batch to a rendered galaxy and uploading it in place.
 const EDIT_MAX_APPLY_MS: f64 = 2.0;
@@ -515,9 +512,9 @@ fn benches(c: &mut Criterion) {
         frame(&mut g, &gpu, &target);
         let full_before = g.upload_stats().full;
         // Every upload is followed by a submit, as the next frame's render follows it in
-        // the app. Without one, wgpu keeps every staged write pending: measured
-        // 2026-09-27, a batch's upload grew from 1.5 to 16 ms over 400 cycles with no
-        // submit and stayed flat with one, so an unsubmitted loop measures the pile-up.
+        // the app. Without one, wgpu keeps every staged write pending: measured, a batch's upload
+        // grew from 1.5 to 16 ms over 400 cycles with no submit and stayed flat with one, so an
+        // unsubmitted loop measures the pile-up.
         let upload = |g: &mut Galaxy| {
             g.upload(&gpu.device, &gpu.queue).expect("upload");
             gpu.queue.submit([]);

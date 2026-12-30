@@ -1,72 +1,120 @@
 # kGraf Roadmap
 
-kGraf is pre-release software. This page lists what works today, what is in progress, and
-what is planned.
+kGraf is pre-release software. This page lists what works today, what is in progress and what is
+planned. [docs/USAGE.md](docs/USAGE.md) explains how to use it, and
+[ARCHITECTURE.md](ARCHITECTURE.md) explains how it is built.
 
 ## Works today
 
-[docs/USAGE.md](docs/USAGE.md) covers each item.
+**Code graph**
 
-- Indexing, graph queries and context slices, from the command line and in the desktop app.
-- Orchestrated runs across providers: contracts, parallel workers in their own worktrees and
-  sandboxes, verification, quality gates and merges onto a run branch of their own.
-  Anthropic, OpenAI, Moonshot's Kimi and a local Ollama server are verified live. The other
-  routes are built and tested against recorded replies only.
-  [docs/MODEL-SUPPORT.md](docs/MODEL-SUPPORT.md) lists each route.
-- Routes for embedding, rerank and typed-decision models. The orchestrator decides when to
-  use one (decision 0089).
-- The hash-chained token ledger. kGraf sets no spend limit (decision 0080); set one in your
-  provider's console.
-- Dependency fetches only after you allow them (`kgraf deps allow`, decision 0087).
-- Roadmap and to-do files shown as work items; MCP servers; the instruction files of other
-  coding agents; secret scrubbing of transcripts.
-- Schedules on work items. The desktop app's background mode runs them while the app is in
-  the tray. A test drove this against a live provider. Nobody has yet watched a run fire
-  from the real tray icon.
-- An opt-in update check, off by default.
-- Sandboxed worker commands with the network off on macOS and Linux. Reads outside the
-  worktree are denied by default on Linux. On macOS only credential and tool-config paths
-  are denied. On Windows, setup, removal and commands run as a dedicated low-privilege user
-  (decision 0097), and loopback connections are filtered. See
-  [Platform notes](docs/USAGE.md#platform-notes).
+- Indexing your repository, querying the code graph and getting context slices (the parts of the
+  code an agent needs), from the command line and the desktop app.
+
+**Runs**
+
+- One orchestrator agent splits your instruction into tasks and runs worker agents in parallel,
+  each in its own git worktree and sandbox.
+- Results are checked, tested and merged onto a separate run branch.
+- Every model call and its tokens are recorded in the **ledger**, a local record that shows if it
+  was edited. kGraf sets no spend
+  limit, so set one in your provider's console.
+
+**Models**
+
+- Verified with the real service: Anthropic, OpenAI, Moonshot's Kimi and a local Ollama server
+  for agents, and OpenAI for embeddings.
+- Every other route is built but has not been run against the real service.
+  [docs/MODEL-SUPPORT.md](docs/MODEL-SUPPORT.md) lists each one.
+- You can also configure embedding models, rerank models and typed-decision models (which pick a
+  value from a set you give) beside text models. The
+  orchestrator decides when to use them.
+- A **route** is one way to reach a model. You can set routes on the app's Settings page, with keys
+  read from environment variables. If a project has a `.kgraf/run.json` file, its routes replace
+  them.
+
+**Your project's files and tools**
+
+- Roadmap and to-do files shown as work items (units of work in the graph).
+- MCP servers, and the instruction files of other coding agents.
+- Secrets removed from saved transcripts.
+- Dependencies are downloaded only after you allow it (`kgraf deps allow`).
+
+**Desktop app**
+
+- Schedules on work items, which run while the app sits in the tray. Tested against a live
+  provider, but not by firing from the real tray icon.
+- An update check, off unless you turn it on.
+
+**Sandbox**
+
+- Worker commands run with the network off on macOS and Linux.
+- On Linux, reads outside the worktree are denied by default. On macOS only credential and
+  tool-config paths are denied.
+- On Windows, commands run as a separate low-privilege user after a one-time setup. Name lookups
+  (DNS) are not blocked. Settings shows the sandbox strength of your machine.
+- Workers cannot change your CI workflow files (`.github/workflows`). kGraf's editing tools refuse
+  the write. If a shell command changes such a file, kGraf does not merge that worker's work.
+- Worktrees and build folders are reused between attempts to save disk and time. Reuse is off on
+  Windows, and on Linux without Landlock.
+
+See [Platform notes](docs/USAGE.md#platform-notes).
 
 ## In progress
 
-- Working with the orchestrator as a live session (decision 0100): a run stays open and takes
-  changes, re-planning only the difference; small requests skip planning; an earlier instruction
-  can be edited and run again as a change; you can talk to the worker on a work node directly;
-  kGraf suggests landing and lands one merge commit on your branch when you say yes; and every
-  interaction reports how much of its time was kGraf and how much was the model.
-- Routing a question that does not fit the current plan: assigning it to an existing
-  roadmap item, spinning up a new project from it, or parking it on a dedicated node, at
-  the orchestrator's judgment.
-- Starting a run directly from the desktop window against a live provider, and a hand
-  check of a scheduled run fired from the real tray icon.
-- Optional cross-checks between two workers before they start: each side gets a written
-  interface contract, a stub-compile and vacuity check, and a live handshake between the
-  two parties, with either worker able to challenge a contract it disagrees with.
-- Automatic conflict handling: when two workers' merges collide, a dedicated resolver
-  worker is dispatched to reconcile them before falling back to a plain re-dispatch.
-- A live call on each route that is built but not yet run against the real service, starting
-  with the cloud routes (Gemini, Vertex AI, Bedrock and Azure OpenAI).
-- Full sandbox confinement on Windows. Name lookups (DNS) from the sandbox user still leave
-  the machine on Windows Server 2025, because Windows has no working filter for them there.
-- Signed installers for macOS, Linux and Windows, notarized on macOS. The packaging
-  scripts build all three. The packages are unsigned today (see
-  [Platform notes](docs/USAGE.md#platform-notes)).
-- A detached signature for the update check, so a download is checked against a key and not
-  only against a checksum file published with it.
+**Live sessions**
+
+Built and tested with stand-in models. Not yet run end to end with a real provider.
+
+- A run stays open and takes changes, re-planning only what differs.
+- Small requests skip planning.
+- You can edit an earlier instruction and run it again as a change.
+- You can talk directly to the worker on a work item.
+- kGraf suggests landing, and merges one commit onto your branch when you agree.
+- For each of your requests, kGraf reports where the time went: model calls, your project's
+  checks and builds, or kGraf's own work.
+- Live changes, direct messages and priority for your messages on a shared local model server
+  are off by default.
+- Starting work while the plan is still arriving is on in the app and off on the command line.
+
+**Coordination between workers**
+
+- A dedicated worker that resolves merge conflicts. Built, not yet seen on a real conflict.
+- Trial merges of unfinished work, and ordering that favors unrelated tasks. Built, but their
+  cost and benefit in real runs are not measured.
+- Optional checks of the interface between two tasks before work starts
+  (`--contract-checks`, off by default).
+
+**Performance**
+
+- Targets for how much time kGraf itself may add, apart from model calls. Benchmarks check them.
+  Today's targets are temporary and still loose.
+- Reusing build folders should write less to disk. How much it saves is not yet measured on a
+  large repository.
+
+**Desktop app**
+
+- Opening a work item in the graph to see its tasks, its progress, and its model calls and cost. This
+  is built and passes automated tests, but has not been tried by hand.
+- Starting a run from the window against a live provider.
+- Firing a scheduled run from the real tray icon.
+
+**Platforms and releases**
+
+- Live testing of the untested routes, starting with Gemini, Vertex AI, Bedrock and Azure OpenAI.
+- Full sandbox confinement on Windows. DNS lookups still leave the machine on Windows Server
+  2025.
+- Signed installers for macOS (notarized), Linux and Windows. Scripts build all three, but the
+  packages are unsigned.
+- A signature on update downloads. Today they are checked only against a checksum published
+  beside them.
 
 ## Planned
 
-- Expanding a work item on the graph into the individual contracts it is made of, and
-  showing an agent's call trace on the nodes it touched.
-- Trying a merge before a worker even finishes, instead of waiting for it to declare done,
-  and preferring to schedule similar tasks together as a secondary signal alongside
-  the advance write declarations that keep workers off the same files.
-- Reading constraints out of your project's documentation, not just tasks and commands,
-  and enforcing them on the orchestrator's own behavior.
-- A settings screen for provider routes that shows, per configured model, what kind of
-  reasoning trace it can actually return.
-- A casual messaging channel, for example iMessage or WhatsApp, to check on a run or drop
-  in a quick note from your phone.
+- Handling a request that does not fit the current plan: attach it to an item in your project's roadmap,
+  start a new project from it, or set it aside.
+- Frame-time measurements of the graph with 10,000 nodes on a machine without a GPU.
+- Exact token counts for each part of an agent's context. Today the parts show "not measured".
+- Reading rules from your project documents and enforcing them on the orchestrator.
+- A Settings view of what reasoning trace each model can return.
+- Checking on a run, or sending a note, from your phone through a messaging app.

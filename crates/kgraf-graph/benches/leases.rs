@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-/// Medians measured 2026-11-27, release profile, Apple silicon, with the
+/// Medians measured, release profile, Apple silicon, with the
 /// machine loaded (load average about 115, so slower than a quiet machine):
 /// path uncontended 41.2 us, path blocked 6.2 us, node uncontended depth 5
 /// 65.3 us, node blocked depth 5 30.1 us. Each budget is the measurement times

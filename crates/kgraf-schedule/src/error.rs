@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 /// Every way a schedule, a recurrence, or a claim can fail.
 ///
@@ -28,12 +28,11 @@ pub enum ScheduleError {
         source: croner::errors::CronError,
     },
 
-    /// A lease or jitter offset given as a `std::time::Duration` does not fit in a
-    /// `chrono::Duration` (the input was, in practice, deliberately absurd: chrono's
-    /// range is hundreds of millions of years). Refused rather than silently clamped to
-    /// zero (an out-of-range lease that silently became "expires immediately"
-    /// was exactly the defect this variant replaces).
-    #[error("duration {duration:?} does not fit in a chrono::Duration ({context})")]
+    /// A lease or jitter offset given as a `std::time::Duration` does not fit in the
+    /// representable range of instants (the input was, in practice, deliberately absurd:
+    /// the range ends in the year 9999). Refused rather than silently clamped to
+    /// zero (an out-of-range lease must not silently become "expires immediately").
+    #[error("duration {duration:?} is out of range for an instant ({context})")]
     DurationOutOfRange {
         duration: Duration,
         context: &'static str,
@@ -56,18 +55,19 @@ pub enum ScheduleError {
     /// overwrite another claimant's already-recorded outcome, or record a failure
     /// against a `done` occurrence.
     #[error(
-        "stale or unknown claim for schedule {schedule_id:?} due {due_at}: \
-         claimant {claimant:?} generation {generation} no longer holds this claim"
+        "stale or unknown claim for schedule {schedule_id:?} due {due}: \
+         claimant {claimant:?} generation {generation} no longer holds this claim",
+        due = crate::instant::display_utc(*.due_at)
     )]
     StaleClaim {
         schedule_id: String,
-        due_at: DateTime<Utc>,
+        due_at: Timestamp,
         claimant: String,
         generation: i64,
     },
 
     /// A millisecond timestamp read back from the claim table does not form a valid
-    /// `DateTime<Utc>`. Every value this store writes comes from a real `DateTime<Utc>`
+    /// instant. Every value this store writes comes from a real instant
     /// in the first place, so this means the file was corrupted or hand-edited outside
     /// this store - reported, never silently coerced.
     #[error("stored timestamp {millis} in {column} is not a valid instant")]
@@ -150,7 +150,7 @@ mod diag_code_tests {
             ScheduleError::InvalidTimeZone { zone: "x".into() },
             ScheduleError::StaleClaim {
                 schedule_id: "x".into(),
-                due_at: chrono::Utc::now(),
+                due_at: jiff::Timestamp::now(),
                 claimant: "x".into(),
                 generation: 0,
             },

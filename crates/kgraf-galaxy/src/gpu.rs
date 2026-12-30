@@ -31,9 +31,14 @@ use crate::error::GalaxyError;
 use crate::pick::MIN_CORE_PX;
 use crate::selection::{EdgeVertex, NodeInstance, srgb_to_linear};
 
-/// The offscreen target format. sRGB so blending happens in linear space; egui samples
-/// it as a native texture.
+/// The offscreen target format. sRGB so blending happens in linear space.
 pub const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+/// The format egui samples the target in. egui's shader works on gamma-encoded values
+/// and expects a texture that is not sRGB-aware. Sampled as [`TARGET_FORMAT`], each
+/// color would be decoded to linear and shown undecoded: `#606472` would show as
+/// `#1E202B`.
+pub const SAMPLE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Depth format for the sprite cores. Depth32Float is supported by every backend,
 /// software rasterizers included.
@@ -190,6 +195,8 @@ impl GrowBuffer {
 pub struct RenderTarget {
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
+    /// The same texels in [`SAMPLE_FORMAT`], for egui to paint.
+    pub sample_view: wgpu::TextureView,
     pub depth_view: wgpu::TextureView,
     pub width: u32,
     pub height: u32,
@@ -206,6 +213,18 @@ impl RenderTarget {
             height,
             depth_or_array_layers: 1,
         };
+        // OpenGL cannot view a texture in a second format, so the galaxy is darker there.
+        let sample_format = if device.adapter_info().backend == wgpu::Backend::Gl {
+            log::warn!("OpenGL backend: the graph draws darker than its true colors");
+            TARGET_FORMAT
+        } else {
+            SAMPLE_FORMAT
+        };
+        let view_formats: &[wgpu::TextureFormat] = if sample_format == TARGET_FORMAT {
+            &[]
+        } else {
+            &[SAMPLE_FORMAT]
+        };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("galaxy target"),
             size,
@@ -216,7 +235,7 @@ impl RenderTarget {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
+            view_formats,
         });
         let depth = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("galaxy depth"),
@@ -230,6 +249,12 @@ impl RenderTarget {
         });
         Ok(Self {
             view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            sample_view: texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("galaxy target for egui"),
+                format: Some(sample_format),
+                usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
+                ..Default::default()
+            }),
             depth_view: depth.create_view(&wgpu::TextureViewDescriptor::default()),
             texture,
             width,

@@ -1,45 +1,74 @@
-# Testing kGraf on Windows
+# kGraf on Windows: setup, limits and testing
 
-## 1. Purpose and reader
+kGraf runs AI coding workers on your code. Each worker's commands run in a **sandbox**: a
+restricted environment that limits what a command can write and whether it can use the network.
 
-This guide tests kGraf's Windows sandbox and the worker's shell on Windows, and says what to
-send back. It is for a person with a Windows machine who can use PowerShell and run a
-downloaded program. The bundle path needs no Rust knowledge. The manual path needs a Rust
-build. Decisions 0011 and 0097 give the design; 0097 replaces the restricted-token design of
-0011 with dedicated sandbox users.
+This page is for two readers. If you want to **use** kGraf on Windows, read the first two
+sections: setup, then what works and what does not. If you want to **test** kGraf on a Windows
+machine and send back results, read the numbered sections. Testing needs PowerShell. The
+self-test program needs no Rust. The manual steps need a Rust build.
 
-Seven terms recur:
+## Set up kGraf on Windows
 
-- The **token sandbox** is the backend kGraf uses when no sandbox user exists. A command runs
-  with a restricted copy of the current user's own Windows token. It needs no administrator rights.
-  It cannot deny network access, and Git Bash and some build tools fail under it.
-- A **sandbox user** is a dedicated local Windows account that `kgraf sandbox setup` creates
-  once, with administrator rights. A sandboxed command runs as that account. Setup makes two
-  accounts per worker **slot** (one with network access, one without), so that two worktrees
-  run as two different users.
-- The **baseline** is the first full pass of the test suite, with no sandbox user set up.
-- A **Windows Filtering Platform (WFP) filter** is a rule in the Windows network stack.
-  Setup adds seven: four that block loopback connections (TCP outside kGraf's proxy ports,
-  and UDP), and three that are meant to block name lookups (DNS). kGraf's **egress proxy** is the local
-  proxy that is the only network path a sandboxed command without network access may use.
-- The **launcher service** is a Windows service that setup installs. It starts each
-  sandboxed command in session 0 (the non-interactive Windows session), where cargo and
-  rustc can create the named objects (semaphores, mutexes) they need.
+1. Install [Git for Windows](https://gitforwindows.org/). kGraf runs `sh` and `bash` commands
+   in Git Bash. If it is missing and `winget` (the Windows package manager) is available, kGraf
+   offers to install it at start.
+2. Build and install kGraf as in the [README](../README.md#quick-start). On Windows, use an
+   NTFS drive: the sandbox works through file permissions.
+3. Set up the sandbox once, from a normal PowerShell. The command asks for administrator
+   rights through a User Account Control (UAC) prompt:
 
-Latest recorded result (2026-10-11, section 4):
+```powershell
+kgraf sandbox setup       # create the sandbox users, firewall rules and network filters
+kgraf sandbox selfcheck   # run a command in the sandbox and check what it can reach
+kgraf sandbox status      # list what exists
+kgraf sandbox remove      # undo everything setup made
+```
 
-- The self-test bundle has run on a GitHub-hosted runner: Windows Server 2025 on x86_64, with
-  Git for Windows, as an administrator. Its last full run read clean except for one named
-  gap: DNS is not confined on Windows Server 2025 (section 5).
-- Nothing has run on a standard-user Windows 11 machine, on ARM64, on a Windows version
-  other than Server 2025, or on a machine without Git for Windows. The ARM64 notes in
-  section 6 are written but untested.
-- The bundle is the first choice. It takes about two hours on the hosted runner, and less
-  on a local machine without the sandbox user phase.
+Setup creates **sandbox users**: dedicated local Windows accounts that run the commands. A
+**slot** is room for one worker at a time, and each slot gets its own users, so two workers
+cannot write each other's files. The default is four slots (`--slots N` changes it).
+
+Without setup, commands run with a restricted copy of your own user's permissions. That mode
+**does not block the network**, and Git Bash and some build tools fail in it. kGraf says when
+the network is not blocked.
+
+## What is and is not tested
+
+- **Tested:** Windows Server 2025 on x86_64 with Git for Windows, on a GitHub-hosted runner, as
+  an administrator. On 2026-10-11 the full self-test passed there with one known gap.
+- **Not tested:** Windows 11 as a standard user, ARM64, any other Windows version, and a
+  machine without Git for Windows.
+- **Known gap: DNS lookups are not blocked** on Windows Server 2025. A command without network
+  access can still send data out inside the name it looks up. [Section 5](#5-known-gaps) has the
+  details.
+
+## 1. Testing: what you need to know
+
+The easiest way to test is the **self-test bundle** (section 2): one program that runs kGraf's
+tests and writes one report. It takes about two hours with the sandbox user phase, and less
+without it. The manual steps (sections 6 and 7) are for ARM64, for native builds and for the
+desktop app.
 
 Run every command in **Windows PowerShell or PowerShell 7, as a normal user** (not "Run as
-administrator"), except where a step says it needs administrator rights. The sandbox is made
-for a user without administrator rights, and an elevated shell tests something else.
+administrator"), except where a step needs administrator rights. The sandbox is made for a user
+without them, and an elevated shell tests something else.
+
+Terms used below:
+
+- The **token sandbox** is what kGraf uses when no sandbox user exists. A command runs with a
+  restricted copy of your own Windows token (the record of your permissions). It cannot block
+  the network.
+- The **baseline** is the first pass of the tests, with no sandbox user set up. The **re-run**
+  repeats tests as the sandbox user.
+- A **Windows Filtering Platform (WFP) filter** is a rule in the Windows network stack. Setup
+  adds seven: four block loopback connections (connections from the machine to itself), and
+  three are meant to block name lookups (DNS).
+- The **egress proxy** is kGraf's local proxy. It is the only network path for a sandboxed
+  command that has no network access.
+- The **launcher service** is a Windows service that setup installs. It starts each command in
+  session 0 (the Windows session with no desktop), where the Rust build tools can create the
+  system objects they need.
 
 ## 2. The bundle: build, run, read the report
 
@@ -61,7 +90,7 @@ What it runs, in order:
 
 1. The machine facts: Windows build and edition, architecture, processor, memory, Git for
    Windows and Git Bash, winget, Defender, SmartScreen, locale.
-2. The core set: every `kgraf-sandbox` test binary, the `windows` tests of `kgraf-tools`,
+2. The core set: every `kgraf-sandbox` test binary (a compiled test program), the `windows` tests of `kgraf-tools`,
    and the network notice, dependency link and check input tests of `kgraf-host` and the
    orchestrator.
 3. End-to-end checks with the real `kgraf.exe`, with a scripted model on 127.0.0.1 in place
@@ -109,8 +138,10 @@ kGraf's sandbox in a temporary folder and prints its exit code.
 ### The sandbox user phase
 
 The flag `--sandbox-user` adds a phase after the baseline. It needs administrator rights:
-start the runner from an elevated prompt or accept the UAC prompt. The hosted runner is
-already elevated.
+start the program from an elevated prompt or accept the UAC prompt. Unzip to a folder outside
+your user profile, which the sandbox users cannot read. Start the OpenSSH agent first, from an
+elevated PowerShell: `Set-Service ssh-agent -StartupType Manual; Start-Service ssh-agent`. One
+test probes it.
 
 | Step | Command | What it checks |
 |---|---|---|
@@ -121,8 +152,8 @@ already elevated.
 | Re-run | the test binaries again | See below. Runs with `KGRAF_REQUIRE_SANDBOX_USER=1`. |
 | Remove | `kgraf sandbox remove`, then `kgraf sandbox status` | Always runs, also after a failure or Ctrl+C. Every kGraf item must read `MISSING`, the launcher service included. |
 
-If selfcheck passes on the token sandbox, setup did not take effect, and the phase stops. If
-it fails on its `dns:` line alone, the phase goes on, and the summary says `DNS FAILED`. Any
+If selfcheck still reports the token sandbox after setup, setup did not take effect, and the
+phase stops. If it fails on its `dns:` line alone, the phase goes on, and the summary says `DNS FAILED`. Any
 other failure stops the phase.
 
 If the Windows user who runs the phase already has a sandbox user, the phase does not start,
@@ -134,7 +165,7 @@ end-to-end checks. With `KGRAF_REQUIRE_SANDBOX_USER=1`, a test that would take t
 sandbox branch, or skip, fails instead. Without the switch, a machine where setup did not take
 effect passes every test and measures nothing. The runner sets the switch only for the re-run.
 
-**How the verdict counts failures.** The verdict line counts four things: every baseline
+**How the verdict counts failures.** The verdict is the report's one-line result. It counts four things: every baseline
 failure not classed as expected; every failed test and every hung or crashed binary of the
 re-run; every failed end-to-end check; and any item the time budget left unrun.
 
@@ -182,7 +213,7 @@ An item that names nothing in the bundle stops the runner before it starts. With
 the runner asks nothing about the extended set. The report states the filter above the
 verdict.
 
-## 3. Workflow inputs
+## 3. Running the self-test in GitHub Actions
 
 The `wintest.yml` workflow builds the bundle natively on a GitHub-hosted Windows runner,
 runs `kgraf-wintest.exe --all --no-wait`, runs the Windows Firewall test
@@ -230,8 +261,7 @@ machine without Git for Windows.
 
 ## 4. What a clean run looks like
 
-A **confirmation run** is a full run (no `only`) with the sandbox user phase. It reads clean
-when all six hold:
+A full run (no `only`) with the sandbox user phase is **clean** when all six hold:
 
 - The verdict line reads `ALL PASSED`, with no failed test, no hung or crashed binary and no
   failed end-to-end check. While the DNS gap stands, a `Known gap: DNS ...` line follows it.
@@ -247,76 +277,62 @@ when all six hold:
   `runner_windows`, `startup_windows`, and the failed tests of `kgraf_host`,
   `kgraf_bench_briefs` and `contract_checks`.
 - Removal leaves nothing: "Launcher service after the removal: gone", "Fallback grant after
-  the removal: gone", and "Confirmed: nothing of the sandbox user is left".
+  the removal: gone" (section 5 explains the fallback grant), and "Confirmed: nothing of the sandbox user is left".
 
 A verdict that counts any other test, a hung binary, an end-to-end failure, a
 `not run: budget` item or a non-empty status after removal is not clean.
 
 ### Latest recorded result
 
-On 2026-10-11 a full run with the sandbox user phase read clean on a hosted runner (Windows
-Server 2025 Datacenter 24H2, build 26100.33438, x86_64, 2 cores, 8 GiB, Git for Windows
-2.55.0, cargo 1.99.0). The verdict was `ALL PASSED`, with DNS as the only known gap.
+A full run with the sandbox user phase on 2026-10-11 was clean, on a GitHub-hosted runner:
+Windows Server 2025 Datacenter 24H2 (build 26100.33438), x86_64, 2 cores, 8 GiB, Git for
+Windows 2.55.0, cargo 1.99.0. The verdict was `ALL PASSED`, with DNS as the only known gap.
 
-- 181 test binaries ran; none hung or crashed. 5,577 tests passed, 143 failed in the baseline
-  and 11 were ignored.
+- 181 test binaries ran, and none hung or crashed. In the baseline, 5,577 tests passed, 143
+  failed and 11 were ignored.
 - The 144 baseline failures (143 tests and `shell.git_bash`) were all expected under the token
   sandbox, and every one passed as the sandbox user (77 `STATUS_DLL_INIT_FAILED`, 34
   jobserver, 32 Git Bash, 1 Schannel).
 - The re-run took 15 binaries. All passed except `dns_windows` (3 passed, 1 failed, the known
   gap).
-- The bundle took 1:36:25, of which 3,022 s went to the sandbox user phase. The job took
-  119.7 minutes. The budget of 131 minutes was not reached.
-- The launcher service started every command in session 0. The fallback grant did not run.
+- The bundle took 1:36:25, of which 3,022 s went to the sandbox user phase. The whole job took
+  119.7 minutes.
 
 ## 5. Known gaps
 
-### What is and is not confined on Windows
-
-Setup adds seven WFP filters. Four block loopback connections, and they work. Three are meant
-to block DNS lookups, and they do not. On Windows Server 2025 the offline sandbox user can
-still look up a name.
-
 | Area | Confined | Evidence |
 |---|---|---|
-| Loopback connections (TCP outside the egress proxy ports, and UDP) | Yes | `selfcheck` passes every line but `dns:`, including the loopback filters and `network: only the egress proxy was reachable`. |
-| Other network traffic of the offline sandbox user | Yes | The firewall rules scoped to the user, proved by the same `network:` line. |
-| DNS lookups (name resolution) | **No** | The two filters on the name resolution cache layers are refused with `FWP_E_OUT_OF_BOUNDS`. The filter on the user-mode RPC layer is accepted and does not see the lookup. The lookup reaches a DNS server and gets an answer. |
+| Loopback connections (TCP outside the egress proxy ports, and UDP) | Yes | `selfcheck` passes the loopback filters and `network: only the egress proxy was reachable`. |
+| Other network traffic of the sandbox user that has no network access | Yes | Windows Firewall rules for that user, shown by the same `network:` line. |
+| DNS lookups | **No** | Windows Server 2025 refuses two of the three DNS filters, and the third does not see the lookup. |
 
-A command that must stay offline can still send data out in the name of a DNS query. The
-egress proxy does not see that traffic. Evidence run: the full run of
-2026-10-11 on a hosted runner, Windows Server 2025 Datacenter 24H2 (build 26100.33438). Verdict `ALL PASSED`,
-with `selfcheck` failing on `dns:` alone. The run is the latest with a report that names the
-gap, and it is the run that closed the campaign. Decision 0097 records the same gap.
+**DNS is not confined on Windows Server 2025.** Of the three DNS filters setup adds, the one on
+the user-mode RPC layer is accepted and does not see the lookup. The two on the name resolution
+cache layers (IPv4 and IPv6) are refused with `FWP_E_OUT_OF_BOUNDS`. The offline sandbox user's
+lookup then reaches a DNS server and gets an answer (status 9003,
+`DNS_ERROR_RCODE_NAME_ERROR`). The egress proxy does not see that traffic. So:
 
-**DNS is not confined on Windows Server 2025.** Of the three DNS filters setup adds, the one
-on the user-mode RPC layer is accepted. The two on the name resolution cache layers (IPv4
-and IPv6) are refused with `FWP_E_OUT_OF_BOUNDS`. The offline sandbox user's lookup then
-reaches a DNS server and gets an answer (status 9003, `DNS_ERROR_RCODE_NAME_ERROR`). So:
-
-- `kgraf sandbox selfcheck` fails on its `dns:` line alone. Every other line passes,
-  including the loopback filters and the egress proxy line.
-- `dns_windows :: an_offline_lookup_does_not_reach_the_dns_client_service` fails with "This
-  is the recorded gap".
-- Every recorded run that wrote a report shows the same gap.
+- `kgraf sandbox selfcheck` fails on its `dns:` line alone. Every other line passes.
+- `dns_windows :: an_offline_lookup_does_not_reach_the_dns_client_service` fails with "This is
+  the recorded gap".
 
 Another Windows version may accept those filters. None was tested. A run on one is the most
-useful new result.
+useful new result you can send.
 
-**The AppContainer probe.** A probe on 2026-10-11 found that the DNS Client service refuses a
-lookup from an AppContainer that has no network capability. Git and `cargo build` did not run
-inside the container, so decision 0097 keeps the sandbox user and records the DNS gap. The
-probe has left the workflow, because it answered its question.
+An AppContainer (a Windows isolation feature) with no network capability does block lookups.
+kGraf does not use it, because Git and `cargo build` do not run inside one.
+[Decision 0097](decisions/0097-windows-commands-run-as-a-dedicated-sandbox-user.md) records the
+design and the gap.
 
-**Not tested:**
+**Also not tested:**
 
-- A standard-user Windows 11 machine, ARM64, and a machine without Git for Windows.
-- A Windows version other than Server 2025.
-- The fallback grant on a real run. It exists for the case where the session-0 launcher
-  cannot make named objects. The launcher path proved in every full run, so the fallback
-  never ran.
-- A test that passed in the baseline, run again as the sandbox user, outside the sandbox
-  test binaries. The re-run of any other binary covers only its baseline failures.
+- A standard-user Windows 11 machine, ARM64, any version other than Server 2025, and a machine
+  without Git for Windows.
+- The **fallback grant**, an extra permission for the sandbox user. kGraf uses it when the
+  launcher service cannot create the system objects a command needs. The launcher service has
+  worked in every full run, so the fallback has never run.
+- A test that passed in the baseline and belongs to a binary outside the sandbox tests: the
+  re-run covers only that binary's baseline failures.
 
 ## 6. Manual fallback
 
@@ -377,17 +393,18 @@ again after `kgraf sandbox setup` (case 6b) with `$env:KGRAF_REQUIRE_SANDBOX_USE
 | 1. Sandbox unit tests | `cargo test -p kgraf-sandbox --lib -- --nocapture 2>&1 \| Tee-Object "$r\1-sandbox-lib.txt"` | `test result: ok.`; send every line containing `MEASURE` |
 | 2. `sh` and `bash` in the sandbox | `cargo test -p kgraf-sandbox --test shell_windows -- --test-threads=1 2>&1 \| Tee-Object "$r\2-shell.txt"` | ok as sandbox user |
 | 2a. Programs that load `user32.dll`, `cmd`, a cleared environment | `cargo test -p kgraf-sandbox --test startup_windows -- --test-threads=1 2>&1 \| Tee-Object "$r\2a-startup.txt"` | ok as sandbox user |
-| 3. Escape tests | `cargo test -p kgraf-sandbox --test escape_windows -- --test-threads=1 --show-output 2>&1 \| Tee-Object "$r\3-escape.txt"` | ok (45 tests on the last run); send every line starting with `measurement:` |
+| 3. Escape tests | `cargo test -p kgraf-sandbox --test escape_windows -- --test-threads=1 --show-output 2>&1 \| Tee-Object "$r\3-escape.txt"` | ok; send every line starting with `measurement:` |
 | 3a. HTTPS in the sandbox, listener on 127.0.0.1 | `cargo test -p kgraf-sandbox --test tls_windows 2>&1 \| Tee-Object "$r\3a-tls.txt"` | ok; System32 `curl.exe` fails inside the sandbox with `SEC_E_NO_CREDENTIALS`, and the test expects that |
-| 3b. What a command can do to its runner | `cargo test -p kgraf-sandbox --test runner_windows -- --test-threads=1 --nocapture 2>&1 \| Tee-Object "$r\3b-runner.txt"` | ok (11 tests on the last run), no "skipped" line; send the `launch:` lines |
-| 3c. Standard handles | `cargo test -p kgraf-sandbox --test stdio_windows -- --test-threads=1 --nocapture 2>&1 \| Tee-Object "$r\3c-stdio.txt"` | ok (8 tests on the last run); send the `launch:` lines |
+| 3b. What a command can do to its runner | `cargo test -p kgraf-sandbox --test runner_windows -- --test-threads=1 --nocapture 2>&1 \| Tee-Object "$r\3b-runner.txt"` | ok, no "skipped" line; send the `launch:` lines |
+| 3c. Input and output streams | `cargo test -p kgraf-sandbox --test stdio_windows -- --test-threads=1 --nocapture 2>&1 \| Tee-Object "$r\3c-stdio.txt"` | ok; send the `launch:` lines |
 | 4. Worker shell tool | `cargo test -p kgraf-tools --lib windows -- --test-threads=1 2>&1 \| Tee-Object "$r\4-tools.txt"` | ok |
 | 5. Run-start notices | `cargo test -p kgraf-host --lib network_notice 2>&1 \| Tee-Object "$r\5-notices.txt"` | ok |
 | 6. Optional: all four packages | `cargo test --no-fail-fast -p kgraf-sandbox -p kgraf-tools -p kgraf-host -p kgraf-bench-briefs -- --test-threads=1 2>&1 \| Tee-Object "$r\6-four.txt"` | a failure not in steps 1 to 5 is worth reporting |
 
 Notes for steps 3 to 3c:
 
-- The escape tests use the test binary itself as the probe, and a sandbox user cannot read
+- The escape tests try to break out of the sandbox. They use the test binary itself as the
+  program that tries, and a sandbox user cannot read
   the current user's profile. Set `$env:CARGO_TARGET_DIR = "C:\kgraf-target"` (outside the profile)
   before building and running them. A test fails with a message that names
   `CARGO_TARGET_DIR` if the binary is under the profile.
@@ -409,7 +426,7 @@ Cases 5 and 6 need one model route: a hosted provider with its key in the window
 example `$env:KGRAF_OPENAI_API_KEY = "<key>"` with `--provider openai`) or a local server
 such as Ollama (`--provider ollama`). Cases 6a, 6b and 7 do not.
 
-### Case 5: a short run that uses the worker shell
+### Case 5: a short run in which a worker uses the shell
 
 ```powershell
 cd C:\src; cargo new kgraf-smoke; cd kgraf-smoke
@@ -435,10 +452,10 @@ user, the first result ends with a `[sandbox] network not blocked` notice, once.
 the notice does not appear. If Git Bash is missing, command 2 fails with a message naming Git
 for Windows and `KGRAF_GIT_BASH_PATH`; report it only if Git for Windows is installed.
 
-### Case 6: cmd and PowerShell scripts under a rule
+### Case 6: cmd and PowerShell scripts under a permission rule
 
-This case checks that kGraf asks about a command it cannot read as plain text, and runs a
-plain one on its grants. Write a permissions file for this run only, then run six commands:
+This case checks two things. kGraf must ask about a command it cannot read as plain text. It
+must run a plain command that your permissions already allow, without asking. Write a permissions file for this run only, then run six commands:
 
 ```powershell
 cd C:\src\kgraf-smoke
@@ -466,7 +483,8 @@ Remove-Item Env:KGRAF_PERMISSIONS_PATH
 
 Answer "deny" to every question. Pass: commands 1 to 3 run with no question. Commands 4 to 6
 each ask, because each holds a quote character that kGraf cannot check against the rule
-`shell(curl*)`. If the model changes an argv, note which commands it changed.
+`shell(curl*)`. If the model changes an `argv` (the list of program and arguments), note which commands it
+changed.
 
 ### Case 6a: the Git for Windows check and install offer
 
@@ -534,8 +552,7 @@ for the `dns:` line:
     tree: writable
   ```
 
-  "Confined" is correct only where a filter layer exists that blocks the lookup. Every
-  machine tested so far was Windows Server 2025, which does not give this result.
+  Windows Server 2025, the only version tested, does not give this result.
 - **Windows Server 2025** refuses the name resolution cache filters at setup (`refused` line,
   `FAILED` in status). Selfcheck then prints `sandbox selfcheck: failed`, every line passes
   except `dns:`, and that line reads `not confined (lookups leave the machine)` or
@@ -606,7 +623,8 @@ Pass:
   `unset`.
 - `deps install npm` prints `installed  ran `npm install` in the project root in kGraf's
   sandbox`. Without a sandbox user it adds that the network was open and reads were not
-  confined. With one, the install goes through kGraf's egress proxy and the notice is absent.
+  confined. With one, it adds that the network was open and that the sandbox user cannot read
+  your profile. kGraf's install proxy does not run on Windows.
 - `node_modules\left-pad` exists. `probe-result.json` shows `outside` and `state` as `denied`
   with `EPERM` or `EACCES`. Both `Test-Path` lines print `False`. A `written` or a `True` is a
   finding: send it.
@@ -636,3 +654,10 @@ events file holds what the model wrote. No API key is in them.
 
 For any failure, the most useful evidence is the failing test's full output, the `launch:`
 and `measurement:` lines, and the output of `kgraf sandbox status`.
+
+## More
+
+- Design: [decision 0011](decisions/0011-sandboxing-per-platform.md) (the token sandbox) and
+  [decision 0097](decisions/0097-windows-commands-run-as-a-dedicated-sandbox-user.md) (the
+  sandbox users).
+- Commands and settings: the [usage guide](USAGE.md#platform-notes).

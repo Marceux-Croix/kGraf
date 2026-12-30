@@ -424,10 +424,9 @@ mod tests {
         //
         // The audit scans only the production half of this file. The test module below
         // legitimately contains 64-character hex: the published SHA-256 known-answer
-        // vectors, which are how the hand-rolled implementation is shown to be correct. An
-        // earlier version of this test scanned the whole file and therefore flagged those,
-        // and the workaround was to split the literals so they would not match, which
-        // rustfmt promptly rejoined. Scoping the audit is the real fix; contorting the
+        // vectors, which are how the hand-rolled implementation is shown to be correct. Scanning
+        // the whole file would flag those, and splitting the literals so they do not match does not
+        // survive rustfmt, which rejoins them. Scoping the audit is the real fix; contorting the
         // source to satisfy a test is how a test stops meaning anything.
         let source = include_str!("install.rs");
         let production = source

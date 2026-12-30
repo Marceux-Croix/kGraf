@@ -333,7 +333,7 @@ const API_VERSION: &str = "2023-06-01";
 /// An Anthropic-protocol client.
 pub struct AnthropicAdapter {
     config: ProviderConfig,
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
     /// `None` posts to `{base_url}/messages` with an API key. `Some` posts the
     /// same body to a per-model URL with a bearer token.
     transport: Option<ModelInUrlTransport>,
@@ -347,16 +347,21 @@ impl AnthropicAdapter {
     /// The client itself is given only a `connect_timeout` (bounding the TCP/TLS
     /// handshake), never a whole-request `.timeout()`. A whole-request timeout
     /// caps how long reading the *entire* response body may take, which for a
-    /// non-streaming call is the right bound but for a stream is exactly the
-    /// defect testing found: a stream that is still healthily producing
-    /// tokens past `config.timeout` would be cut off mid-answer even though data
-    /// keeps arriving. `complete` and `stream` each apply `config.timeout` at
-    /// the call site instead (as a whole-call bound for `complete`, and as a
-    /// per-chunk idle bound for `stream`) so a long-running stream survives as
-    /// long as it keeps producing, and only a genuinely stalled connection times
-    /// out.
+    /// non-streaming call is the right bound but for a stream is wrong: a stream that is still
+    /// healthily producing tokens past `config.timeout` would be cut off mid-answer even though
+    /// data keeps arriving. `complete` and `stream` each apply `config.timeout` at the call site
+    /// instead (as a whole-call bound for `complete`, and as a per-chunk idle bound for `stream`)
+    /// so a long-running stream survives as long as it keeps producing, and only a genuinely
+    /// stalled connection times out.
     pub fn new(config: ProviderConfig) -> Result<Self, ProviderError> {
+        let tls = kgraf_tls::client_config(kgraf_tls::Trust::BundledRoots).map_err(|e| {
+            ProviderError::Transport {
+                adapter: ADAPTER,
+                reason: e.to_string(),
+            }
+        })?;
         let http = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
             .connect_timeout(config.timeout)
             .build()
             .map_err(|e| ProviderError::Transport {
@@ -1113,8 +1118,8 @@ impl Streaming for AnthropicAdapter {
         // ledger row with whatever usage and request id are already known
         // (every call is attributed to the ledger). `CallToken`'s own `Drop` already guarantees the row is
         // never lost, but it always records zero usage; this guard is what
-        // keeps the partial usage and id testing found being discarded
-        // on every early exit. Disarmed only on the single success path below.
+        // keeps the partial usage and id from being discarded on an early exit. Disarmed only on
+        // the single success path below.
         let guard = StreamGuard::new(token);
         // The first usage inconsistency the stream showed. The stream goes on and
         // its answer is returned; the row is left unreconciled at the end.
@@ -1334,8 +1339,7 @@ impl Streaming for AnthropicAdapter {
                                 BlockAccumulator::Reasoning(buffer) => buffer.push_str(fragment),
                                 // The index is open as something else entirely
                                 // (a `text` or `tool_use` block, say). Silently
-                                // dropping the fragment, as a previous version
-                                // did, would understate that block's reasoning
+                                // dropping the fragment, would understate that block's reasoning
                                 // with no sign anything was lost (fail loud).
                                 _ => {
                                     return Err(ProviderError::Decode {
@@ -1523,10 +1527,9 @@ impl Streaming for AnthropicAdapter {
                     // A mid-stream failure the provider itself reports (e.g.
                     // `overloaded_error`), arriving as its own SSE event rather
                     // than an HTTP error status, because the response already
-                    // committed to 200 before generation started. Previously
-                    // matched the catch-all below and was silently ignored,
-                    // which testing found let a failed generation return
-                    // `Ok` with whatever partial content had streamed so far.
+                    // committed to 200 before generation started. Left to the catch-all below it
+                    // would be silently ignored and a failed generation would return `Ok` with
+                    // whatever partial content had streamed so far.
                     let error = event.get("error").cloned().unwrap_or_default();
                     let kind = error
                         .get("type")
@@ -1566,13 +1569,10 @@ impl Streaming for AnthropicAdapter {
             // The connection closed without ever reaching `message_stop`, but
             // some usage was already seen (`message_start` carries the input
             // side before any output exists). Every block already closed is
-            // genuine, but nothing guarantees the model was done: returning
-            // `Ok` here, as a previous version did, hands back truncated
-            // content as though it were a complete, ordinary turn, and
-            // settling it as `Counted` would bill the partial figure as if it
-            // were final (both are defects). The guard
-            // settles this as unreconciled with that figure kept as a stated
-            // lower bound.
+            // genuine, but nothing guarantees the model was done: returning `Ok` here would hand
+            // back truncated content as though it were a complete, ordinary turn, and settling it
+            // as `Counted` would bill the partial figure as if it were final (both are defects).
+            // The guard settles this as unreconciled with that figure kept as a stated lower bound.
             return Err(ProviderError::StreamTruncated {
                 adapter: self.adapter_name(),
             });
@@ -1733,6 +1733,9 @@ fn send_error(adapter: &'static str, e: reqwest::Error) -> ProviderError {
         }
     }
 }
+
+#[cfg(test)]
+mod tls_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1956,10 +1959,9 @@ mod tests {
     #[tokio::test]
     async fn a_pause_turn_stop_reason_is_carried_not_flattened_into_other() {
         // A server-side tool (this vendor's own web search or code execution)
-        // still running pauses the turn rather than ending it. Before this
-        // fix that fell into the catch-all and was indistinguishable from an
-        // unmodeled stop reason, which the runtime worker fails the run on;
-        // `pause_turn` must be its own modeled state so the worker can
+        // still running pauses the turn rather than ending it. Left unmapped, that would fall into
+        // the catch-all and be indistinguishable from an unmodeled stop reason, which the runtime
+        // worker fails the run on; `pause_turn` must be its own modeled state so the worker can
         // continue the turn instead.
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -2700,14 +2702,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_streamed_tool_use_block_survives_split_across_input_json_delta_fragments() {
-        // The defect this fixes: the streaming parser had no `content_block_start`
-        // or `content_block_stop` handling at all, so a `tool_use` block's id,
-        // name and `input_json_delta` fragments were dropped on the floor and the
-        // assembled response never carried a tool call. Documented shape (not a
-        // recorded live call; no live tool-use stream fixture exists yet), built
-        // from Anthropic's published streaming example: a thinking block, a text
-        // block, and a tool_use block whose `input` arrives in three fragments
-        // that are not valid JSON until concatenated.
+        // Without `content_block_start` and `content_block_stop` handling in the streaming parser,
+        // a `tool_use` block's id, name and `input_json_delta` fragments are dropped and the
+        // assembled response never carries a tool call. Documented shape (not a recorded live call;
+        // no live tool-use stream fixture exists yet), built from Anthropic's published streaming
+        // example: a thinking block, a text block, and a tool_use block whose `input` arrives in
+        // three fragments that are not valid JSON until concatenated.
         let server = MockServer::start().await;
         let sse = concat!(
             "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_tool\",\"model\":\"model-a\",",
@@ -3018,10 +3018,9 @@ mod tests {
     #[tokio::test]
     async fn a_text_delta_for_a_block_open_as_reasoning_raises() {
         // A `text_delta` landing on an index that
-        // is open as a `thinking` block is a protocol violation. A previous
-        // version's `or_insert_with` left the existing `Reasoning`
-        // accumulator alone but also did not raise, so the text fragment
-        // simply vanished with no sign anything was lost.
+        // is open as a `thinking` block is a protocol violation. An `or_insert_with` alone would
+        // leave the existing `Reasoning` accumulator alone without raising, so the text fragment
+        // would simply vanish with no sign anything was lost.
         let server = MockServer::start().await;
         let sse = concat!(
             "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_mix\",",
@@ -3055,9 +3054,8 @@ mod tests {
     #[tokio::test]
     async fn a_repeated_content_block_start_for_the_same_index_raises() {
         // A second `content_block_start` for an
-        // index that is already open is a protocol violation. A previous
-        // version's `blocks.insert` silently overwrote the first block,
-        // discarding whatever it had already accumulated with no error.
+        // index that is already open is a protocol violation. A plain `blocks.insert` would
+        // silently overwrite the first block, discarding whatever it had accumulated with no error.
         let server = MockServer::start().await;
         let sse = concat!(
             "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_dup\",",
@@ -3308,7 +3306,7 @@ mod tests {
     async fn a_tool_call_with_no_arguments_uses_the_content_block_start_input() {
         // a tool with no arguments emits zero
         // `input_json_delta` fragments at all, so the accumulated `json` string
-        // is empty. Parsing `""` as JSON always fails; the fix falls back to
+        // is empty. Parsing `""` as JSON always fails; so this falls back to
         // the `input` object `content_block_start` already carried (Anthropic
         // sends `{}` there even for a no-argument call).
         let server = MockServer::start().await;
@@ -3708,11 +3706,10 @@ mod tests {
     #[tokio::test]
     async fn a_long_running_stream_survives_past_the_configured_timeout_while_chunks_keep_arriving()
     {
-        // the defect this fixes, a whole-call timeout would
-        // cut off a stream that is still healthily producing tokens. Here the
-        // configured timeout (150ms) is shorter than the whole call (well over
-        // 500ms across several chunks), and it must still succeed as long as no
-        // single gap between chunks exceeds the timeout.
+        // a whole-call timeout would cut off a stream that is still healthily producing tokens.
+        // Here the configured timeout (150ms) is shorter than the whole call (well over 500ms
+        // across several chunks), and it must still succeed as long as no single gap between chunks
+        // exceeds the timeout.
         use tokio::io::AsyncWriteExt;
         use tokio::net::TcpListener;
 
@@ -3855,7 +3852,7 @@ mod tests {
     async fn a_streamed_delta_reaches_the_sink_before_a_delayed_later_chunk_arrives() {
         // The defect: `stream()` read the whole body with `.text()`
         // before parsing anything, so a caller learned nothing until the
-        // connection closed. This proves the fix is genuinely incremental: the
+        // connection closed. This proves the stream is genuinely incremental: the
         // sink sees the first event while the server is still holding the
         // connection open, mid-sleep, well before it sends the rest.
         use tokio::io::AsyncWriteExt;
@@ -4075,10 +4072,9 @@ mod tests {
 
     #[test]
     fn the_first_live_kimi_anthropic_usage_replays_with_thinking_carved_out() {
-        // The real-speaker rule: a real speaker's usage object, recorded through this adapter on
-        // 2026-09-26. The recorded normal form predates the fix and put the 37
-        // thinking tokens under text; the replay asserts the corrected split and that
-        // it still sums to the vendor's output total.
+        // A real server's usage object, recorded through this adapter. The recorded normal form
+        // puts the 37 thinking tokens under text; the replay asserts the correct split and that it
+        // still sums to the vendor's output total.
         let record: serde_json::Value = serde_json::from_str(include_str!(
             "../tests/fixtures/2026-09-26-kimi-anthropic-live-call.json"
         ))

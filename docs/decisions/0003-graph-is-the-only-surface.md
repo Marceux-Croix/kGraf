@@ -1,62 +1,36 @@
 # Decision 0003: The graph is the only work surface; no kanban
 
 **Status:** Accepted
-**Amended by:** 0017 (the scope of the no-second-surface rule: settings holds configuration only)
-**Related:** none
+
+**Related:** [0014](0014-work-node-hierarchy-and-execution-control.md), [0017](0017-concurrency-limits-and-settings.md), [0063](0063-one-live-activity-card-routing-back-to-the-graph.md)
+
+## In short
+
+You direct all work in two places: the code graph (an on-screen map of your code and work) and one text box. You type into that box to the **orchestrator**, the agent that plans and directs the other agents. There is no task board. A settings screen holds configuration only, and one small activity card lists recent events. So you have one place to watch.
 
 ## Context
 
-Kanban solves a real problem: coordinating task flow across a team of humans
-who each need to see what is theirs and what is blocked. kGraf does not have
-that problem. The user is not a member of the team doing the tasks, and the
-agents do not need a visual queue to know what to work on next. The
-orchestrator sequences work autonomously from the plan.
-
-The user's job in kGraf is directing architecture and intent. The
-kanban-shaped work happens underneath that, autonomously. Putting a board on
-screen would invite the user down from directing architecture into shuffling
-cards, which is the one thing the product exists to make unnecessary.
+A kanban board helps a team of people see whose task is what and what is blocked. You are not one of the workers, and the agents do not need a visual queue. A board would pull you from directing the design into moving cards, which is the work kGraf exists to remove.
 
 ## Decision
 
-The interface is the graph plus a permanently present orchestrator input
-box. There is no kanban board: no columns, no cards, no backlog view, no
-drag-to-prioritize.
+- No board, columns, cards, backlog view or drag-to-prioritize.
+- A new panel must first show why its information cannot live on the graph or be asked of the orchestrator.
+- **Settings** is allowed, for configuration only. It never shows work state ([0017](0017-concurrency-limits-and-settings.md)).
+- **One activity card** of recent change events, each row leading to its node on the graph, is allowed ([0063](0063-one-live-activity-card-routing-back-to-the-graph.md)).
+- The orchestrator orders the work by default. You can select nodes and choose an order ([0014](0014-work-node-hierarchy-and-execution-control.md)).
 
-Any proposed panel must first answer why its information cannot live on the
-graph or be obtained by asking the orchestrator.
+## Why
 
-## Consequences
+A second surface must be watched, drifts from the graph, and repeats what the graph already shows: work in progress appears as agents attached to nodes, planned work as nodes not yet filled in, and blocked work as a mark on the node.
 
-Every state a board would have shown must find an expression on the graph,
-or be answerable by asking the orchestrator. This is a real design
-constraint on the interface, not a free simplification, and some states will
-be genuinely harder to show this way.
+## Options rejected
 
-Sequencing and prioritization are the orchestrator's job. The user
-influences them by talking to the orchestrator and by changing the plan, not
-by dragging anything.
+- **A board beside the graph.** Familiar, but a second place to look that can drift.
+- **A board instead of the graph.** The graph is the product.
 
-Requests for a board, a task list, a sprint view, or an activity feed are
-refused by default. Overturning this requires a superseding record that
-argues the case, not a feature ticket.
+## Consequences and limits
 
-**Reactivation trigger:** evidence from real use that a specific work state
-is both important and genuinely unrepresentable on the graph. That argues
-for representing that one state, not for a board.
-
-## Alternatives considered
-
-**A board alongside the graph.** The conventional answer, and users know how
-to read one. Rejected: it is a second surface that must be watched, will
-drift out of sync with the graph, and lowers the user's altitude. It also
-duplicates information the graph already carries, since work in flight is
-visible as agents attached to nodes.
-
-**A board instead of the graph.** Rejected outright. The graph is the
-product.
-
-**Graph only, with task state expressed as node and edge state.** Chosen.
-Work in flight appears as agents attached to the nodes they are acting on.
-Planned work appears as nodes seeded from the plan that have not filled in
-yet. Blocked work is a property of a node, shown on the node.
+- Every state a board would show must be drawn on the graph (a node is one dot on it) or answered by the orchestrator. Some states are harder to show this way.
+- Requests for a board, task list or sprint view are refused by default.
+- **Revisit if** real use shows an important state that cannot be drawn on the graph. That argues for drawing that one state, not for a board.

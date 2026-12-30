@@ -1,59 +1,39 @@
-# Decision 0073: A merge conflict dispatches a resolver worker before a plain re-dispatch
+# Decision 0073: When two changes conflict, one worker tries to combine them first
 
-**Status:** Accepted; amends decision 0018's consequence that a merge conflict is never
-auto-resolved (0018 itself otherwise stands unchanged)
-**Amends:** 0018 (merge conflict handling)
-**Related:** decisions 0018, 0067
+**Status:** Accepted
+**Related:** [decision 0018](0018-continuous-merge-and-gate-nodes.md), [decision 0067](0067-every-agent-is-an-addressable-session.md), [decision 0074](0074-speculative-merge-reports-and-never-delays.md)
+
+## In short
+
+Several **workers** (agents that each do one task) work at once, and their finished changes are merged into one branch. When two changes conflict, kGraf sends one more worker, the "resolver", to combine them. Only if that fails is the original task done again from scratch.
+
+Words used on this page:
+
+- A **lease** is a lock that lets one worker at a time write a file.
+- A **worktree** is a separate checkout of your repository where a worker edits.
+- An **attempt** is one try at a task.
+- To **dispatch** a task is to start a worker on it.
+- A **brief** is the written instructions a worker is given.
 
 ## Context
 
-kGraf's orchestrator merges each worker's finished work back into the project's shared
-integration branch continuously. Before this decision, a textual merge conflict simply
-discarded the conflicting attempt's work outright and re-dispatched the same contract from the
-new tip, from scratch. This throws away real work an agent already produced, purely because
-two contracts happened to touch the same lines.
+Throwing away a conflicting attempt loses real work, just because two tasks touched the same lines. Attempts from different model vendors are more likely to conflict.
 
 ## Decision
 
-**On a merge conflict, the orchestrator dispatches a resolver worker before it re-dispatches
-the contract from scratch.** The resolver is an ordinary contract on the graph, with three
-differences from a normal retry:
+- The resolver is an ordinary task on the graph. It may write only the conflicted paths. Its brief carries the conflicting change, the current branch tip and the conflict detail, quoted as reference.
+- Its worktree starts at the current tip, and the conflicting commit stays reachable so it can bring the change in by hand.
+- It shares the original task's lease (the right to edit those files). The graph marks it as a resolver, and you cannot message it directly.
+- It gets exactly one attempt. Success closes the original task. Any failure re-dispatches the original task from the new tip.
+- Its merge goes through the normal merge and checks.
 
-- Its declared write scope is limited to only the conflicted paths, and its brief carries the
-  conflicting attempt's own change, the current integration tip, and the conflict's detail, all
-  quoted as reference material rather than as an instruction to follow blindly. Its working
-  copy starts fresh at the current tip, but the conflicting attempt's own commit stays
-  reachable so the resolver can read it directly and bring the intended change in by hand.
-- It shares the lease of the contract it is resolving, rather than taking out a new one, since
-  the original contract is still open while the resolver works.
-- It appears on the graph and in the session view marked distinctly as a resolver, and it
-  cannot be addressed directly by the user the way an ordinary worker session can, since its
-  entire job is this one merge.
+## Options rejected
 
-**A resolver gets exactly one attempt.** If it succeeds, it closes the contract it was
-resolving with its own result. If it fails for any reason (no verified attempt, a lost lease,
-a further conflict), the run falls back to the original behavior: the contract is
-re-dispatched from the new tip, and the resolver never retries itself.
+- **Only note the discard:** recovers nothing.
+- **A new lease for the resolver:** deadlocked, because the original task still holds it.
+- **Resolving inside the conflicted worktree:** its uncommitted intent would bias the result.
+- **Letting a resolver retry:** falling back is the honest outcome.
 
-## Consequences
+## Consequences and limits
 
-- Kept, cross-vendor agent work is measurably more likely to produce a merge conflict than
-  same-agent work, so this mechanism specifically addresses the case cross-vendor
-  orchestration makes more common.
-- The conflicted attempt's own commit is kept reachable, not discarded, until the resolver's
-  outcome is known either way.
-- The resolver's own merge, once it commits, goes through the exact same merge and
-  verification path any other contract's attempt does; no new merge machinery was added.
-
-## Alternatives considered
-
-- **Keep the immediate re-dispatch, and only note the discard afterward.** Rejected: noting a
-  discard does not recover the discarded work.
-- **Give the resolver a fresh lease of its own.** Rejected: it deadlocked in testing, since the
-  contract being resolved is still open and holding the same lease.
-- **Resolve inside the original, conflicted working copy.** Rejected: that copy carries
-  uncommitted intent from the first attempt, and would bias the resolution toward kGraf's own
-  guess rather than a clean read of both sides.
-- **Let a resolver retry itself if its own attempt also conflicts.** Rejected: a resolver
-  resolving its own unresolved case is not the same guarantee; a plain fallback to the original
-  contract is the more honest outcome.
+A resolver is judged only on resolving the conflict and merging; correctness is covered by the next quality check, as for any task.

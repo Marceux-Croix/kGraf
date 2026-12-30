@@ -250,6 +250,7 @@ pub(crate) fn put_work_in(
 impl GraphStore {
     /// One plan's nodes: the plan first, then components, then items, each by id.
     pub fn work_nodes(&self, plan_id: &str) -> Result<Vec<WorkNode>> {
+        self.count_read("work_nodes");
         let mut stmt = self.conn().prepare(
             "SELECT id, plan_id, kind, parent_id, title, body, created_ms FROM work_nodes
              WHERE plan_id = ?1
@@ -261,6 +262,7 @@ impl GraphStore {
 
     /// One plan's dependencies as `(from, to)`: `from` needs `to` first.
     pub fn work_deps(&self, plan_id: &str) -> Result<Vec<(String, String)>> {
+        self.count_read("work_deps");
         let mut stmt = self
             .conn()
             .prepare("SELECT src, dst FROM work_deps WHERE plan_id = ?1 ORDER BY src, dst")?;
@@ -270,6 +272,7 @@ impl GraphStore {
 
     /// Every stored plan root, newest first.
     pub fn work_plans(&self) -> Result<Vec<WorkNode>> {
+        self.count_read("work_plans");
         let mut stmt = self.conn().prepare(
             "SELECT id, plan_id, kind, parent_id, title, body, created_ms FROM work_nodes
              WHERE kind = 'plan' ORDER BY created_ms DESC, id DESC",

@@ -25,17 +25,16 @@
 //!
 //! **`kgraf_tools::ShellTool` now implements `permission_subject`**,
 //! returning the canonical JSON of a
-//! plain argv, `None` for anything compound or wrapped. That closed the gap
-//! this comment used to describe (a `Prefix` rule matching nothing at all for
-//! a real tool), but opened a narrower one: `ShellTool`'s subject is a full
-//! command line, not a hierarchical name, so *no* `Scope::Prefix` over it is
-//! safe (`sed -Ei`, `dash -c`, `git --git-dir`, ... all defeat a name-prefix
-//! list; see [`Scope::Prefix`]'s doc comment). [`allow_prefix`](PersistedAllowStore::allow_prefix)
-//! refuses to construct one for [`PREFIX_FORBIDDEN_TOOLS`]; [`Scope::Exact`]
-//! (via [`allow_exact`](PersistedAllowStore::allow_exact)) is what such a tool
-//! supports. The `Shell` test double in this module's tests still stands in
-//! for a *simpler*, hypothetical `Prefix`-eligible tool, to exercise the
-//! generic word-boundary codepath independent of `ShellTool`'s specifics.
+//! plain argv, `None` for anything compound or wrapped. That closes one gap (a `Prefix` rule
+//! matching nothing at all for a real tool), but opens a narrower one: `ShellTool`'s subject is a
+//! full command line, not a hierarchical name, so *no* `Scope::Prefix` over it is safe (`sed -Ei`,
+//! `dash -c`, `git --git-dir`, ... all defeat a name-prefix list; see [`Scope::Prefix`]'s doc
+//! comment). [`allow_prefix`](PersistedAllowStore::allow_prefix) refuses to construct one for
+//! [`PREFIX_FORBIDDEN_TOOLS`]; [`Scope::Exact`] (via
+//! [`allow_exact`](PersistedAllowStore::allow_exact)) is what such a tool supports. The `Shell`
+//! test double in this module's tests still stands in for a *simpler*, hypothetical
+//! `Prefix`-eligible tool, to exercise the generic word-boundary codepath independent of
+//! `ShellTool`'s specifics.
 //!
 //! **Requires a local filesystem**: [`FileLock`]'s `flock` and
 //! [`check_store_file_permissions`]'s ownership/mode check are both
@@ -72,9 +71,9 @@ const CURRENT_VERSION: u32 = 1;
 /// invents a scope either: both [`AllowRule`] and the store file itself
 /// (`StoreFile`) are `#[serde(deny_unknown_fields)]`, `scope` is a required
 /// field with no default, and it is adjacently tagged (`{"kind": ..., "value":
-/// ...}`) so a store written before this fix, whose rules carried a
-/// `subject_prefix: Option<String>` instead, fails to parse loudly rather than
-/// a missing `scope` silently becoming [`Scope::AnyCall`].
+/// ...}`) so a store in the old format, whose rules carry a `subject_prefix: Option<String>`
+/// instead, fails to parse loudly rather than a missing `scope` silently becoming
+/// [`Scope::AnyCall`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum Scope {
@@ -1212,7 +1211,7 @@ mod tests {
 
     #[test]
     fn a_missing_subject_prefix_field_does_not_default_to_matching_everything() {
-        // Before this fix, `subject_prefix: Option<String>` read a
+        // In the old format, `subject_prefix: Option<String>` read a
         // missing field as `None`, which matched every call. `scope` is
         // required and untagged variants are explicit, so a rule missing it
         // must fail to parse rather than silently become `AnyCall`.
